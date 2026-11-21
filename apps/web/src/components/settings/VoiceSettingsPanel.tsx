@@ -91,8 +91,10 @@ import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import {
   useEnvironmentSpeechInput,
   APPLE_SPEECH_LABEL,
+  CODEX_SPEECH_LABEL,
   useVoiceTranscriptionDestination,
 } from "../../speech/useEnvironmentSpeechInput";
+import { useCodexSpeechSupported } from "../../speech/codexSpeech";
 import { ComposerSpeechRecordingPill } from "../chat/ComposerSpeechButton";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { SpeechProviderIcon as CloudSpeechLogo } from "./SpeechProviderIcon";
@@ -1358,7 +1360,7 @@ export function VoiceSettingsPanel() {
     <SettingsPageContainer
       searchTargetFallbacks={{
         "speech-language":
-          model || destination.cloudProvider || destination.device
+          model || destination.cloudProvider || destination.device || destination.codex
             ? undefined
             : "voice-transcription-destination",
         "speech-models": prepared ? undefined : "voice-transcription-destination",
@@ -1470,6 +1472,7 @@ export function VoiceSettingsPanel() {
                   const chosen = environmentChoices.find((choice) => choice.value === value);
                   if (value === OFF) chooseAudioDestination(null);
                   else if (value === DEVICE) chooseAudioDestination({ kind: "device" });
+                  else if (value === CODEX) chooseAudioDestination({ kind: "codex" });
                   else if (chosen)
                     chooseAudioDestination({
                       kind: "environment",
@@ -1484,7 +1487,13 @@ export function VoiceSettingsPanel() {
                 >
                   <SelectValue>
                     <span className="flex min-w-0 items-center gap-2">
-                      {destination.device ? (
+                      {destination.codex ? (
+                        <ProviderInstanceIcon
+                          driverKind={ProviderDriverKind.make("codex")}
+                          displayName={CODEX_SPEECH_LABEL}
+                          iconClassName="size-4"
+                        />
+                      ) : destination.device ? (
                         <LaptopIcon aria-hidden className="size-4" />
                       ) : destination.cloudProvider ? (
                         <CloudSpeechLogo provider={destination.cloudProvider} />
@@ -1520,17 +1529,34 @@ export function VoiceSettingsPanel() {
                       <T>Off</T>
                     </span>
                   </SelectItem>
-                  {(appleSpeechAvailable || destination.device) && (
+                  {(appleSpeechAvailable ||
+                    destination.device ||
+                    codexSpeechAvailable ||
+                    destination.codex) && (
                     <SelectGroup>
                       <SelectGroupLabel>
                         <T>On this Mac</T>
                       </SelectGroupLabel>
-                      <SelectItem value={DEVICE}>
-                        <span className="flex items-center gap-2">
-                          <LaptopIcon aria-hidden className="size-4" />
-                          {appleSpeechLabel}
-                        </span>
-                      </SelectItem>
+                      {(appleSpeechAvailable || destination.device) && (
+                        <SelectItem value={DEVICE}>
+                          <span className="flex items-center gap-2">
+                            <LaptopIcon aria-hidden className="size-4" />
+                            {appleSpeechLabel}
+                          </span>
+                        </SelectItem>
+                      )}
+                      {(codexSpeechAvailable || destination.codex) && (
+                        <SelectItem value={CODEX}>
+                          <span className="flex items-center gap-2">
+                            <ProviderInstanceIcon
+                              driverKind={ProviderDriverKind.make("codex")}
+                              displayName={CODEX_SPEECH_LABEL}
+                              iconClassName="size-4"
+                            />
+                            {codexSpeechLabel}
+                          </span>
+                        </SelectItem>
+                      )}
                     </SelectGroup>
                   )}
                   {environmentChoices.length > 0 && (
@@ -1637,7 +1663,7 @@ export function VoiceSettingsPanel() {
             control={<Skeleton shape="card" className="h-8 w-40 sm:h-7" />}
           />
         ) : null}
-        {(model || destination.cloudProvider || destination.device) && (
+        {(model || destination.cloudProvider || destination.device || destination.codex) && (
           <SettingsRow
             {...setting("speech-language")}
             title={gt`Language`}
@@ -1662,7 +1688,7 @@ export function VoiceSettingsPanel() {
                 model={
                   destination.device
                     ? { languages: appleSpeechLanguages, supportsLanguageDetection: true }
-                    : destination.cloudProvider
+                    : destination.codex || destination.cloudProvider
                       ? cloudSpeechLanguages
                       : model
                 }
