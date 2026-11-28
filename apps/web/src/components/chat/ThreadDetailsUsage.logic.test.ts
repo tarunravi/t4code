@@ -102,7 +102,7 @@ function shown(
   if (resolved?.kind !== "pool") return resolved;
   return {
     kind: resolved.kind,
-    rows: resolved.windows.map((window) => ({
+    rows: resolved.rows.map(({ window }) => ({
       label: window.label,
       left: window.remainingPercent,
       accounts: window.members.length,
