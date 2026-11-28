@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -361,7 +362,7 @@ describe("CLIProxyAPI built-in management API", () => {
       const test = fixture({
         accounts: [
           { id: "kimi.json", auth_index: "k", provider: "kimi-ai" },
-          { id: "gemini.json", auth_index: "g", provider: "antigravity" },
+          { id: "gemini.json", auth_index: "g", provider: "gemini-cli" },
           { id: "other.json", auth_index: "o", provider: "kimi-ai" },
           { id: "off.json", auth_index: "x", provider: "qwen", disabled: true },
         ],
@@ -369,7 +370,7 @@ describe("CLIProxyAPI built-in management API", () => {
       const api = yield* test.api;
       expect(yield* api.readAccounts(config)).toEqual({
         accounts: [],
-        unreadProviders: ["antigravity", "kimi-ai"],
+        unreadProviders: ["gemini-cli", "kimi-ai"],
       });
       expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
     }),
