@@ -16,6 +16,8 @@ import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
+  requiredScopesForServerSettingsPatch,
+  routeAntigravityModelSelection,
   ServerSettings,
   ServerSettingsPatch,
   withIdleCompaction,
