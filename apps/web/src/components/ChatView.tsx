@@ -4654,6 +4654,8 @@ export default function ChatView(props: ChatViewProps) {
         ) : null}
       </div>
 
+      {embedded || serverThread === null ? null : <BotAvatarDock thread={serverThread.source} />}
+
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel
           ref={rightPanelTabsRef}
