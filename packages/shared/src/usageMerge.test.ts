@@ -2,6 +2,7 @@ import {
   USAGE_CONTRACT_VERSION,
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
+  ProviderInstanceId,
   type UsageBucket,
   type UsageDay,
   type UsageProviderKind,
@@ -45,6 +46,7 @@ function summary(
     volumeId?: string;
     physicalSourceId?: string;
     distinctSessions?: number;
+    instanceId?: ProviderInstanceId;
   }[],
   contractVersion: number = USAGE_CONTRACT_VERSION,
 ): UsageSummary {
@@ -71,6 +73,7 @@ function summary(
       malformedRecords: 0,
       distinctSessions: source.distinctSessions ?? 1,
       message: null,
+      ...(source.instanceId === undefined ? {} : { instanceId: source.instanceId }),
     })),
     pricing: { status: "fresh", source: "litellm", fetchedAt: null, knownModels: 10 },
     scanDurationMs: 1,

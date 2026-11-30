@@ -11,6 +11,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
+  foldLegacyModelAccounts,
   isProviderDriverKind,
   ProviderDriverKind,
   ProviderInstanceId,

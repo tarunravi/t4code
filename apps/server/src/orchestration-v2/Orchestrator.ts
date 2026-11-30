@@ -17,7 +17,12 @@ import {
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadIssueKeysEqual } from "@t3tools/contracts";
-import { routeCommandModelAccount } from "./modelAccountRouting.ts";
+import {
+  limitedAccountOf,
+  routeCommandModelAccount,
+  type ModelAccountSwitch,
+} from "./modelAccountRouting.ts";
+import { ModelAccountPool } from "./ModelAccountPool.ts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -1855,6 +1860,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Optional so harnesses without provider snapshots still build; threads then keep their account.
+  const modelAccountPool = yield* Effect.serviceOption(ModelAccountPool);
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -18388,6 +18395,90 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentThreadId === undefined ? dispatch : threadDispatch.withLock(parentThreadId, dispatch),
       ),
     );
+
+  const routeModelAccount = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    return yield* routeCommandModelAccount(
+      yield* serverSettings.getSettings.pipe(Effect.orDie),
+      command,
+      {
+        nowMs,
+        // A thread that cannot be read routes machine-wide; the dispatch then reports the failure.
+        thread: (threadId) =>
+          projectionStore.getThreadShell(threadId).pipe(
+            Effect.map((shell) =>
+              shell === null
+                ? null
+                : {
+                    projectId: shell.projectId,
+                    modelSelection: shell.modelSelection,
+                    parentThreadId: shell.lineage.parentThreadId,
+                    limitedInstanceId: limitedAccountOf(shell, nowMs),
+                  },
+            ),
+            Effect.orElseSucceed(() => null),
+          ),
+        pool: Option.match(modelAccountPool, {
+          onNone: () => Effect.succeed(null),
+          onSome: (pool) => Effect.all({ providers: pool.providers, cooldowns: pool.cooldowns }),
+        }),
+      },
+    );
+  });
+
+  // Left at the end of the last run on the old account, so it reads before the next turn.
+  const recordModelAccountSwitch = Effect.fn("Orchestrator.recordModelAccountSwitch")(function* (
+    switched: ModelAccountSwitch,
+    commandId: CommandId,
+  ) {
+    const { runs } = yield* projectionStore.getThreadRecords(switched.threadId, ["runs"]);
+    const run = runs
+      .filter((candidate) => candidate.providerInstanceId === switched.from)
+      .reduce<OrchestrationV2Run | undefined>(
+        (latest, candidate) =>
+          latest === undefined || candidate.ordinal > latest.ordinal ? candidate : latest,
+        undefined,
+      );
+    if (run === undefined) return;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const name = (instanceId: ProviderInstanceId) =>
+      settings.providerInstances[instanceId]?.displayName?.trim() || instanceId;
+    const now = yield* DateTime.now;
+    yield* writeSystemEvents([
+      {
+        type: "turn-item.updated",
+        threadId: switched.threadId,
+        runId: run.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: idAllocator.derive.runSignalTurnItem({
+            runId: run.id,
+            signal: `account-switch:${commandId}`,
+          }),
+          threadId: switched.threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: run.ordinal * 100 + 99,
+          type: "system_notice" as const,
+          status: "completed" as const,
+          level: "info" as const,
+          title: "Switched account",
+          message:
+            switched.reason === "usage_limit"
+              ? `${name(switched.from)} hit its usage limit, so this thread continues on ${name(switched.to)}.`
+              : `${name(switched.from)} can't run this thread right now, so it continues on ${name(switched.to)}.`,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      },
+    ]);
+  });
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {

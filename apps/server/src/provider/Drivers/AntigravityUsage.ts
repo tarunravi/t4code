@@ -218,9 +218,13 @@ const make = Effect.gen(function* () {
     if (instances.length === 0) return [];
     yield* ensureLoaded;
     const roots: Array<string> = [];
+    // Each profile is one instance's Google account; history on shared roots names no account.
+    const rootInstances = new Map<string, ProviderInstanceId>();
     for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
     for (const { instanceId } of instances) {
-      roots.push(path.join(yield* profileDirectory(instanceId), "antigravity-acp"));
+      const root = path.join(yield* profileDirectory(instanceId), "antigravity-acp");
+      roots.push(root);
+      rootInstances.set(root, instanceId);
     }
     const unreadProfiles = new Set<string>();
     for (const instanceId of unreadInstanceIds)
@@ -235,6 +239,7 @@ const make = Effect.gen(function* () {
       if (!unreadProfiles.has(profileDir)) roots.push(path.join(profileDir, "antigravity-acp"));
     }
     const conversationDirs = new Set<string>();
+    const dirInstances = new Map<string, ProviderInstanceId>();
     for (const root of roots) {
       const resolvedRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
       const nested = path.join(resolvedRoot, "conversations");
@@ -243,7 +248,10 @@ const make = Effect.gen(function* () {
         .pipe(Effect.catchCause(() => Effect.succeed(false))))
         ? nested
         : resolvedRoot;
-      conversationDirs.add(yield* fileSystem.realPath(dir).pipe(Effect.orElseSucceed(() => dir)));
+      const conversationDir = yield* fileSystem.realPath(dir).pipe(Effect.orElseSucceed(() => dir));
+      conversationDirs.add(conversationDir);
+      const instanceId = rootInstances.get(root);
+      if (instanceId !== undefined) dirInstances.set(conversationDir, instanceId);
     }
     const dirs = [...conversationDirs];
     const rootsKey = dirs.join("\0");
