@@ -251,6 +251,7 @@ import { hasPresentedActiveVoiceInput } from "../speech/voiceInputSession";
 import { DEFAULT_RESOLVED_KEYBINDINGS, isMacPlatform } from "@t3tools/shared/keybindings";
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "../keybindings";
 import { cn } from "~/lib/utils";
+import { Button } from "./ui/button";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
@@ -3532,13 +3533,22 @@ export default function ChatView(props: ChatViewProps) {
     void onSend(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
-  const botStageActive = useBotStageActive(serverThread?.source ?? null);
+  const botStageMode = useBotStageMode(serverThread?.source ?? null);
+  const botStageActive = botStageMode !== "off";
   // A bot's own thread reads as a chat with the bot; every other thread keeps the timeline.
   const botChatCandidate = useBotChat(serverThread?.source ?? null);
   const botChat = embedded || serverThread === null ? null : botChatCandidate;
+  // Character Mode: the character fills the middle and the chat and composer sit in a column
+  // beside it. A narrow window has no room for both, so there the chat covers the character.
+  const { characterChat } = useBotView();
+  const characterLayout = botStageMode === "character" && botChat !== null;
+  const characterChatShown = characterLayout && (characterChat ?? !shouldUsePlanSidebarSheet);
+  const characterColumn = characterChatShown && !shouldUsePlanSidebarSheet;
   // The bot's character opens as a right-panel tab the first time its chat shows on this panel.
   // A narrow window would lay the panel over the chat, so there it waits for the panel toggle.
-  const botChatThreadRef = botChat === null || shouldUsePlanSidebarSheet ? null : activeThreadRef;
+  // Character Mode already shows the character in the middle, and one avatar per page is enough.
+  const botChatThreadRef =
+    botChat === null || shouldUsePlanSidebarSheet || characterLayout ? null : activeThreadRef;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- adds the character tab to the panel store when a bot chat opens
   useEffect(() => {
     if (botChatThreadRef === null) return;
@@ -4059,7 +4069,11 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
-        <div className="relative flex min-h-0 min-w-0 flex-1">
+        <div
+          className="relative flex min-h-0 min-w-0 flex-1"
+          // Character Mode's chat column and the composer under it share this width.
+          style={{ "--bot-character-chat-width": "clamp(340px, 38%, 460px)" } as CSSProperties}
+        >
           <ThreadFindCanvas
             findOptions={{
               skills: timelineSkills,
@@ -4108,6 +4122,7 @@ export default function ChatView(props: ChatViewProps) {
               className={cn(
                 "relative flex min-h-0 flex-1 flex-col bg-background",
                 botStageActive && "isolate",
+                characterColumn && "flex-row",
               )}
             >
               {embedded || serverThread === null ? null : (
@@ -4115,6 +4130,9 @@ export default function ChatView(props: ChatViewProps) {
                   thread={serverThread.source}
                   threadRef={activeThreadRef}
                   onSendText={sendVoiceTextStable}
+                  chatShown={characterChatShown}
+                  bottomInset={characterChatShown ? 0 : composerReservedHeight}
+                  hidden={characterChatShown && !characterColumn}
                 />
               )}
               <WorkspaceMutationIdContext value={workspaceMutationId}>
@@ -4346,12 +4364,14 @@ export default function ChatView(props: ChatViewProps) {
                 </WorkspaceMutationIdContext>
               )}
 
-              {showScrollToBottom && !isThreadFindActive && botChat === null && (
-                <ScrollToEndButton
-                  bottom={scrollToEndClearance + 4}
-                  summary={scrollToEndSummary}
-                  onScrollToEnd={() => scrollToEnd(true)}
-                />
+                  {showScrollToBottom && !isThreadFindActive && botChat === null && (
+                    <ScrollToEndButton
+                      bottom={scrollToEndClearance + 4}
+                      summary={scrollToEndSummary}
+                      onScrollToEnd={() => scrollToEnd(true)}
+                    />
+                  )}
+                </div>
               )}
             </div>
 
@@ -4370,7 +4390,10 @@ export default function ChatView(props: ChatViewProps) {
               className={
                 isDraftHeroState
                   ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
-                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
+                  : characterColumn
+                    ? // Character Mode keeps the composer under the chat column, beside the character.
+                      "pointer-events-none absolute right-0 bottom-0 z-20 w-[var(--bot-character-chat-width)] pt-1.5 sm:pt-2"
+                    : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
               }
             >
               <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">
