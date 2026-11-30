@@ -30,7 +30,9 @@ import {
   OrchestratorMcpThreadForceStopInput,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
+  OrchestratorMcpThreadDetail,
   OrchestratorMcpThreadListInput,
+  OrchestratorMcpThreadListItem,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
@@ -53,6 +55,7 @@ import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { BotsFilter, McpBotRef } from "../bots/ownership.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
@@ -243,11 +246,16 @@ const CreateThreadsTool = Tool.make("create_threads", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+/** A bot's chat is marked with its bot rather than passing for an ordinary thread. */
+const withBot = Struct.assign({ bot: Schema.optional(McpBotRef) });
+
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
     "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
-  parameters: OrchestratorMcpThreadListInput,
-  success: OrchestratorMcpThreadListResult,
+  parameters: OrchestratorMcpThreadListInput.mapFields(Struct.assign({ bots: BotsFilter })),
+  success: OrchestratorMcpThreadListResult.mapFields(
+    Struct.assign({ threads: Schema.Array(OrchestratorMcpThreadListItem.mapFields(withBot)) }),
+  ),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -261,7 +269,9 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
     "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadReadInput,
-  success: OrchestratorMcpThreadReadResult,
+  success: OrchestratorMcpThreadReadResult.mapFields(
+    Struct.assign({ thread: OrchestratorMcpThreadDetail.mapFields(withBot) }),
+  ),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
