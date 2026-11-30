@@ -334,6 +334,7 @@ export const make = Effect.gen(function* () {
     });
   const hostname = yield* HostProcess.Hostname;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
+  const botAttribution = yield* UsageBotAttribution.UsageBotAttribution;
 
   const fileCache: ScanCache = new Map();
   let fileCacheVersion = 0;
@@ -1938,6 +1939,7 @@ export const make = Effect.gen(function* () {
     const rateModelResolver = (provider: UsageProviderKind, model: string) =>
       providerRateModels.get(provider)?.(model);
 
+    const sessionBots = yield* botAttribution.read;
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,

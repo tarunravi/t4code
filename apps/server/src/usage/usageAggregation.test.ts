@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { BotId } from "@t3tools/contracts";
 
 import { resolveModelAliases, UsageAggregator } from "./usageAggregation.ts";
 import type { RateTable } from "./usagePricing.ts";

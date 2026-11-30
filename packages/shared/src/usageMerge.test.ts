@@ -1,6 +1,7 @@
 import {
   USAGE_CONTRACT_VERSION,
   USAGE_MERGE_COMPATIBLE_SINCE,
+  BotId,
   type EnvironmentId,
   ProviderInstanceId,
   type UsageBucket,
