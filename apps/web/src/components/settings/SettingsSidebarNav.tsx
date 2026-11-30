@@ -31,6 +31,7 @@ import {
   Settings2Icon,
   ShieldCheckIcon,
   SmartphoneIcon,
+  SmileIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
