@@ -33,6 +33,7 @@ import type {
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { isBotProject, isBotThread } from "./botOwned";
 import { environmentProjects } from "./projects";
 import { environmentPresentations } from "./presentation";
 import { environmentServerConfigsAtom } from "./server";
@@ -129,11 +130,17 @@ export function useHiddenThreadKeys(): ReadonlySet<string> {
   return useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
 }
 
-/** Thread shells minus those the tag filter hides, for lists that show threads to the user. */
+const listedVisibleThreadShellsAtom = Atom.map(
+  environmentThreadShells.visibleThreadShellsAtom,
+  stableFilter<EnvironmentThreadShell>((thread) => !isBotThread(thread)),
+).pipe(Atom.withLabel("web-listed-visible-thread-shells"));
+
+/**
+ * Thread shells minus those the tag filter hides and the bots' own, for lists
+ * that show threads to the user.
+ */
 export function useVisibleThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
-  return useAtomValue(
-    enabled ? environmentThreadShells.visibleThreadShellsAtom : EMPTY_THREAD_SHELLS_ATOM,
-  );
+  return useAtomValue(enabled ? listedVisibleThreadShellsAtom : EMPTY_THREAD_SHELLS_ATOM);
 }
 
 export function useAllEnvironmentShellsBootstrapped(): boolean {

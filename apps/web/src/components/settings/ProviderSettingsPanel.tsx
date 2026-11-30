@@ -73,7 +73,7 @@ import {
   serverEnvironment,
 } from "../../state/server";
 import { useEnvironmentSessionState } from "../../state/session";
-import { useProjects } from "../../state/entities";
+import { useListedProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
 import {
@@ -1382,7 +1382,7 @@ function ProviderInstanceRow({
   readonly accounts: ReactNode;
 }) {
   const gt = useGT();
-  const allProjects = useProjects();
+  const allProjects = useListedProjects();
   const secretSources = useSecretSources(environmentId);
   const acpProjects =
     mode === "editor" && liveProvider?.driver === "acpRegistry"

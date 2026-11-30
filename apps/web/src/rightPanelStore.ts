@@ -62,6 +62,8 @@ export type RightPanelSurface =
       splitDirection?: "horizontal" | "vertical";
     }
   | { id: "diff"; kind: "diff" }
+  /** A bot's Live2D character, beside the bot's own chat. */
+  | { id: "character"; kind: "character" }
   | {
       id: "files";
       kind: "files";
@@ -358,6 +360,8 @@ const singletonSurface = (
       return { id: "subagents", kind };
     case "device":
       return { id: "device", kind };
+    case "character":
+      return { id: "character", kind };
   }
 };
 

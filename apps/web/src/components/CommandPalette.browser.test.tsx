@@ -45,6 +45,7 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => entities.projects,
+  useListedProjects: () => entities.projects,
   useVisibleThreadShells: () => entities.threads,
 }));
 

@@ -1009,7 +1009,6 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
-  const bots = useBotRegistry();
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -3837,7 +3836,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               onClearSearch={clearThreadSearch}
             />
             <BotsSidebarSection
-              threads={allThreads}
               activeThreadId={routeThreadRef?.threadId ?? null}
               onOpenThread={(ref) => void navigateToThread(ref)}
             />

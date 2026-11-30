@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
 
-import { useAllEnvironmentShellsBootstrapped, useProjects } from "~/state/entities";
+import { useAllEnvironmentShellsBootstrapped, useListedProjects } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import {
   applyPullRequestOverrides,
@@ -74,7 +74,7 @@ export function usePullRequestScope(
   hostAvailability: PullRequestHostAvailability,
 ) {
   const { environments } = useEnvironments();
-  const allProjects = useProjects();
+  const allProjects = useListedProjects();
   const projectsKnown = useAllEnvironmentShellsBootstrapped();
   const capableEnvironments = environments
     .filter((environment) => environment.serverConfig !== null)

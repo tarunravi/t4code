@@ -3536,6 +3536,29 @@ export default function ChatView(props: ChatViewProps) {
   // A bot's own thread reads as a chat with the bot; every other thread keeps the timeline.
   const botChatCandidate = useBotChat(serverThread?.source ?? null);
   const botChat = embedded || serverThread === null ? null : botChatCandidate;
+  // The bot's character opens as a right-panel tab the first time its chat shows on this panel.
+  // A narrow window would lay the panel over the chat, so there it waits for the panel toggle.
+  const botChatThreadRef = botChat === null || shouldUsePlanSidebarSheet ? null : activeThreadRef;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- adds the character tab to the panel store when a bot chat opens
+  useEffect(() => {
+    if (botChatThreadRef === null) return;
+    const panels = useRightPanelStore.getState();
+    const current = selectThreadRightPanelState(panels.byThreadKey, botChatThreadRef);
+    if (current.surfaces.some((surface) => surface.kind === "character")) return;
+    panels.open(botChatThreadRef, "character");
+  }, [botChatThreadRef]);
+  // In a narrow window the panel is a sheet over the chat and composer, so the bot chat starts
+  // with it closed; the panel toggle still opens it.
+  const narrowBotChatThreadRef =
+    botChat !== null && shouldUsePlanSidebarSheet ? activeThreadRef : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the character sheet when a bot chat shows in a narrow window
+  useEffect(() => {
+    if (narrowBotChatThreadRef === null) return;
+    const panels = useRightPanelStore.getState();
+    const current = selectThreadRightPanelState(panels.byThreadKey, narrowBotChatThreadRef);
+    const active = current.surfaces.find((surface) => surface.id === current.activeSurfaceId);
+    if (current.isOpen && active?.kind === "character") panels.close(narrowBotChatThreadRef);
+  }, [narrowBotChatThreadRef]);
   // Words heard in bot voice mode go out as their own message; the typed draft is left alone.
   const sendVoiceText = (text: string) => {
     const sendContext = composerRef.current?.getSendContext();
@@ -3931,7 +3954,9 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
-      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+      // A bot chat has no workspace details or terminal; its panel holds the character.
+      showThreadPanelControl={!inlineRightPanelOwnsTitleBar && botChat === null}
+      showTerminalControl={botChat === null}
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
@@ -4801,8 +4826,6 @@ export default function ChatView(props: ChatViewProps) {
           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
         ) : null}
       </div>
-
-      {embedded || serverThread === null ? null : <BotAvatarDock thread={serverThread.source} />}
 
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel
