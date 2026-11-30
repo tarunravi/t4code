@@ -156,7 +156,8 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-03-17T19:12:28.000Z",
 };
 
-const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
+/** The fields every completed turn item shares. */
+export const turnItemBase = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
   id: TurnItemId.make(id),
   threadId,
   runId,
@@ -175,7 +176,7 @@ const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => 
 
 function userItem(threadId: ThreadId, runId: RunId, id: string, ordinal: number, text: string) {
   return {
-    ...base(threadId, runId, id, ordinal),
+    ...turnItemBase(threadId, runId, id, ordinal),
     type: "user_message",
     messageId: MessageId.make(id),
     text,
@@ -195,7 +196,7 @@ function assistantItem(
   streaming = false,
 ) {
   return {
-    ...base(threadId, runId, id, ordinal),
+    ...turnItemBase(threadId, runId, id, ordinal),
     type: "assistant_message",
     messageId: MessageId.make(id),
     text,
@@ -647,6 +648,9 @@ export function installFakeEnvironment(
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
+    }
+    if (url.pathname === "/api/bots" && options?.bots !== undefined) {
+      return json({ bots: options.bots });
     }
     // Snapshot endpoints fall back to the socket, which serves the same fixtures.
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);

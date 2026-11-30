@@ -432,6 +432,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Set in a bot's chat: the composer says "Message <name>" and leaves out its model and mode controls. */
+  botName?: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
