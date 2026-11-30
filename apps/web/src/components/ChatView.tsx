@@ -4056,6 +4056,9 @@ export default function ChatView(props: ChatViewProps) {
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
+              {embedded || serverThread === null ? null : (
+                <BotStage thread={serverThread.source} threadRef={activeThreadRef} />
+              )}
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
                   pendingApprovals={pendingApprovals}
