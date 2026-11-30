@@ -3532,6 +3532,28 @@ export default function ChatView(props: ChatViewProps) {
     void onSend(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
+  const botStageActive = useBotStageActive(serverThread?.source ?? null);
+  // Words heard in bot voice mode go out as their own message; the typed draft is left alone.
+  const sendVoiceText = (text: string) => {
+    const sendContext = composerRef.current?.getSendContext();
+    if (!sendContext) return false;
+    void onSend(undefined, "auto", "foreground", undefined, {
+      prompt: text,
+      sendContext: {
+        ...sendContext,
+        prompt: text,
+        images: [],
+        files: [],
+        terminalContexts: [],
+        previewAnnotations: [],
+        reviewComments: [],
+        threadContexts: [],
+        environmentContexts: [],
+      },
+    });
+    return true;
+  };
+  const sendVoiceTextStable = useStableCallback(sendVoiceText);
   const onComposerResumeStable = useStableCallback(onResume);
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Read from the projection the footer renders, so the scroll below sees the new message.
@@ -4054,10 +4076,18 @@ export default function ChatView(props: ChatViewProps) {
             />
             <div
               {...conversationArea}
-              className="relative flex min-h-0 flex-1 flex-col bg-background"
+              // The bot voice stage covers the timeline, minimap included, and stays under the composer.
+              className={cn(
+                "relative flex min-h-0 flex-1 flex-col bg-background",
+                botStageActive && "isolate",
+              )}
             >
               {embedded || serverThread === null ? null : (
-                <BotStage thread={serverThread.source} threadRef={activeThreadRef} />
+                <BotStage
+                  thread={serverThread.source}
+                  threadRef={activeThreadRef}
+                  onSendText={sendVoiceTextStable}
+                />
               )}
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
