@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 
 import {
+  automaticRoutingModelOption,
   buildModelOptions,
   modelOptionForSelection,
   describeUnavailableModelSelection,
