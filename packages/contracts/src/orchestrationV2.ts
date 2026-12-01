@@ -3682,6 +3682,8 @@ export const OrchestrationV2Command = Schema.Union([
     managedByBotId: Schema.optional(BotId),
     titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,
+    /** The user picked this account, so a pooled driver runs it there. Older clients omit it. */
+    explicitAccount: Schema.optional(Schema.Boolean),
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     branch: Schema.NullOr(GitRefName),
@@ -3976,6 +3978,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     modelSelection: ModelSelection,
+    /** The user picked this account, so a pooled driver runs it there. Older clients omit it. */
+    explicitAccount: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
@@ -4006,6 +4010,8 @@ export const OrchestrationV2Command = Schema.Union([
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
     modelSelection: Schema.optional(ModelSelection),
+    /** The user picked this account, so a pooled driver runs it there. Older clients omit it. */
+    explicitAccount: Schema.optional(Schema.Boolean),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
@@ -4114,6 +4120,8 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("queued-run.edit"),
     modelSelection: Schema.optional(ModelSelection),
+    /** The user picked this account, so a pooled driver runs it there. Older clients omit it. */
+    explicitAccount: Schema.optional(Schema.Boolean),
     context: Schema.optional(OrchestrationMessageContext),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4176,6 +4184,8 @@ export const OrchestrationV2Command = Schema.Union([
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,
+    /** The caller named this account, so a pooled driver runs the task there. */
+    explicitAccount: Schema.optional(Schema.Boolean),
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
@@ -4633,6 +4643,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   generateTitle: Schema.optional(Schema.Boolean),
   modelSelection: ModelSelection,
+  /** The user picked this account, so a pooled driver runs it there. Older clients omit it. */
+  explicitAccount: Schema.optional(Schema.Boolean),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,

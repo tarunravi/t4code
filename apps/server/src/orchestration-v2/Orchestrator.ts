@@ -22,7 +22,7 @@ import {
   routeCommandModelAccount,
   type ModelAccountSwitch,
 } from "./modelAccountRouting.ts";
-import { ModelAccountPool } from "./ModelAccountPool.ts";
+import { ModelAccountPool, recordPlacement } from "./ModelAccountPool.ts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -18420,7 +18420,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         pool: Option.match(modelAccountPool, {
           onNone: () => Effect.succeed(null),
-          onSome: (pool) => Effect.all({ providers: pool.providers, cooldowns: pool.cooldowns }),
+          onSome: (pool) =>
+            Effect.all({
+              providers: pool.providers,
+              cooldowns: pool.cooldowns,
+              reservations: pool.reservations,
+            }),
         }),
       },
     );
@@ -18497,9 +18502,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* awaitLaunchWorktree(command.threadId);
     }
+    // Routing keeps the thread id, so the lock it runs under is the routed command's lock too.
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command),
+      route(command).pipe(Effect.flatMap((routed) => dispatchWithReceiptEffect(routed))),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.

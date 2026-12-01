@@ -102,6 +102,8 @@ const queuedRunEdits = makeQueuedRunEditStore<EditingQueuedRun>({
 
 interface QueuedRunEditContent {
   readonly modelSelection: ModelSelection;
+  /** The user picked the selection's account; see the composer's send context. */
+  readonly explicitAccount?: boolean;
   readonly prompt: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
   readonly files: ReadonlyArray<ComposerFileAttachment>;
@@ -188,6 +190,7 @@ async function submitQueuedRunEdit(input: {
         runId: editing.runId,
         text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+        ...(input.modelSelection && content.explicitAccount ? { explicitAccount: true } : {}),
         edit: {
           messageId: editing.messageId,
           attachments: uploads,

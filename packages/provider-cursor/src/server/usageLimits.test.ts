@@ -77,6 +77,35 @@ describe("Cursor usage limits", () => {
     }),
   );
 
+  it.effect("reads the API key's account even when the shell has another auth token", () =>
+    Effect.gen(function* () {
+      const authorizations: Array<string | undefined> = [];
+      const limits = yield* readCursorUsageLimits(
+        { apiEndpoint: "" },
+        { CURSOR_AUTH_TOKEN: "inherited-token", CURSOR_API_KEY: "instance-key" },
+      ).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            authorizations.push(request.headers.authorization);
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  request.url.endsWith("/auth/exchange_user_api_key")
+                    ? { accessToken: "instance-access-token" }
+                    : { planUsage: { totalPercentUsed: 12 } },
+                ),
+              ),
+            );
+          }),
+        ),
+      );
+      expect(authorizations).toEqual(["Bearer instance-key", "Bearer instance-access-token"]);
+      expect(limits.windows[0]?.usedPercent).toBe(12);
+    }),
+  );
+
   it.effect("does not send an API key to a custom endpoint", () =>
     Effect.gen(function* () {
       for (const [apiEndpoint, environment] of [

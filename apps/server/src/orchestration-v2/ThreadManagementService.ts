@@ -876,7 +876,12 @@ const make = Effect.gen(function* () {
             ),
           pool: Option.match(modelAccountPool, {
             onNone: () => Effect.succeed(null),
-            onSome: (pool) => Effect.all({ providers: pool.providers, cooldowns: pool.cooldowns }),
+            onSome: (pool) =>
+              Effect.all({
+                providers: pool.providers,
+                cooldowns: pool.cooldowns,
+                reservations: pool.reservations,
+              }),
           }),
         }),
       ),

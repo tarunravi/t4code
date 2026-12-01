@@ -604,6 +604,14 @@ export function useThreadComposerState(input: {
         ...(!edit.followsThreadSelection || draft.modelSelection
           ? { modelSelection: draft.modelSelection ?? thread.modelSelection }
           : {}),
+        // The edit draft holds the run's own selection or the user's pick, either one decided.
+        ...(picksThreadAccount(
+          draft.modelSelection,
+          thread,
+          selectedEnvironmentRuntime?.serverConfig?.providers,
+        )
+          ? { explicitAccount: true }
+          : {}),
         edit: {
           messageId: edit.messageId,
           attachments: payload.attachments,
@@ -923,6 +931,9 @@ export function useThreadComposerState(input: {
       attachments,
       context: draft.context,
       modelSelection,
+      ...(picksThreadAccount(draft.modelSelection, thread, serverConfig?.providers)
+        ? { explicitAccount: true }
+        : {}),
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(compactBeforeSend

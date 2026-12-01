@@ -4,6 +4,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  hasIndividualLimitPools,
   type LimitAccount,
   type LimitPool,
   type LimitPoolMember,
@@ -679,7 +680,7 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
           <span className="truncate font-normal text-muted-foreground">{accountName}</span>
         ) : null}
         {pool.account?.email ? <AccountChip email={pool.account.email} /> : null}
-        {pool.account?.email && MULTI_ACCOUNT_DRIVERS.has(pool.driver) ? (
+        {pool.account?.email && hasIndividualLimitPools(pool.driver) ? (
           <RedactedSensitiveText
             value={pool.account.email}
             ariaLabel={gt("Toggle account email visibility")}

@@ -73,7 +73,8 @@ export const readCursorUsageLimits = Effect.fn("readCursorUsageLimits")(function
       environment.CURSOR_API_ENDPOINT?.trim() ||
       DEFAULT_CURSOR_API_ENDPOINT
     ).replace(/\/$/, "");
-    let token = environment.CURSOR_AUTH_TOKEN?.trim();
+    // Turns run only on the instance's API key, so an auth token inherited from the shell would
+    // read another account's usage.
     const apiKey = environment.CURSOR_API_KEY?.trim();
     if (!token && apiKey) {
       if (endpoint !== DEFAULT_CURSOR_API_ENDPOINT) {
@@ -85,7 +86,7 @@ export const readCursorUsageLimits = Effect.fn("readCursorUsageLimits")(function
       }
       token = yield* exchangeCursorApiKey(apiKey);
     }
-    if (!token) return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    const token = yield* exchangeCursorApiKey(apiKey);
     const client = yield* HttpClient.HttpClient;
     const response = yield* client.execute(
       HttpClientRequest.post(`${endpoint}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`).pipe(

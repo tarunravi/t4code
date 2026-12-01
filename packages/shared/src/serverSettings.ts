@@ -422,6 +422,7 @@ export function applyServerSettingsPatch(
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
     modelAccounts: modelAccountsPatch,
+    accountPools: accountPoolsPatch,
     antigravityModelAccounts: antigravityModelAccountsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
@@ -656,6 +657,9 @@ export function applyServerSettingsPatch(
             ...modelAccountsPatch,
           }),
         }
+      : {}),
+    ...(accountPoolsPatch !== undefined
+      ? { accountPools: mergeSettingsEntries(current.accountPools, accountPoolsPatch) }
       : {}),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
