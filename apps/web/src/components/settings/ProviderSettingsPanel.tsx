@@ -1135,6 +1135,8 @@ export function EnvironmentProviderSettings({
             ),
           };
 
+    const modelPreferences = readInstanceModelPreferences(settings, row.instanceId, row.driver);
+
     return (
       <ProviderInstanceRow
         key={row.instanceId}
@@ -1186,7 +1188,7 @@ export function EnvironmentProviderSettings({
                 )
             : false
         }
-        modelPreferences={readInstanceModelPreferences(settings, row.instanceId, row.driver)}
+        modelPreferences={modelPreferences}
         favorites={favorites}
         actions={rowActions}
         accounts={
@@ -1197,6 +1199,7 @@ export function EnvironmentProviderSettings({
               driver={row.driver}
               providers={serverProviders}
               routes={settings.modelAccounts[row.driver] ?? {}}
+              hiddenModels={modelPreferences.hiddenModels}
               selectedInstanceId={row.instanceId}
               readOnly={readOnly}
               supportsBilling={
