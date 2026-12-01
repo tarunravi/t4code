@@ -759,6 +759,12 @@ function computeModelOptions(
   const fallbackProvider = config?.providers.find(
     (entry) => entry.instanceId === fallbackModelSelection?.instanceId,
   );
+  const savedSlug = fallbackModelSelection?.model;
+  const fallbackModel =
+    fallbackProvider?.models.find((model) => model.slug === savedSlug) ??
+    (fallbackProvider && MULTI_ACCOUNT_DRIVERS.has(fallbackProvider.driver) && savedSlug
+      ? fallbackProvider.models.find((model) => model.aliases?.includes(savedSlug))
+      : undefined);
   if (
     fallbackModelSelection &&
     (providerInstanceId === undefined || fallbackModelSelection.instanceId === providerInstanceId)
@@ -773,6 +779,7 @@ function computeModelOptions(
     if (existing) {
       options.set(key, {
         ...existing,
+        key,
         selection:
           existing.providerDriver === "antigravity"
             ? fallbackModelSelection
@@ -788,6 +795,25 @@ function computeModelOptions(
       const instanceConfig = config?.settings?.providerInstances[fallbackModelSelection.instanceId];
       const providerDriver =
         provider?.driver ?? instanceConfig?.driver ?? fallbackModelSelection.instanceId;
+      const logicalDriver = logicalAccountDriver(providerDriver);
+      const providerKey = logicalDriver
+        ? defaultInstanceIdForDriver(logicalDriver)
+        : fallbackModelSelection.instanceId;
+      // A saved model can outlive its account's catalog. If a sibling offers it, only that
+      // sibling can be chosen for a new turn. Keep the saved account visible in the row.
+      const siblingOffersModel =
+        logicalDriver !== null &&
+        config?.providers.some(
+          (sibling) =>
+            sibling.driver === logicalDriver &&
+            sibling.instanceId !== fallbackModelSelection.instanceId &&
+            sibling.models.some(
+              (candidate) =>
+                (candidate.slug === fallbackModelSelection.model ||
+                  candidate.aliases?.includes(fallbackModelSelection.model)) &&
+                options.has(`${sibling.instanceId}:${candidate.slug}`),
+            ),
+        );
       const providerLabel = providerDisplayLabel({
         driver: providerDriver,
         displayName: provider?.displayName ?? instanceConfig?.displayName,
@@ -802,15 +828,14 @@ function computeModelOptions(
         label: model?.name ?? fallbackModelSelection.model,
         ...(shortName ? { shortName } : {}),
         subtitle: model?.subProvider ?? "",
-        providerKey: isProviderDriverKind(providerDriver)
-          ? logicalInstanceIdFor(fallbackModelSelection.instanceId, providerDriver)
-          : fallbackModelSelection.instanceId,
+        providerKey,
         providerLabel,
         providerDriver,
         providerBadge: providerBadgeFor(fallbackModelSelection.instanceId),
         isDefault: false,
         isLegacy: model?.isLegacy === true,
-        ...(isModelSelectionUnavailable(config, fallbackModelSelection, projectId) ||
+        ...(siblingOffersModel ||
+        isModelSelectionUnavailable(config, fallbackModelSelection, projectId) ||
         (provider !== undefined && !isProviderEnabledForProject(config, provider, projectId)) ||
         provider?.updateRequiredModels?.some((gated) => gated.slug === slug)
           ? { isUnavailable: true }

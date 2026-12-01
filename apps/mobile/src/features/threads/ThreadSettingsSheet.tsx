@@ -314,6 +314,7 @@ type ThreadSettingsSessionProps = {
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly allowsAccountPick?: boolean;
+  readonly selectedAccountExplicit?: boolean;
   readonly onSelectModel: (option: ModelOption) => void;
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
@@ -689,7 +690,10 @@ function ThreadSettingsSessionProvider(
       pendingModelAfterPress({
         current,
         pressed: option,
-        pressedIsApplied: isApplied(option),
+        pressedIsApplied:
+          !props.selectedAccountExplicit &&
+          option.selection.instanceId === props.selectedModel?.instanceId &&
+          option.selection.model === props.selectedModel.model,
         restoreSelection: props.restoreSelection,
       }),
     );
@@ -1755,6 +1759,7 @@ export function NewTaskThreadSettingsRouteScreen() {
   return (
     <ThreadSettingsPickerScreen
       allowsAccountPick
+      selectedAccountExplicit={flow.selectedAccountExplicit}
       environmentId={flow.selectedEnvironmentId}
       projectId={flow.selectedProject?.id ?? null}
       cwd={flow.workspaceCwd}
