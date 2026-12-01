@@ -53,6 +53,8 @@ import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
 import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
 import { useEnvironmentQuery } from "../../state/query";
+import { botListAtom } from "../../state/bots";
+import { botForThread } from "../bots/botPresentation";
 import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
 import { vcsEnvironment } from "../../state/vcs";
 import { LoadingScreen } from "../../components/LoadingScreen";
@@ -708,6 +710,14 @@ function ThreadRouteContent(
     selectedThreadProject,
     selectedEnvironmentConnection,
   } = useThreadSelection();
+  const botRoster = useEnvironmentQuery(
+    selectedThread !== null &&
+      (selectedThread.source.managedByBotId !== undefined ||
+        selectedThread.id.startsWith("bot-main:"))
+      ? botListAtom(selectedThread.environmentId)
+      : null,
+  );
+  const bot = botForThread(botRoster.data?.bots ?? [], selectedThread);
   useRememberThreadProject(selectedThreadProject);
   const canOperateThread = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
@@ -1521,6 +1531,7 @@ function ThreadRouteContent(
           )
         }
         canOperateThread={canOperateThread}
+        botName={bot?.name}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
         onOpenAgentsInspector={props.inspectorPresentation ? undefined : handleOpenAgentsInspector}

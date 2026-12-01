@@ -526,7 +526,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: props.threads,
+    threads: listThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
@@ -886,7 +886,7 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
-  if (!hasAnyThreads) {
+  if (!hasAnyThreads && visibleBots.length === 0) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -967,6 +967,13 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
+      {visibleBots.length > 0 ? (
+        <HomeBotsSection
+          bots={visibleBots}
+          environments={props.environments}
+          selectedThreadKey={selectedThreadKey}
+        />
+      ) : null}
     </>
   );
 
@@ -1009,7 +1016,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListV2Items.length === 0) {
+  if (Platform.OS === "android" && threadListV2Items.length === 0 && visibleBots.length === 0) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
