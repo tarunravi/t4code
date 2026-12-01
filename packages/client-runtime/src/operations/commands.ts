@@ -158,6 +158,7 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
+  readonly explicitAccount?: boolean;
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
   readonly regenerateTitle?: boolean;
@@ -811,6 +812,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
         commandId: result === null ? commandId : CommandId.make(`${commandId}:model-selection`),
         threadId: input.threadId,
         modelSelection: input.modelSelection,
+        ...(input.explicitAccount === undefined ? {} : { explicitAccount: input.explicitAccount }),
       });
     }
     return result ?? { sequence: 0 };
@@ -925,7 +927,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       title: input.titleSeed ?? thread.title,
       generateTitle: input.titleSeed !== undefined,
       modelSelection: input.modelSelection ?? thread.modelSelection,
-      ...(input.explicitAccount && input.modelSelection ? { explicitAccount: true } : {}),
+      ...(input.explicitAccount !== undefined && input.modelSelection
+        ? { explicitAccount: input.explicitAccount }
+        : {}),
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
       workspaceStrategy,
@@ -966,7 +970,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         attachments,
         ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
-        ...(input.explicitAccount && input.modelSelection ? { explicitAccount: true } : {}),
+        ...(input.explicitAccount !== undefined && input.modelSelection
+          ? { explicitAccount: input.explicitAccount }
+          : {}),
         ...(input.sourceProposedPlan === undefined
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
@@ -998,7 +1004,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       attachments,
       ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
-      ...(input.explicitAccount && input.modelSelection ? { explicitAccount: true } : {}),
+      ...(input.explicitAccount !== undefined && input.modelSelection
+        ? { explicitAccount: input.explicitAccount }
+        : {}),
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
@@ -1329,7 +1337,9 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
     runId: input.runId,
     text: input.text,
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
-    ...(input.explicitAccount && input.modelSelection ? { explicitAccount: true } : {}),
+    ...(input.explicitAccount !== undefined && input.modelSelection
+      ? { explicitAccount: input.explicitAccount }
+      : {}),
     ...(attachments === undefined ? {} : { attachments }),
     ...(input.edit?.context && attachments
       ? {

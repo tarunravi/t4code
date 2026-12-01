@@ -12,6 +12,7 @@ import {
 
 import {
   buildModelOptions,
+  modelOptionForSelection,
   describeUnavailableModelSelection,
   groupByProvider,
   isModelSelectionUnavailable,
@@ -134,11 +135,13 @@ describe("mobile model options", () => {
         models: [{ slug: "test", name: "Test", capabilities: null }],
       })),
     } as unknown as ServerConfig;
-    expect(
-      buildModelOptions(config, null, ProviderInstanceId.make("codex"), null).map(
-        (option) => option.providerKey,
-      ),
-    ).toEqual(["codex", "codex_work"]);
+    const options = buildModelOptions(config, null, ProviderInstanceId.make("codex"), null);
+    expect(options.map((option) => option.providerKey)).toEqual(["codex"]);
+    expect(options.map((option) => option.selection.instanceId)).toEqual(["codex"]);
+    expect(options[0]?.accountOptions?.map((option) => option.selection.instanceId)).toEqual([
+      "codex",
+      "codex_work",
+    ]);
   });
 
   it.each(["disabled", "unavailable", "missing"] as const)(
@@ -368,18 +371,28 @@ describe("synchronized mobile model visibility", () => {
     })),
   } as unknown as ServerConfig;
 
-  it("applies server visibility and ordering independently to each provider instance", () => {
+  it("applies logical provider visibility and ordering across a driver's accounts", () => {
     const options = buildModelOptions(config, null, undefined, null);
-    expect(
-      options
-        .filter((option) => option.providerKey === provider)
-        .map((option) => option.selection.model),
-    ).toEqual(["second", "first", "custom"]);
-    expect(
-      options
-        .filter((option) => option.providerKey === other)
-        .map((option) => option.selection.model),
-    ).toEqual(["hidden", "first", "second", "custom"]);
+    expect(options.map((option) => option.providerKey)).toEqual(["codex", "codex", "codex"]);
+    expect(options.map((option) => option.selection.model)).toEqual(["second", "first", "custom"]);
+    expect(new Set(options.map((option) => option.selection.instanceId))).toEqual(
+      new Set([provider]),
+    );
+  });
+
+  it("keeps logical ordering global when models are split across accounts", () => {
+    const splitConfig = {
+      ...config,
+      providers: config.providers.map((providerConfig, index) => ({
+        ...providerConfig,
+        models: index === 0 ? [models[1]!] : [models[2]!, models[3]!],
+      })),
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(splitConfig, null, undefined, null);
+
+    expect(options.map((option) => option.selection.model)).toEqual(["second", "first", "custom"]);
+    expect(options).toHaveLength(3);
   });
 
   it("keeps a saved default alias on its catalog row and hides that row by its slug", () => {

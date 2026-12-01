@@ -3,6 +3,7 @@ import {
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
+  ProjectId,
   ProviderInstanceId,
   type ProviderAuthState,
   type ServerProvider,
@@ -210,6 +211,7 @@ const setProviders = (providers: ReadonlyArray<ServerProvider>) =>
 function panel(options?: {
   readonly readOnly?: boolean;
   readonly targetInstanceId?: ProviderInstanceId;
+  readonly projectIds?: readonly ProjectId[];
 }) {
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
@@ -221,6 +223,7 @@ function panel(options?: {
           {...(options?.targetInstanceId === undefined
             ? {}
             : { targetInstanceId: options.targetInstanceId })}
+          {...(options?.projectIds === undefined ? {} : { projectIds: options.projectIds })}
         />
       </div>
     </RegistryContext.Provider>
@@ -283,7 +286,7 @@ describe("EnvironmentProviderSettings routing", () => {
         },
       },
     };
-    await using _screen = await render(panel());
+    await using _screen = await render(panel({ targetInstanceId: customId }));
     await userEvent.click(page.getByRole("switch", { name: "Enable Work" }).first());
 
     expect(state.mutateProviderInstance).toHaveBeenCalledWith(

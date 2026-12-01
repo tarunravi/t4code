@@ -4,6 +4,7 @@ import {
   applyProviderInstanceSettings,
   deriveProviderInstanceEntries,
   getDefaultProviderInstanceModel,
+  logicalModelOptionsByInstance,
   isProviderInstancePickerReady,
   resolveDefaultProviderModelSelection,
   resolveSelectableProviderInstance,

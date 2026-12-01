@@ -85,6 +85,7 @@ import {
   markPromotedDraftThreadByRef,
   restoreFailedDraftThread,
   checkoutPullRequestUrlToLink,
+  captureExplicitComposerAccountPick,
   composerDraftHasUserContent,
   composerTargetKey,
   type ComposerFileAttachment,
@@ -1652,6 +1653,7 @@ export function useComposerSend(input: ComposerSendInput) {
           )
         : null;
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
+      const acknowledgeAccountPick = captureExplicitComposerAccountPick(composerDraftTarget);
       const startPromise = startThreadTurn({
         environmentId,
         input: {
@@ -1668,7 +1670,7 @@ export function useComposerSend(input: ComposerSendInput) {
             }),
           },
           modelSelection: ctxSelectedModelSelection,
-          ...(ctxExplicitAccount ? { explicitAccount: true } : {}),
+          ...(ctxExplicitAccount !== undefined ? { explicitAccount: ctxExplicitAccount } : {}),
           titleSeed: title,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
@@ -1706,6 +1708,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (ctxExplicitAccount) acknowledgeAccountPick();
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

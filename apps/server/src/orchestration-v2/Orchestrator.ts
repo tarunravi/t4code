@@ -943,6 +943,7 @@ function threadCreateInitialMessage(
     commandId: command.commandId,
     threadId: command.threadId,
     modelSelection: command.modelSelection,
+    ...(command.explicitAccount !== undefined ? { explicitAccount: command.explicitAccount } : {}),
     dispatchMode:
       workspaceStrategy === undefined
         ? { type: "start_immediately" }
@@ -8903,6 +8904,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ordinal,
         providerInstanceId: modelSelection.instanceId,
         modelSelection,
+        ...(command.explicitAccount !== undefined
+          ? { explicitAccount: command.explicitAccount }
+          : {}),
         providerThreadId: queuedProviderThread.id,
         userMessageId: command.messageId,
         rootNodeId,
@@ -9350,6 +9354,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ordinal,
         providerInstanceId: modelSelection.instanceId,
         modelSelection,
+        ...(command.explicitAccount !== undefined
+          ? { explicitAccount: command.explicitAccount }
+          : {}),
         providerThreadId,
         userMessageId: command.messageId,
         rootNodeId,
@@ -13698,10 +13705,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
-    let updatedRun =
-      command.modelSelection === undefined
-        ? queuedRun
-        : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
+    let updatedRun = queuedRun;
+    if (command.modelSelection !== undefined) {
+      // A replacement selection recomputes provenance: only an explicit pick on this edit pins
+      // the account; an ordinary logical pick remains poolable, while a text-only edit keeps both.
+      const { explicitAccount: _previousExplicitAccount, ...withoutPreviousExplicitAccount } =
+        queuedRun;
+      updatedRun = {
+        ...withoutPreviousExplicitAccount,
+        modelSelection,
+        providerInstanceId: modelSelection.instanceId,
+        ...(command.explicitAccount !== undefined
+          ? { explicitAccount: command.explicitAccount }
+          : {}),
+      };
+    }
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
       (isSlashCommand({
@@ -18428,6 +18446,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         }),
       },
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      ),
     );
   });
 

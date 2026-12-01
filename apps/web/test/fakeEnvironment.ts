@@ -443,6 +443,23 @@ const subscribeConfig = () =>
   });
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
+const shellSnapshot = () => ({
+  schemaVersion: 1 as const,
+  snapshotSequence: sequence,
+  projects,
+  threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
+  archivedThreads: [],
+});
+
+// An installation can reuse a connection the prior scenario left mounted. Its server state has
+// been replaced, so that connection needs the replacement's authoritative rows.
+const publishShellSnapshot = () => {
+  const queue = shellSubscriber;
+  if (queue === null) return;
+  sequence += 1;
+  void Effect.runPromise(Queue.offer(queue, { kind: "snapshot", snapshot: shellSnapshot() }));
+};
+
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -636,6 +653,7 @@ export function installFakeEnvironment(
   ];
   publishSnapshots();
   holdCommand = options?.holdCommand ?? (() => false);
+  publishShellSnapshot();
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);

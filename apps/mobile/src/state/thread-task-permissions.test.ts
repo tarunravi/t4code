@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
     attachments: [] as DraftComposerImageAttachment[],
     context: undefined as OrchestrationMessageContext | undefined,
     modelSelection: undefined as ModelSelection | undefined,
+    explicitAccount: undefined as boolean | undefined,
     runtimeMode: undefined as RuntimeMode | undefined,
   },
   serverConfig: null as ServerConfig | null,
@@ -271,9 +272,11 @@ beforeEach(() => {
     attachments: [],
     context: undefined,
     modelSelection: undefined,
+    explicitAccount: undefined,
     runtimeMode: undefined,
   };
   state.freshPending = false;
+  state.queuedEdit = null;
   state.questionDrafts = {};
   state.compactModel = null;
   state.compactDueAt = "";

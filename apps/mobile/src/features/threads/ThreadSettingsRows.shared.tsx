@@ -11,6 +11,7 @@ export type ModelRowProps = {
   readonly option: ModelOption;
   readonly selected: boolean;
   readonly onPress: () => void;
+  readonly accountMenu?: ReactNode;
   readonly isFavorite: boolean;
   readonly favoritesLoaded: boolean;
   readonly onToggleFavorite: () => void;
@@ -138,6 +139,7 @@ export function ModelRowContent(
         </View>
         {props.trailingSelection}
       </Pressable>
+      {props.accountMenu}
       {props.onToggleHidden ? (
         <Pressable
           accessibilityLabel={

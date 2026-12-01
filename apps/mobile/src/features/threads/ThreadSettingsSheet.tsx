@@ -6,13 +6,19 @@ import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native"
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  isProviderDriverKind,
+  multiAccountDriverOf,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import {
   modelFavoriteChanges,
   modelPreferencesMigrationPatch,
   resolveModelFavoriteSlug,
   resolveModelPreferences,
 } from "@t3tools/shared/serverSettings";
+import { logicalInstanceIdFor } from "@t3tools/shared/accountPooling";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -59,6 +65,8 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { Menu } from "../../components/ui/Menu";
+import { ControlPill } from "../../components/ui/ControlPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { AppBar } from "../../components/ui/AppBar";
@@ -69,6 +77,8 @@ import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   buildModelOptions,
   groupByProvider,
+  modelOptionForSelection,
+  modelPreferenceInstanceIds,
   serverConfigForCwd,
   type ModelOption,
   type ProviderGroup,
@@ -303,6 +313,7 @@ type ThreadSettingsSessionProps = {
   readonly prompt: string;
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
+  readonly allowsAccountPick?: boolean;
   readonly onSelectModel: (option: ModelOption) => void;
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
@@ -347,6 +358,7 @@ type ThreadSettingsSessionValue = {
   readonly commitPendingModel: () => boolean;
   readonly isApplied: (option: ModelOption) => boolean;
   readonly isDisplayed: (option: ModelOption) => boolean;
+  readonly allowsAccountPick: boolean;
   readonly pressModel: (option: ModelOption) => void;
   readonly setFavoritesOnly: (favoritesOnly: boolean) => void;
   readonly setProviderFilter: (providerKey: string | null) => void;
@@ -490,6 +502,13 @@ function ThreadSettingsSessionProvider(
       pendingHidden.current.has(option.key)
     )
       return;
+    const ids =
+      option.isHidden && isProviderDriverKind(option.providerDriver)
+        ? modelPreferenceInstanceIds(config, {
+            driver: option.providerDriver,
+            instanceId: option.selection.instanceId,
+          })
+        : [ProviderInstanceId.make(option.providerKey)];
     pendingHidden.current.add(option.key);
     setPendingHiddenKeys(new Set(pendingHidden.current));
     void Haptics.selectionAsync();
@@ -530,8 +549,7 @@ function ThreadSettingsSessionProvider(
   const displayedPrompt = pendingModel ? (pendingPrompt ?? props.prompt) : props.prompt;
 
   const isApplied = (option: ModelOption) =>
-    option.selection.instanceId === props.selectedModel?.instanceId &&
-    option.selection.model === props.selectedModel.model;
+    modelOptionForSelection([option], props.selectedModel) !== undefined;
   const isDisplayed = (option: ModelOption) =>
     pendingModel ? option.key === pendingModel.key : isApplied(option);
 
@@ -659,6 +677,14 @@ function ThreadSettingsSessionProvider(
     if (isApplied(option) || option.key !== pendingModel?.key) {
       setStagedPrompt(null);
     }
+    if (option.explicitAccount) {
+      setPendingPrompt(null);
+      setPendingModel({
+        ...option,
+        selection: props.restoreSelection?.(option.selection) ?? option.selection,
+      });
+      return;
+    }
     setPendingModel((current) =>
       pendingModelAfterPress({
         current,
@@ -672,7 +698,10 @@ function ThreadSettingsSessionProvider(
   const environmentId = props.environmentId;
   // Like the web picker's open tab: scanning every provider would spawn a probe per provider.
   const scannedInstanceId =
-    providerFilter !== null ? ProviderInstanceId.make(providerFilter) : props.providerInstanceId;
+    providerFilter !== null
+      ? (providerGroups.find((group) => group.providerKey === providerFilter)?.models[0]?.selection
+          .instanceId ?? props.providerInstanceId)
+      : props.providerInstanceId;
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
@@ -705,6 +734,7 @@ function ThreadSettingsSessionProvider(
     isApplied,
     isDisplayed,
     pressModel,
+    allowsAccountPick: props.allowsAccountPick === true,
     setFavoritesOnly,
     setProviderFilter,
     setSearchQuery,
@@ -809,13 +839,48 @@ function ThreadSettingsModelListRow(props: {
   readonly isLast: boolean;
 }) {
   const session = useThreadSettingsSession();
+  const gt = useGT();
   const onPress = () => session.pressModel(props.option);
+  const accounts = props.option.accountOptions ?? [];
 
   return (
     <ModelRow
       isFirst={props.isFirst}
       isLast={props.isLast}
       onPress={onPress}
+      accountMenu={
+        session.allowsAccountPick && accounts.length > 1 ? (
+          <Menu
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={gt("{provider} account options", { provider: props.option.label })}
+            title={props.option.label}
+            actions={accounts.map((account) => ({
+              id: account.selection.instanceId,
+              title: account.accountLabel ?? account.selection.instanceId,
+              state:
+                account.selection.instanceId === session.displayedModelSelection?.instanceId &&
+                props.option.selection.model === session.displayedModelSelection.model
+                  ? "on"
+                  : "off",
+              attributes: { disabled: account.isUnavailable === true || account.isHidden === true },
+            }))}
+            onPressAction={({ nativeEvent }) => {
+              const choice = accounts.find(
+                (entry) => entry.selection.instanceId === nativeEvent.event,
+              );
+              if (choice && !choice.isUnavailable && !choice.isHidden) session.pressModel(choice);
+            }}
+          >
+            <ControlPill
+              icon="person.crop.circle"
+              accessibilityLabel={gt("{provider} account options", {
+                provider: props.option.label,
+              })}
+            />
+          </Menu>
+        ) : undefined
+      }
       isFavorite={session.favoriteKeys.has(props.option.key)}
       favoritesLoaded={session.favoritesLoaded}
       onToggleFavorite={() => session.toggleFavorite(props.option)}
@@ -1636,14 +1701,9 @@ export function ExistingThreadSettingsRouteScreen({
     lockedProviderInstanceId,
     selectedThread.projectId,
   );
-  const currentModelOption =
-    modelOptions.find(
-      (option) =>
-        option.selection.instanceId === modelSelection.instanceId &&
-        option.selection.model === modelSelection.model,
-    ) ?? null;
-  const updateModelSelection = (selection: ModelSelection) =>
-    selectThreadModel(route.params, selection);
+  const currentModelOption = modelOptionForSelection(modelOptions, modelSelection);
+  const updateModelSelection = (selection: ModelSelection, explicitAccount?: boolean) =>
+    selectThreadModel(route.params, selection, explicitAccount);
 
   return (
     <ThreadSettingsPickerScreen
@@ -1674,7 +1734,7 @@ export function ExistingThreadSettingsRouteScreen({
       })}
       onUpdateOptionSelections={(options) => {
         rememberModelOptions(modelSelection.instanceId, modelSelection.model, options ?? []);
-        updateModelSelection({ ...modelSelection, options });
+        updateModelSelection({ ...modelSelection, options }, draftSettings.explicitAccount);
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
@@ -1694,6 +1754,7 @@ export function NewTaskThreadSettingsRouteScreen() {
 
   return (
     <ThreadSettingsPickerScreen
+      allowsAccountPick
       environmentId={flow.selectedEnvironmentId}
       projectId={flow.selectedProject?.id ?? null}
       cwd={flow.workspaceCwd}
@@ -1702,7 +1763,9 @@ export function NewTaskThreadSettingsRouteScreen() {
       selectedModel={flow.selectedModel}
       prompt={flow.prompt}
       onPromptChange={flow.setPrompt}
-      onSelectModel={(option) => flow.setSelectedModelKey(option.key, option.selection.options)}
+      onSelectModel={(option) =>
+        flow.setSelectedModel(option.selection, option.explicitAccount === true)
+      }
       restoreSelection={withRememberedModelOptions}
       optionDescriptors={optionDescriptors}
       onUpdateOptionSelections={flow.setSelectedModelOptions}

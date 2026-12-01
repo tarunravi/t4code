@@ -1627,7 +1627,9 @@ const make = Effect.gen(function* () {
                 title: input.title,
                 ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
                 modelSelection: input.modelSelection,
-                ...(input.explicitAccount === true ? { explicitAccount: true } : {}),
+                ...(input.explicitAccount === undefined
+                  ? {}
+                  : { explicitAccount: input.explicitAccount }),
                 runtimeMode: input.runtimeMode,
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
@@ -1689,7 +1691,9 @@ const make = Effect.gen(function* () {
                 commandId: messageCommandId,
                 threadId,
                 modelSelection: input.modelSelection,
-                ...(input.explicitAccount === true ? { explicitAccount: true } : {}),
+                ...(input.explicitAccount === undefined
+                  ? {}
+                  : { explicitAccount: input.explicitAccount }),
                 dispatchMode: { type: "defer_start", workspaceStrategy },
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
