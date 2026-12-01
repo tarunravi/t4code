@@ -11,6 +11,7 @@ import {
   type EnvironmentRequestInvalidError,
   type EnvironmentResourceNotFoundError,
   type EnvironmentScopeRequiredError,
+  ProviderInstanceId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";

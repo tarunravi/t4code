@@ -88,6 +88,7 @@ import {
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationMessage } from "./pending-thread-creation";
+import { isBotManagedThread } from "../features/bots/botPresentation";
 import type { SideChatMessage } from "../features/threads/useStartSideChat";
 import {
   composerAttachmentUploadBlockReason,
@@ -916,8 +917,10 @@ export function useThreadComposerState(input: {
       appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] !== true &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
-    const picksAccount = picksThreadAccount(draft.modelSelection, thread, serverConfig?.providers);
-    const explicitAccount = draft.explicitAccount ?? (picksAccount ? true : undefined);
+    const picksAccount = picksThreadAccount(draftModel, thread, serverConfig?.providers);
+    const explicitAccount = botChat
+      ? undefined
+      : (draft.explicitAccount ?? (picksAccount ? true : undefined));
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
@@ -1109,7 +1112,7 @@ export function useThreadComposerState(input: {
     cancelQueuedRunEdit,
     onRemoveQueuedEditAttachment,
     modelSelection,
-    explicitAccount: selectedDraft.explicitAccount,
+    explicitAccount: botChat ? undefined : selectedDraft.explicitAccount,
     pendingHandoff,
     canSwitchThreadProvider,
     runtimeMode,
