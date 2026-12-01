@@ -19,7 +19,7 @@ import {
   type ProviderDriverKind,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { remainingPercent } from "@t3tools/shared/usageLimits";
+import { providerNeedsSignIn, remainingPercent } from "@t3tools/shared/usageLimits";
 import { accountPoolDescriptor, applicableUsageWindows } from "@t3tools/shared/accountPooling";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
@@ -616,9 +616,11 @@ function ProviderAccount({
   const values = draft.id === draftId ? draft.values : {};
   const active =
     state?.phase === "starting" || state?.phase === "waiting" || state?.phase === "verifying";
+  const needsSignIn = providerNeedsSignIn(provider);
   const signedIn =
-    provider.auth.status === "authenticated" ||
-    (provider.auth.status === "unknown" && state?.phase === "succeeded");
+    !needsSignIn &&
+    (provider.auth.status === "authenticated" ||
+      (provider.auth.status === "unknown" && state?.phase === "succeeded"));
   const isDiscovering =
     provider.driver === "acpRegistry" &&
     !active &&
@@ -699,7 +701,7 @@ function ProviderAccount({
     provider.driver === "antigravity" &&
     (provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform");
   const status =
-    active || state?.phase === "failed" || state?.phase === "cancelled"
+    active || (!needsSignIn && (state?.phase === "failed" || state?.phase === "cancelled"))
       ? state.message
       : !provider.enabled
         ? gt`Turned off`
