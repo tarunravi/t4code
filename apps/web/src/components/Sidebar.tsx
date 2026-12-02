@@ -3845,7 +3845,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               onClearSearch={clearThreadSearch}
             />
             <BotsSidebarSection
-              activeThreadId={routeThreadRef?.threadId ?? null}
+              activeThread={routeThreadRef}
+              providersByEnvironment={providerEntriesByEnvironment}
               onOpenThread={(ref) => void navigateToThread(ref)}
             />
           </SidebarGroup>

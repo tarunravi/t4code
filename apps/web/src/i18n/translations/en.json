@@ -16129,6 +16129,7 @@
   "90ad13e5c4703e22": "Use T3 desktop for automatic return",
   "ee07cdc25d1562d0": "Update Codex",
   "c4e68ca143d1cb28": "Change account",
+  "648bc654bcea8d26": "Distribute sign-in…",
   "d356add77d113720": "Disconnect",
   "ad6392ce4488c5dc": "Use existing CLI",
   "a7c971fa72a5be93": "T3 Connect devices",
@@ -17808,7 +17809,6 @@
   "366e370da9d8b04c": "Open browser",
   "50c877d9fa8db3ec": "Copy sign-in link",
   "663df6ba60de573b": "Open docs",
-  "648bc654bcea8d26": "Distribute sign-in…",
   "78a1a02732fc74e8": "Sign out",
   "cc3ba9e67fbfaf2b": [
     "Enter code",

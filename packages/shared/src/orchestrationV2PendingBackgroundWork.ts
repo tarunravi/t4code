@@ -239,6 +239,14 @@ function pendingTaskFromTurnItem(
           ? {}
           : { providerInstanceId: item.owningProviderInstanceId }),
         ...(item.childThreadId == null ? {} : { childThreadId: item.childThreadId }),
+        ...(item.remoteChild === undefined
+          ? {}
+          : {
+              remoteChild: {
+                environmentId: item.remoteChild.environmentId,
+                threadId: item.remoteChild.threadId,
+              },
+            }),
       };
     case "command_execution":
       return { ...named, kind: item.monitor === true ? "monitor" : "command" };

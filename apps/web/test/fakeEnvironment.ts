@@ -18,6 +18,7 @@ import {
   WS_METHODS,
   WsRpcGroup,
   type VcsStatusStreamEvent,
+  type ServerConfigStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -294,6 +295,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     id: thread.id,
     projectId: PROJECT_ID,
     title: thread.title,
+    ...(thread.titleRenamed === true ? { titleRenamed: true } : {}),
+    ...(thread.activeSubagents === undefined ? {} : { activeSubagents: thread.activeSubagents }),
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
@@ -442,6 +445,7 @@ const subscribeConfig = () =>
     };
   });
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
+const serverConfigSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
 
 const shellSnapshot = () => ({
   schemaVersion: 1 as const,
@@ -472,6 +476,33 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
       return Stream.fromQueue(queue);
     }),
   );
+
+const subscribeFakeServerConfig = () =>
+  subscribe<ServerConfigStreamEvent>(
+    [{ version: 1, type: "snapshot", config: serverConfig() }],
+    (queue) => {
+      serverConfigSubscribers.add(queue);
+      return () => {
+        serverConfigSubscribers.delete(queue);
+      };
+    },
+  );
+
+export async function emitDefaultModel(selection: ModelSelection): Promise<void> {
+  baseServerConfig = {
+    ...baseServerConfig,
+    settings: { ...baseServerConfig.settings, defaultModelSelection: selection },
+  };
+  await Effect.runPromise(
+    Effect.forEach(serverConfigSubscribers, (queue) =>
+      Queue.offer(queue, {
+        version: 1,
+        type: "settingsUpdated",
+        payload: { settings: baseServerConfig.settings },
+      }),
+    ),
+  );
+}
 
 const handlers: Record<string, (input: never) => unknown> = {
   // Recorded, and accepted only when the scenario asks, since a pending command holds every

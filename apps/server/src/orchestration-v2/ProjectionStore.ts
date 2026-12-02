@@ -1431,6 +1431,8 @@ type ShellPendingTurnItem = OrchestrationV2TurnItem & {
   readonly owedDelivery?: boolean;
 };
 
+type ShellPendingTurnItem = OrchestrationV2TurnItem & { readonly deliveryOnly?: true };
+
 export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
   Pick<
     OrchestrationV2ThreadShell,
@@ -2162,6 +2164,7 @@ export function threadShellFromProjection(
     id: projection.thread.id,
     projectId: projection.thread.projectId,
     title: projection.thread.title,
+    ...shellRenamedTitle(projection.thread),
     providerInstanceId: projection.thread.providerInstanceId,
     modelSelection: projection.thread.modelSelection,
     runtimeMode: projection.thread.runtimeMode,
@@ -2496,6 +2499,39 @@ const BOT_SHELL_MESSAGE_CHARS = 280;
 
 const isBotShellThread = (threadId: string) => threadId.startsWith(BOT_THREAD_ID_PREFIX);
 
+function shellRenamedTitle(thread: OrchestrationV2ThreadProjection["thread"]) {
+  return thread.titleRenamed === true ? { titleRenamed: true as const } : {};
+}
+
+function botHelperRoster(
+  thread: OrchestrationV2ThreadProjection["thread"],
+  turnItems: ReadonlyArray<ShellPendingTurnItem>,
+  runs?: OrchestrationV2ThreadProjection["runs"],
+): Pick<OrchestrationV2ThreadShell, "activeSubagents"> {
+  if (thread.managedByBotId === undefined && !isBotShellThread(thread.id)) return {};
+  return {
+    activeSubagents: pendingBackgroundTurnItems({ turnItems, ...(runs ? { runs } : {}) }).flatMap(
+      (item) =>
+        item.type !== "subagent" || item.deliveryOnly
+          ? []
+          : [
+              {
+                taskId: item.subagentId,
+                ...(item.childThreadId === null ? {} : { childThreadId: item.childThreadId }),
+                ...(item.remoteChild === undefined
+                  ? {}
+                  : {
+                      remoteChild: {
+                        environmentId: item.remoteChild.environmentId,
+                        threadId: item.remoteChild.threadId,
+                      },
+                    }),
+              },
+            ],
+    ),
+  };
+}
+
 const clipBotShellText = (text: string) =>
   text.length > BOT_SHELL_MESSAGE_CHARS ? text.slice(0, BOT_SHELL_MESSAGE_CHARS) : text;
 
@@ -2556,6 +2592,7 @@ function shellFromState(input: {
     id: input.state.thread.id,
     projectId: input.state.thread.projectId,
     title: input.state.thread.title,
+    ...shellRenamedTitle(input.state.thread),
     providerInstanceId: input.state.thread.providerInstanceId,
     modelSelection: input.state.thread.modelSelection,
     runtimeMode: input.state.thread.runtimeMode,
@@ -11028,6 +11065,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       for (const row of input.pendingTurnItemRows) {
         const turnItem: ShellPendingTurnItem = {
           ...(yield* decodeTurnItemPayload(row.payload_json)),
+          ...(row.delivery_only === 1 ? { deliveryOnly: true } : {}),
           ...(row.owning_provider_instance_id === null
             ? {}
             : {
