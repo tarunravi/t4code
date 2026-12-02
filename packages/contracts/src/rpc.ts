@@ -64,6 +64,13 @@ import {
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
+  ProviderCredentialDistributionError,
+  ProviderCredentialDistributionPlan,
+  ProviderCredentialDistributionPlanInput,
+  ProviderCredentialDistributionResult,
+  ProviderCredentialDistributeInput,
+} from "./providerCredentialDistribution.ts";
+import {
   ProviderAuthCancelInput,
   ProviderAuthCompleteInput,
   ProviderAuthState,
@@ -564,6 +571,8 @@ export const WS_METHODS = {
   providerAuthComplete: "provider.auth.complete",
   chatGptReconnectProfile: "provider.chatgpt.reconnect-profile",
   chatGptImportProfile: "provider.chatgpt.import-profile",
+  providerCredentialDistributionPlan: "provider.credentials.distribution.plan",
+  providerCredentialDistributionDistribute: "provider.credentials.distribution.distribute",
   chatGptHandoffSubscribe: "provider.chatgpt.handoff.subscribe",
   providerAuthRespond: "provider.auth.respond",
   providerAuthCancel: "provider.auth.cancel",
@@ -918,6 +927,29 @@ const WsChatGptHandoffSubscribeRpc = Rpc.make(WS_METHODS.chatGptHandoffSubscribe
   error: ProviderSetupRpcError,
   stream: true,
 });
+
+const ProviderCredentialDistributionRpcError = Schema.Union([
+  ProviderCredentialDistributionError,
+  EnvironmentAuthorizationError,
+]);
+
+const WsProviderCredentialDistributionPlanRpc = Rpc.make(
+  WS_METHODS.providerCredentialDistributionPlan,
+  {
+    payload: ProviderCredentialDistributionPlanInput,
+    success: ProviderCredentialDistributionPlan,
+    error: ProviderCredentialDistributionRpcError,
+  },
+);
+
+const WsProviderCredentialDistributionDistributeRpc = Rpc.make(
+  WS_METHODS.providerCredentialDistributionDistribute,
+  {
+    payload: ProviderCredentialDistributeInput,
+    success: ProviderCredentialDistributionResult,
+    error: ProviderCredentialDistributionRpcError,
+  },
+);
 
 const WsProviderAuthCancelRpc = Rpc.make(WS_METHODS.providerAuthCancel, {
   payload: ProviderAuthCancelInput,
@@ -2723,6 +2755,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsChatGptReconnectProfileRpc,
   WsChatGptImportProfileRpc,
   WsChatGptHandoffSubscribeRpc,
+  WsProviderCredentialDistributionPlanRpc,
+  WsProviderCredentialDistributionDistributeRpc,
   WsProviderAuthRespondRpc,
   WsProviderAuthCancelRpc,
   WsProviderAuthRemoveMethodRpc,

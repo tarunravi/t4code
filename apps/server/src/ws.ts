@@ -104,6 +104,7 @@ import {
   ProjectMutationError,
   ProviderUploadFeedbackError,
   ProviderSetupError,
+  ProviderCredentialDistributionError,
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
   type CompactServerConfig,
@@ -230,6 +231,7 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
+import * as ProviderCredentialDistribution from "./provider/ProviderCredentialDistribution.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
@@ -2135,6 +2137,9 @@ export const layerWsRpc = (
       const acpRegistrySessions = yield* AcpRegistrySessions.AcpRegistrySessions;
       const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
       const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+      const providerCredentialDistribution = yield* Effect.serviceOption(
+        ProviderCredentialDistribution.ProviderCredentialDistribution,
+      );
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const npmRelease = yield* NpmRelease.NpmRelease;
@@ -3559,6 +3564,24 @@ export const layerWsRpc = (
         [WS_METHODS.chatGptImportProfile]: (input) => providerAuth.importProfile(input),
         [WS_METHODS.chatGptHandoffSubscribe]: (input) =>
           subscribeChatGptHandoff(input, currentSessionId),
+        [WS_METHODS.providerCredentialDistributionPlan]: (input) =>
+          Option.isNone(providerCredentialDistribution)
+            ? Effect.fail(
+                new ProviderCredentialDistributionError({
+                  operation: "plan",
+                  detail: "Credential distribution is unavailable on this server.",
+                }),
+              )
+            : providerCredentialDistribution.value.plan(input),
+        [WS_METHODS.providerCredentialDistributionDistribute]: (input) =>
+          Option.isNone(providerCredentialDistribution)
+            ? Effect.fail(
+                new ProviderCredentialDistributionError({
+                  operation: "distribute",
+                  detail: "Credential distribution is unavailable on this server.",
+                }),
+              )
+            : providerCredentialDistribution.value.distribute(input),
         [WS_METHODS.providerAuthCancel]: (input) => providerAuth.cancel(input, currentSessionId),
         [WS_METHODS.providerAuthRemoveMethod]: (input) => providerAuth.removeMethod(input),
         [WS_METHODS.providerAuthLogout]: (input) => providerAuth.logout(input),

@@ -28,6 +28,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SettingsRow } from "./settingsLayout";
+import { DistributeSignInDialog } from "./DistributeSignInDialog";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { readProviderAuthCallbackMode } from "./providerSignInRouting";
@@ -59,6 +60,7 @@ export function ProviderAuthenticationSection({
   const [methodId, setMethodId] = useState("");
   const [draft, setDraft] = useState({ id: "", values: {} as Record<string, string> });
   const [error, setError] = useState<string | null>(null);
+  const [distributionOpen, setDistributionOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const terminalQueue = useRef<ProviderAuthRespondInput[]>([]);
@@ -369,41 +371,140 @@ export function ProviderAuthenticationSection({
           {interaction?.type === "deviceCode" ? (
             <p className="py-2 text-sm text-muted-foreground">
               <T>
-                Enter code{" "}
-                <code className="select-all font-mono text-foreground">
-                  <Var>{interaction.userCode}</Var>
-                </code>{" "}
-                in your browser.
+                Signed in as{" "}
+                <RedactedSensitiveText
+                  key={provider.auth.email}
+                  value={provider.auth.email}
+                  ariaLabel={gt("Toggle account email visibility")}
+                  revealTooltip={gt("Click to reveal email")}
+                  hideTooltip={gt("Click to hide email")}
+                  className="max-w-full truncate"
+                />
               </T>
+            </span>
+          ) : (
+            <span role="status">{accountDescription}</span>
+          )
+        }
+        status={
+          statusMessage ? (
+            <p role="status" className="[overflow-wrap:anywhere]">
+              {statusMessage}
             </p>
-          ) : null}
-          {interaction?.type === "terminal" ? (
-            <div className="py-2">
-              <Suspense
-                fallback={
-                  <p className="text-xs text-muted-foreground">
-                    <T>Loading sign-in terminal…</T>
-                  </p>
-                }
+          ) : undefined
+        }
+        control={
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {!active && (auth?.methods?.length ?? 0) > 1 ? (
+              <Select
+                value={auth?.methods?.some((method) => method.id === methodId) ? methodId : ""}
+                disabled={disabled}
+                onValueChange={(value) => setMethodId(value ?? "")}
               >
-                <ProviderAuthTerminal
-                  key={`${auth?.flowId}:${interaction.id}`}
-                  output={interaction.output}
-                  outputOffset={interaction.outputOffset}
-                  onResponse={(response) => {
-                    if (readOnly || !auth?.flowId) return;
-                    for (
-                      let offset = 0;
-                      offset < Math.max(1, response.data.length);
-                      offset += 4_096
-                    ) {
-                      terminalQueue.current.push({
-                        instanceId,
-                        flowId: auth.flowId,
-                        interactionId: interaction.id,
-                        response: {
-                          ...response,
-                          data: response.data.slice(offset, offset + 4_096),
+                <SelectTrigger size="sm" aria-label={gt("Sign-in method")} className="w-44">
+                  <SelectValue>
+                    {auth?.methods?.find((method) => method.id === methodId)?.name ??
+                      gt("Provider default")}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="">
+                    <T>Provider default</T>
+                  </SelectItem>
+                  {auth?.methods?.map((method) => (
+                    <SelectItem key={method.id} value={method.id}>
+                      {method.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : null}
+            {url ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() => void openBrowser()}
+                >
+                  <T>Open browser</T>
+                </Button>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      aria-label={gt("Copy sign-in link")}
+                      size="icon-sm"
+                      variant="ghost-muted"
+                      disabled={disabled}
+                      onClick={() => {
+                        // Copy during the click to retain clipboard activation; consent must still be
+                        // recorded before use.
+                        const copied = writeTextToClipboard(url, {
+                          target: "Provider sign-in link",
+                          unavailableMessage: msg(
+                            "Clipboard API is unavailable while copying Provider sign-in link.",
+                          ),
+                          failureMessage: msg(
+                            "Failed to copy Provider sign-in link to the clipboard.",
+                          ),
+                        });
+                        void (async () => {
+                          await copied;
+                          if (interaction?.type === "browser" && interaction.requiresConsent)
+                            await send({ type: "browser", action: "accept" });
+                        })().catch(() => setError(gt("Could not copy the sign-in link.")));
+                      }}
+                    >
+                      <CopyIcon />
+                    </Button>
+                  }
+                  label={
+                    <>
+                      <T>Copy sign-in link</T>
+                    </>
+                  }
+                />
+              </>
+            ) : null}
+            <>
+              {needsExternalSetup && provider.setup?.documentationUrl ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  render={
+                    <a href={provider.setup.documentationUrl} target="_blank" rel="noreferrer" />
+                  }
+                >
+                  <T>Open docs</T>
+                </Button>
+              ) : active && auth?.flowId ? (
+                <Button
+                  size="sm"
+                  variant="ghost-muted"
+                  aria-label={gt("Cancel sign-in")}
+                  disabled={disabled}
+                  onClick={() =>
+                    void run(() =>
+                      cancel({ environmentId, input: { instanceId, flowId: auth.flowId! } }),
+                    )
+                  }
+                >
+                  <T>Cancel</T>
+                </Button>
+              ) : !active && !needsExternalSetup && provider.setup?.canAuthenticate !== false ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={disabled || !provider.enabled || !provider.installed || !auth}
+                  onClick={() =>
+                    void run(() =>
+                      start({
+                        environmentId,
+                        input: {
+                          instanceId,
+                          ...(methodId && auth?.methods?.some((method) => method.id === methodId)
+                            ? { methodId }
+                            : {}),
                         },
                       });
                     }
