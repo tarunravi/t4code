@@ -1,6 +1,18 @@
 import { MarkedText, markedTextEnglish, translatableMessage } from "../errors/translatable.ts";
 import { msg } from "gt-i18n";
 import {
+  BotComputerAttachInput,
+  BotComputerCancelTakeoverInput,
+  BotComputerHandbackInput,
+  BotComputerPowerInput,
+  BotComputerResetInput,
+  BotComputerSnapshot,
+  BotComputerSpaceSummary,
+  BotComputerTakeoverInput,
+  BotComputerViewerTicket,
+  BotComputerViewerTicketInput,
+} from "@t3tools/bots/computer";
+import {
   BotId,
   EnvironmentHttpApi,
   EnvironmentHttpCommonError,
