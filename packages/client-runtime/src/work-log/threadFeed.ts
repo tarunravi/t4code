@@ -1874,6 +1874,8 @@ const visibleActivityGroups = new WeakMap<
 function zenKeepsActivity(activity: ThreadFeedActivity, botChat: boolean): boolean {
   const item = activity.projectedItem.item;
   if (botChat) {
+    // Helpers and messages to other bots are part of the conversation; other tools stay folded out.
+    if (item.type === "subagent" || isMessageBotItem(item)) return true;
     switch (item.type) {
       case "compaction":
       case "handoff":
@@ -2048,6 +2050,20 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): string | null 
   return null;
 }
 
+function liveBotStatus(feed: ReadonlyArray<ThreadFeedEntry>, runId: RunId | null): string | null {
+  for (let index = feed.length - 1; index >= 0; index -= 1) {
+    const entry = feed[index]!;
+    if (startsResponse(entry)) return null;
+    if (entry.type !== "message" || entry.message.runId !== runId) continue;
+    const item = entry.message.projectedItem?.item;
+    if (item?.type !== "assistant_message" || item.phase !== "commentary" || item.streaming)
+      continue;
+    const label = liveThoughtLine(item.text);
+    if (label !== "") return truncate(label, 80);
+  }
+  return null;
+}
+
 export interface ThreadFeedDisplay {
   readonly botChat?: boolean;
   readonly toolCallVisibility: ToolCallVisibility;
@@ -2164,6 +2180,14 @@ export function deriveThreadFeedPresentation(
     if (entry.type === "activity-group" && toolCallVisibility !== "showAll") {
       const shown = activityGroupForVisibility(entry, toolCallVisibility, botChat);
       if (shown === null) continue;
+      if (botChat) {
+        // A bot chat shows its messages to other bots as their own lines, apart from other work.
+        for (const group of splitBotExchangeRuns(shown)) {
+          retainedFeed.push(group);
+          retainedFeedIndices.push(index);
+        }
+        continue;
+      }
       entry = shown;
     } else if (
       zenAnswerIds !== null &&
@@ -2354,6 +2378,7 @@ export function deriveThreadFeedPresentation(
         windowsHost,
         resolve,
         locale,
+        botChat,
       );
     }
   }
@@ -2379,16 +2404,20 @@ export function deriveThreadFeedPresentation(
     )
   ) {
     const waitingOn =
-      botChat || activeRunId === null ? 0 : runningSubagentsAtRunTail(feed, activeRunId);
+      activeRunId === null
+        ? 0
+        : runningSubagentsAtRunTail(botChat ? sourceFeed : feed, activeRunId);
     result.push(
       thinkingRow(
         activeWorkStartedAt,
         activeRunId,
         waitingOn > 0
           ? waitingOnSubagentsLabel(waitingOn, resolve)
-          : zen && !botChat
-            ? liveAnswerPreview(feed)
-            : null,
+          : botChat
+            ? liveBotStatus(feed, activeRunId)
+            : zen
+              ? liveAnswerPreview(feed)
+              : null,
         botChat
           ? undefined
           : latestRun?.providerStartingLabelMsg === undefined
@@ -2457,6 +2486,7 @@ function isWorkLogFeedRow(row: ThreadFeedEntry | undefined): boolean {
       (row.type === "activity-group" &&
         !isContextCompactionActivityGroup(row) &&
         !isContextHandoffActivityGroup(row) &&
+        !isBotExchangeActivityGroup(row) &&
         row.activities.every(
           (activity) =>
             !activity.prominent &&
@@ -2555,6 +2585,7 @@ function appendPresentedFeedEntry(
   windowsHost: boolean,
   resolve: M,
   locale: string | undefined,
+  botChat: boolean,
 ): void {
   if (entry.type !== "activity-group") {
     result.push(entry);

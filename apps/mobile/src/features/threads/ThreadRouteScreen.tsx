@@ -1538,6 +1538,8 @@ function ThreadRouteContent(
         }
         canOperateThread={canOperateThread}
         botName={bot?.name}
+        bot={bot}
+        bots={botRoster.data?.bots}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
         onOpenAgentsInspector={props.inspectorPresentation ? undefined : handleOpenAgentsInspector}

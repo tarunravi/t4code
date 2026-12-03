@@ -968,11 +968,17 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       ) : null}
       {visibleBots.length > 0 ? (
-        <HomeBotsSection
-          bots={visibleBots}
-          environments={props.environments}
-          selectedThreadKey={selectedThreadKey}
-        />
+        <>
+          <HomeBotsSection
+            bots={visibleBots}
+            environments={props.environments}
+            selectedThreadKey={selectedThreadKey}
+          />
+          {/* With bots above, the thread list gets its own title so the two read as sections. */}
+          <View className="px-3 pb-1">
+            <HomeSectionHeader title={gt("Threads")} />
+          </View>
+        </>
       ) : null}
     </>
   );
