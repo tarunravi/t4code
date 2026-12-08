@@ -491,7 +491,7 @@ export const createBot = Effect.fn("BotRuntime.createBot")(function* (input: New
       .pipe(Effect.catchTags({ BotHandleTakenError: () => Effect.succeed(null) }));
   }
   for (const id of input.connectors ?? []) {
-    // Email is Gmail or Outlook OAuth. Choosing it at create does not open a mailbox.
+    // Email is Gmail OAuth. Choosing it at create does not open a mailbox.
     if (id === "email") continue;
     yield* store.saveConnector(bot.id, builtinConnectorRow(id, true));
   }

@@ -17,7 +17,6 @@ import { botConnectorsAtom, startBotEmailConnect, writeBotConnector } from "../.
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
-import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 
 function builtinDescription(gt: ReturnType<typeof useGT>, id: string): string | null {
   switch (id) {
@@ -80,18 +79,16 @@ export function BotConnectorsSection(props: {
       );
       if (!opened) {
         Dialog.alert(
-          provider === "gmail" ? gt`Gmail` : gt`Outlook`,
-          gt`This connection needs a Google or Microsoft app. The mailbox stays disconnected.`,
+          gt`Gmail`,
+          gt`This connection needs a Google app. The mailbox stays disconnected.`,
         );
       }
       return;
     }
     if (isAtomCommandInterrupted(result)) return;
     Dialog.alert(
-      provider === "gmail" ? gt`Gmail` : gt`Outlook`,
-      provider === "gmail"
-        ? gt`This connection needs a Google app. The mailbox stays disconnected.`
-        : gt`This connection needs a Microsoft app. The mailbox stays disconnected.`,
+      gt`Gmail`,
+      gt`This connection needs a Google app. The mailbox stays disconnected.`,
     );
   };
 
@@ -118,7 +115,7 @@ export function BotConnectorsSection(props: {
   return (
     <SettingsSection
       title={gt`Connectors`}
-      footer={gt`A switch records that this bot enabled it. Email stays disconnected until Gmail or Outlook connects.`}
+      footer={gt`Open a connector to set it up. Nothing here connects with a switch.`}
     >
       {connectors.map((connector) =>
         connector.id === "email" ? (
@@ -129,14 +126,19 @@ export function BotConnectorsSection(props: {
             onConnect={(provider) => void connectProvider(provider)}
           />
         ) : (
-          <SettingsSwitchRow
+          <ListActionRow
             key={connector.id}
             icon="link"
             label={connector.name}
-            subtitle={builtinDescription(gt, connector.id) ?? connector.description}
-            value={connector.connected}
+            description={builtinDescription(gt, connector.id) ?? connector.description}
+            detail={gt`Set up`}
             disabled={disabled}
-            onValueChange={(connected) => void apply({ id: connector.id, connected })}
+            onPress={() =>
+              Dialog.alert(
+                connector.name,
+                gt`This stays disconnected until you finish its setup. Ask ${{ name: props.botName }} to walk you through it. A switch does not connect it.`,
+              )
+            }
           />
         ),
       )}
@@ -157,18 +159,15 @@ function EmailProviders(props: {
   readonly onConnect: (provider: EmailProviderId) => void;
 }) {
   const gt = useGT();
-  const permission = (provider: EmailProviderId) =>
-    provider === "gmail"
-      ? gt`Let ${{ name: props.botName }} use Gmail`
-      : gt`Let ${{ name: props.botName }} use Outlook`;
+  const permission = () => gt`Let ${{ name: props.botName }} use Gmail`;
   const ask = gt`${{ name: props.botName }} always asks before making changes. Disconnect at any time.`;
   return (
     <View>
       {EMAIL_PROVIDER_IDS.map((provider) => (
         <View key={provider}>
           <ListActionRow
-            label={provider === "gmail" ? gt`Gmail` : gt`Outlook`}
-            description={permission(provider)}
+            label={gt`Gmail`}
+            description={permission()}
             detail={gt`Connect`}
             disabled={props.disabled}
             onPress={() => props.onConnect(provider)}

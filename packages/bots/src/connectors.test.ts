@@ -21,7 +21,7 @@ describe("bot connectors", () => {
       listed.map((connector) => connector.id),
       ["email", "stripe", "revenuecat", "tailscale", "cloudflare"],
     );
-    assert.strictEqual(listed.find((connector) => connector.id === "stripe")?.connected, true);
+    assert.strictEqual(listed.find((connector) => connector.id === "stripe")?.connected, false);
     assert.strictEqual(listed.find((connector) => connector.id === "email")?.connected, false);
     assert.strictEqual(listed[1]?.description, "Payments and customers.");
   });
@@ -52,13 +52,13 @@ describe("bot connectors", () => {
       error: "This connection needs a Google app. The mailbox stays disconnected.",
     });
     const outlook = startEmailConnect(
-      "outlook",
-      emailOAuthClientFromPair("  ", "https://example.test/callback"),
+      "gmail",
+      emailOAuthClientFromPair("  ", "http://example.test/callback"),
     );
     assert.strictEqual(outlook.ok, false);
     assert.strictEqual(outlook.connected, false);
     if (outlook.ok) return;
-    assert.match(outlook.error, /Microsoft app/);
+    assert.match(outlook.error, /Google app/);
     assert.strictEqual("authorizationUrl" in outlook, false);
 
     const names = EMAIL_OAUTH_CLIENT_SECRETS.gmail;
@@ -79,9 +79,9 @@ describe("bot connectors", () => {
 
   it("connects a default by id or name and adds a custom connector by name", () => {
     const byId = parseConnectorWrite({ id: "stripe", connected: true }, []);
-    assert.deepStrictEqual(byId, { ok: true, row: builtinConnectorRow("stripe", true) });
+    assert.strictEqual(byId.ok, false);
     const byName = parseConnectorWrite({ name: "Stripe", description: "ignored" }, []);
-    assert.deepStrictEqual(byName, { ok: true, row: builtinConnectorRow("stripe", true) });
+    assert.strictEqual(byName.ok, false);
 
     const custom = parseConnectorWrite({ name: "Work email", description: "The other inbox" }, []);
     assert.strictEqual(custom.ok, true);

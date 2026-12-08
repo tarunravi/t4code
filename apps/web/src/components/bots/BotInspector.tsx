@@ -1,21 +1,13 @@
 import {
   AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
   type EnvironmentId,
   type ScheduledTask,
 } from "@t3tools/contracts";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import {
-  BUILTIN_BOT_CONNECTORS,
-  type BotConnector,
-  type BotConnectorWrite,
-} from "@t3tools/bots/connectors";
 import { T, useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
@@ -27,15 +19,9 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { scheduleLabel } from "../settings/scheduledTasksSettings.logic";
 import { BotAvatarEditor } from "./BotAvatarEditor.tsx";
-import { BotPreferredModelPicker } from "./BotPreferredModelPicker.tsx";
 import { routinesForBot } from "./botInspector.logic.ts";
-import { EmailConnectCards } from "./EmailConnectCards.tsx";
-import {
-  loadBotConnectors,
-  useBotMachines,
-  writeBotConnector,
-  type BotCard,
-} from "./botRegistry.ts";
+import { BotConnectorsPanel } from "./BotConnectorsPanel.tsx";
+import { useBotMachines, type BotCard } from "./botRegistry.ts";
 import { setVoiceMode } from "./botViewStore.ts";
 import { computerAwake } from "./computer/botComputerClient.ts";
 
@@ -294,143 +280,11 @@ function BotRoutineList(props: {
 
 function ConnectorsTab(props: { readonly bot: BotCard }) {
   return (
-    <>
-      <BotConnectorSwitches
-        handle={props.bot.handle}
-        botName={props.bot.name}
-        environmentId={props.bot.environmentId}
-      />
-      <BotPreferredModelPicker bot={props.bot} />
-    </>
-  );
-}
-
-function connectorLabel(connector: BotConnector): string {
-  return BUILTIN_BOT_CONNECTORS.find((entry) => entry.id === connector.id)?.name ?? connector.name;
-}
-
-function BotConnectorSwitches(props: {
-  readonly handle: string;
-  readonly botName: string;
-  readonly environmentId: EnvironmentId;
-}) {
-  const gt = useGT();
-  const canWrite = useEnvironmentScope(usePrimaryEnvironmentId(), AuthSettingsWriteScope);
-  const [connectors, setConnectors] = useState<readonly BotConnector[] | null>(null);
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [pending, setPending] = useState(false);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads this bot's connectors from the server
-  useEffect(() => {
-    let cancelled = false;
-    void loadBotConnectors(props.handle, props.environmentId).then((next) => {
-      if (cancelled) return;
-      if (next === null) {
-        setLoadFailed(true);
-        return;
-      }
-      setLoadFailed(false);
-      setConnectors(next);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [props.environmentId, props.handle]);
-
-  const apply = async (write: BotConnectorWrite): Promise<boolean> => {
-    if (!canWrite || pending) return false;
-    setPending(true);
-    setError(null);
-    const result = await writeBotConnector(props.handle, write, props.environmentId);
-    setPending(false);
-    if ("error" in result) {
-      setError(result.error);
-      return false;
-    }
-    setConnectors(result.connectors);
-    return true;
-  };
-
-  return (
-    <section className="flex flex-col gap-2">
-      <h2 className="text-xs font-medium text-muted-foreground">
-        <T>Connectors</T>
-      </h2>
-      {connectors === null && !loadFailed ? (
-        <p className="text-sm text-muted-foreground">
-          <T>Loading connectors</T>
-        </p>
-      ) : null}
-      {(connectors ?? []).map((connector) => {
-        if (connector.id === "email") {
-          return (
-            <EmailConnectCards
-              key="email"
-              handle={props.handle}
-              botName={props.botName}
-              environmentId={props.environmentId}
-              canWrite={canWrite}
-              padded={false}
-            />
-          );
-        }
-        const label = connectorLabel(connector);
-        return (
-          <div key={connector.id} className="flex items-center justify-between gap-3 py-1">
-            <span className="min-w-0">
-              <span className="block truncate text-sm">{label}</span>
-              {connector.description === "" ? null : (
-                <span className="block truncate text-xs text-muted-foreground">
-                  {connector.description}
-                </span>
-              )}
-            </span>
-            <Switch
-              size="sm"
-              checked={connector.connected}
-              disabled={!canWrite || pending}
-              aria-label={gt`Connect ${{ name: label }}`}
-              onCheckedChange={(connected) => void apply({ id: connector.id, connected })}
-            />
-          </div>
-        );
-      })}
-      <form
-        className="flex flex-col gap-2 pt-1"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const trimmed = name.trim();
-          if (trimmed.length === 0) return;
-          void apply({ name: trimmed }).then((saved) => {
-            if (saved) setName("");
-          });
-        }}
-      >
-        <Input
-          size="sm"
-          maxLength={40}
-          aria-label={gt`Connector name`}
-          placeholder={gt`Add a connector`}
-          value={name}
-          disabled={!canWrite || pending}
-          onChange={(event) => setName(event.currentTarget.value)}
-        />
-        <Button type="submit" size="sm" disabled={!canWrite || pending || name.trim() === ""}>
-          {gt`Add connector`}
-        </Button>
-      </form>
-      {loadFailed ? (
-        <p role="alert" className="text-sm text-destructive">
-          {gt`Could not load connectors`}
-        </p>
-      ) : null}
-      {error !== null ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </section>
+    <BotConnectorsPanel
+      handle={props.bot.handle}
+      botName={props.bot.name}
+      threadId={props.bot.threadId}
+      environmentId={props.bot.environmentId}
+    />
   );
 }

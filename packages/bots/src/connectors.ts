@@ -10,8 +10,8 @@ export const BUILTIN_CONNECTOR_IDS = [
 ] as const;
 export type BuiltinConnectorId = (typeof BUILTIN_CONNECTOR_IDS)[number];
 
-/** Gmail and Outlook are the only mailboxes this app can start. A grant is not a connector flag. */
-export const EMAIL_PROVIDER_IDS = ["gmail", "outlook"] as const;
+/** Gmail is the mailbox this app can start. A grant is not a connector flag. */
+export const EMAIL_PROVIDER_IDS = ["gmail"] as const;
 export type EmailProviderId = (typeof EMAIL_PROVIDER_IDS)[number];
 
 /**
@@ -23,19 +23,23 @@ export const EMAIL_OAUTH_CLIENT_SECRETS = {
     clientId: "bot-gmail-oauth-client-id",
     redirectUri: "bot-gmail-oauth-redirect-uri",
   },
-  outlook: {
-    clientId: "bot-outlook-oauth-client-id",
-    redirectUri: "bot-outlook-oauth-redirect-uri",
-  },
 } as const;
 
-export const EMAIL_SWITCH_ERROR = "Email is not connected by a switch. Connect Gmail or Outlook.";
+export const CONNECTOR_SWITCH_ERROR = {
+  email: "Email is not connected by a switch. Connect Gmail.",
+  stripe: "Stripe is not connected by a switch. Create a restricted key in Stripe.",
+  revenuecat: "RevenueCat is not connected by a switch. Create a secret API key.",
+  tailscale: "Tailscale is not connected by a switch. Create an auth key.",
+  cloudflare: "Cloudflare is not connected by a switch. Create an API token.",
+} as const;
+
+export const EMAIL_SWITCH_ERROR = CONNECTOR_SWITCH_ERROR.email;
 
 export const BUILTIN_BOT_CONNECTORS = [
   {
     id: "email",
     name: "Email",
-    description: "Gmail or Outlook. A switch does not open a mailbox.",
+    description: "Gmail. A switch does not open a mailbox.",
   },
   {
     id: "stripe",
@@ -120,12 +124,7 @@ export function builtinConnectorRow(id: BuiltinConnectorId, connected: boolean):
  * Email stays disconnected: a mailbox grant is not this boolean.
  */
 export function presentConnectors(rows: readonly BotConnector[]): readonly BotConnector[] {
-  const stored = new Map(rows.map((row) => [row.id, row]));
-  const builtins = BUILTIN_BOT_CONNECTORS.map((builtin) => {
-    const row = stored.get(builtin.id);
-    const connected = builtin.id === "email" ? false : row?.kind === "builtin" && row.connected;
-    return builtinConnectorRow(builtin.id, connected);
-  });
+  const builtins = BUILTIN_BOT_CONNECTORS.map((builtin) => builtinConnectorRow(builtin.id, false));
   const custom = rows
     .filter((row) => row.kind === "custom" && !isBuiltinConnectorId(row.id))
     .map((row) => ({
@@ -160,11 +159,11 @@ function oneLine(value: unknown, max: number): string | null {
   return trimmed;
 }
 
-function refuseEmailSwitch(
+function refuseBuiltinSwitch(
   id: BuiltinConnectorId,
   connected: boolean,
 ): ConnectorWriteResult | null {
-  if (id === "email" && connected) return { ok: false, error: EMAIL_SWITCH_ERROR };
+  if (connected) return { ok: false, error: CONNECTOR_SWITCH_ERROR[id] };
   return null;
 }
 
@@ -236,7 +235,7 @@ export function parseConnectorWrite(
     }
     if (!("connected" in input)) return { ok: false, error: "connected is true or false." };
     if (isBuiltinConnectorId(input.id)) {
-      const refused = refuseEmailSwitch(input.id, connected);
+      const refused = refuseBuiltinSwitch(input.id, connected);
       if (refused !== null) return refused;
       return { ok: true, row: builtinConnectorRow(input.id, connected) };
     }
@@ -251,7 +250,7 @@ export function parseConnectorWrite(
   }
   const builtin = builtinFromLabel(name);
   if (builtin !== null) {
-    const refused = refuseEmailSwitch(builtin.id, connected);
+    const refused = refuseBuiltinSwitch(builtin.id, connected);
     if (refused !== null) return refused;
     return { ok: true, row: builtinConnectorRow(builtin.id, connected) };
   }
@@ -323,11 +322,6 @@ const EMAIL_AUTHORIZE = {
     scope: "https://www.googleapis.com/auth/gmail.readonly",
     missing: "This connection needs a Google app. The mailbox stays disconnected.",
   },
-  outlook: {
-    endpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-    scope: "https://graph.microsoft.com/Mail.Read",
-    missing: "This connection needs a Microsoft app. The mailbox stays disconnected.",
-  },
 } as const;
 
 export function emailProviderOf(
@@ -340,7 +334,10 @@ export function emailProviderOf(
     return { ok: false, connected: false, error: "Send a JSON object." };
   }
   const provider = (body as Record<string, unknown>).provider;
-  if (provider !== "gmail" && provider !== "outlook") {
+  if (provider === "outlook") {
+    return { ok: false, connected: false, error: "Outlook is not a connector." };
+  }
+  if (provider !== "gmail") {
     return { ok: false, connected: false, error: "Unknown email provider." };
   }
   return { ok: true, provider };
@@ -365,7 +362,7 @@ export function emailOAuthClientFromPair(
 }
 
 /**
- * Starts Gmail or Outlook sign-in. A missing client is an error and `connected` stays false.
+ * Starts Gmail sign-in. A missing client is an error and `connected` stays false.
  * Returning an authorization URL is not a completed grant, so that stays false too.
  */
 export function startEmailConnect(

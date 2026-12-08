@@ -3560,6 +3560,21 @@ export default function ChatView(props: ChatViewProps) {
     if (current.surfaces.some((surface) => surface.kind === "character")) return;
     panels.open(botChatThreadRef, "character");
   }, [botChatThreadRef]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a connector setup request into this bot's composer when the request arrives
+  useEffect(() => {
+    const threadId = botChat?.threadId ?? null;
+    if (embedded || threadId === null) return;
+    return subscribeBotSetupPrompt(() => {
+      const composer = composerRef.current;
+      if (composer === null) return;
+      const text = takeBotSetupPrompt(threadId);
+      if (text === null) return;
+      if (!composer.insertTextAtEnd(text, { ensureLeadingBoundary: true })) return;
+      closeBotInspector();
+      scheduleComposerFocusStable();
+    });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- resubscribes when this bot's thread changes; the composer ref is read when the request arrives
+  }, [botChat?.threadId, embedded, scheduleComposerFocusStable]);
   // In a narrow window the panel is a sheet over the chat and composer, so the bot chat starts
   // with it closed; the panel toggle still opens it.
   const narrowBotChatThreadRef =
