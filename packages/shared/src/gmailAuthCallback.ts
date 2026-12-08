@@ -74,7 +74,7 @@ export async function receiveGmailAuthCallback(
       ...request,
       callbackUrl: (value) => oauthCallbackUrl(value, request.redirectUri, request.state),
       bindError: (code) =>
-        `Could not listen on 127.0.0.1:${request.port} on this computer (${code ?? "unknown error"}). Put a free port in bot-gmail-oauth-redirect-uri, like http://127.0.0.1:8765.`,
+        `Could not listen on 127.0.0.1:${request.port} on this computer (${code ?? "unknown error"}). Set bot-gmail-oauth-redirect-uri to a different http://127.0.0.1 port.`,
     },
     openBrowser,
     undefined,
