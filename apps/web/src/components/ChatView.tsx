@@ -3538,7 +3538,9 @@ export default function ChatView(props: ChatViewProps) {
   // A bot's own thread reads as a chat with the bot; every other thread keeps the timeline.
   const botChatCandidate = useBotChat(serverThread?.source ?? null);
   const botChat = embedded || serverThread === null ? null : botChatCandidate;
-  const botChrome = useBotChrome();
+  const botChrome = useBotChrome(
+    botChat === null ? null : `${botChat.environmentId}:${botChat.threadId ?? botChat.id}`,
+  );
   // Character Mode: the character fills the middle and the chat and composer sit in a column
   // beside it. A narrow window has no room for both, so there the chat covers the character.
   const { characterChat } = useBotView();
@@ -4007,15 +4009,6 @@ export default function ChatView(props: ChatViewProps) {
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
-      {botChat !== null && botChrome.inspector ? (
-        <div className="absolute inset-y-0 right-0 z-30 flex">
-          <BotInspector
-            bot={botChat}
-            onClose={closeBotInspector}
-            onOpenComputer={openBotComputer}
-          />
-        </div>
-      ) : null}
       {botChat !== null && botChrome.computer ? (
         <BotComputerFrame
           handle={botChat.handle}
@@ -4868,6 +4861,9 @@ export default function ChatView(props: ChatViewProps) {
         ) : null}
       </div>
 
+      {botChat !== null && botChrome.inspector ? (
+        <BotInspector bot={botChat} onClose={closeBotInspector} onOpenComputer={openBotComputer} />
+      ) : null}
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel
           ref={rightPanelTabsRef}

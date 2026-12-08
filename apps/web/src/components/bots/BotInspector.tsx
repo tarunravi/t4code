@@ -61,7 +61,7 @@ export function BotInspector(props: {
     <aside
       aria-label={gt`${{ name: bot.name }}`}
       data-bot-inspector
-      className="flex h-full min-h-0 w-[325px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-foreground"
+      className="flex h-full min-h-0 w-[325px] max-w-full shrink-0 flex-col overflow-x-hidden overflow-y-auto border-l border-border bg-background text-foreground"
     >
       <div className="flex items-center justify-end px-3 py-3">
         <button
@@ -73,14 +73,14 @@ export function BotInspector(props: {
           <XIcon aria-hidden className="size-4" />
         </button>
       </div>
-      <div className="flex flex-col items-center gap-3 px-4 pb-4">
+      <div className="flex w-full min-w-0 flex-col items-center gap-3 px-4 pb-4">
         <BotAvatarEditor bot={bot} />
         <span className="text-lg font-medium">{bot.name}</span>
         <BotHomeLine bot={bot} />
         <div
           role="tablist"
           aria-label={gt`${{ name: bot.name }}`}
-          className="flex flex-wrap justify-center gap-1 text-sm"
+          className="flex w-full min-w-0 flex-wrap justify-center gap-1 text-sm"
         >
           {TABS.map(([id, label]) => (
             <button
@@ -113,7 +113,7 @@ export function BotInspector(props: {
         role="tabpanel"
         id={`bot-inspector-${tab}-panel`}
         aria-labelledby={`bot-inspector-${tab}`}
-        className="flex flex-col gap-4 px-4 pb-6"
+        className="flex min-w-0 flex-col gap-4 px-4 pb-6"
       >
         {tab === "activity" ? <ActivityTab bot={bot} onClose={props.onClose} /> : null}
         {tab === "library" ? <LibraryTab /> : null}
@@ -145,20 +145,22 @@ function ActivityTab(props: { readonly bot: BotCard; readonly onClose: () => voi
   return (
     <>
       <BotRoutines threadId={bot.threadId} />
-      <section className="flex flex-col gap-2">
+      <section className="flex min-w-0 flex-col gap-2">
         <h2 className="text-xs font-medium text-muted-foreground">
           <T>Voice chat</T>
         </h2>
         <button
           type="button"
-          className="flex items-center justify-between rounded-xl px-2 py-2 text-left text-sm hover:bg-accent"
+          className="flex w-full min-w-0 items-center justify-between gap-3 rounded-xl px-2 py-2 text-left text-sm hover:bg-accent"
           onClick={() => {
             setVoiceMode(true);
             props.onClose();
           }}
         >
           <T>Voice</T>
-          <span className="text-muted-foreground">{bot.voice ?? <T>Default</T>}</span>
+          <span className="min-w-0 truncate text-muted-foreground">
+            {bot.voice ?? <T>Default</T>}
+          </span>
         </button>
       </section>
     </>

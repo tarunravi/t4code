@@ -4,13 +4,15 @@ import { useSyncExternalStore } from "react";
 interface BotChrome {
   readonly inspector: boolean;
   readonly computer: boolean;
+  /** The chat the panel was opened on. Another chat does not inherit it. */
+  readonly owner: string | null;
   readonly side: {
     readonly first: { readonly name: string; readonly shape: string; readonly color: string };
     readonly second: { readonly name: string; readonly shape: string; readonly color: string };
   } | null;
 }
 
-let chrome: BotChrome = { inspector: false, computer: false, side: null };
+let chrome: BotChrome = { inspector: false, computer: false, owner: null, side: null };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -22,8 +24,9 @@ function update(next: BotChrome) {
   emit();
 }
 
-export function toggleBotInspector() {
-  update({ ...chrome, inspector: !chrome.inspector });
+export function toggleBotInspector(owner: string) {
+  const openHere = chrome.inspector && chrome.owner === owner;
+  update({ ...chrome, inspector: !openHere, owner });
 }
 
 export function closeBotInspector() {
@@ -54,8 +57,10 @@ export function setBotSidePair(side: BotChrome["side"]) {
   update({ ...chrome, side });
 }
 
-export function useBotChrome(): BotChrome {
-  return useSyncExternalStore(
+const closedChrome: BotChrome = { inspector: false, computer: false, owner: null, side: null };
+
+export function useBotChrome(owner?: string | null): BotChrome {
+  const snapshot = useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -63,4 +68,9 @@ export function useBotChrome(): BotChrome {
     () => chrome,
     () => chrome,
   );
+  if (owner === undefined) return snapshot;
+  if (owner === null || snapshot.owner !== owner) {
+    return snapshot.side === null ? closedChrome : { ...closedChrome, side: snapshot.side };
+  }
+  return snapshot;
 }

@@ -97,12 +97,13 @@ export function BotChatHeader(props: {
 }) {
   const gt = useGT();
   const openDrawer = useBotPageChrome();
-  const side = useBotChrome().side;
-  const working = activityIsLive(activityOf(props.thread));
   const { bot } = props;
+  const owner = `${bot.environmentId}:${bot.threadId ?? bot.id}`;
+  const side = useBotChrome(owner).side;
+  const working = activityIsLive(activityOf(props.thread));
   const openInspector = () => {
     openDrawer?.();
-    toggleBotInspector();
+    toggleBotInspector(owner);
   };
   if (side !== null) {
     return (
@@ -320,7 +321,7 @@ function UserBubble(props: { readonly text: string }) {
     <Row side="end">
       <div
         className={cn(
-          "max-w-[80%] px-3.5 py-2 text-sm whitespace-pre-wrap",
+          "max-w-[80%] min-w-0 px-3.5 py-2 text-sm break-words whitespace-pre-wrap",
           onPage
             ? "rounded-full bg-black px-4 text-white"
             : "rounded-2xl rounded-br-md bg-primary text-primary-foreground",
@@ -545,11 +546,11 @@ export function BotChatTimeline(
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         role="region"
-        className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both"
+        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both"
         aria-label={gt`Conversation with ${{ name: props.bot.name }}`}
         data-bot-chat
         onScroll={(event) => {
@@ -560,7 +561,7 @@ export function BotChatTimeline(
       >
         <div
           ref={followContent}
-          className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-3 px-4 pt-4"
+          className="mx-auto flex w-full min-w-0 max-w-(--chat-content-max-width) flex-col gap-3 px-4 pt-4"
           style={{ paddingBottom: props.bottomInset + 16 }}
         >
           {entries.length === 0 ? (
