@@ -16,6 +16,7 @@ import { BotMascot, type BotMascotLook } from "./BotMascot";
  */
 export function BotProfileSheet(props: {
   readonly name: string;
+  readonly machine?: string;
   readonly look: BotMascotLook;
   readonly computerStatus: string;
   readonly hasLibrary: boolean;
@@ -108,6 +109,11 @@ export function BotProfileSheet(props: {
           >
             {props.name}
           </AppText>
+          {props.machine === undefined || props.machine === "" ? null : (
+            <AppText style={{ color: muted, fontSize: 15, marginTop: 4 }} testID="bot-home">
+              {gt`Runs on ${{ machine: props.machine }}`}
+            </AppText>
+          )}
           <Pressable
             accessibilityLabel={gt`Edit`}
             accessibilityRole="button"

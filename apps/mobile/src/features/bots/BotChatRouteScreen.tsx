@@ -23,6 +23,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { botListAtom, createBotThread, updateBotLook } from "../../state/bots";
 import { useQuietThreadShell, useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
+import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -51,6 +52,7 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
   const gt = useGT();
   const navigation = useNavigation();
   const { environmentId, handle } = route.params;
+  const machine = useSavedEnvironmentLabels().get(environmentId);
   const roster = useEnvironmentQuery(botListAtom(environmentId));
   const bot = roster.data?.bots.find((entry) => entry.handle === handle);
   const [createdThreadId, setCreatedThreadId] = useState<ThreadId | null>(null);
@@ -293,6 +295,7 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
           }
           hasLibrary={threadId !== null}
           look={look}
+          machine={machine}
           name={name}
           onClose={() => setProfileOpen(false)}
           onColor={(color) => void applyLook({ shape: look.shape ?? "pebble", color })}

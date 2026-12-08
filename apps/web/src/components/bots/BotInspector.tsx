@@ -30,7 +30,12 @@ import { BotAvatarEditor } from "./BotAvatarEditor.tsx";
 import { BotPreferredModelPicker } from "./BotPreferredModelPicker.tsx";
 import { routinesForBot } from "./botInspector.logic.ts";
 import { EmailConnectCards } from "./EmailConnectCards.tsx";
-import { loadBotConnectors, writeBotConnector, type BotCard } from "./botRegistry.ts";
+import {
+  loadBotConnectors,
+  useBotMachines,
+  writeBotConnector,
+  type BotCard,
+} from "./botRegistry.ts";
 import { setVoiceMode } from "./botViewStore.ts";
 import { computerAwake } from "./computer/botComputerClient.ts";
 
@@ -71,6 +76,7 @@ export function BotInspector(props: {
       <div className="flex flex-col items-center gap-3 px-4 pb-4">
         <BotAvatarEditor bot={bot} />
         <span className="text-lg font-medium">{bot.name}</span>
+        <BotHomeLine bot={bot} />
         <div
           role="tablist"
           aria-label={gt`${{ name: bot.name }}`}
@@ -117,6 +123,20 @@ export function BotInspector(props: {
         {tab === "connectors" ? <ConnectorsTab bot={bot} /> : null}
       </div>
     </aside>
+  );
+}
+
+function BotHomeLine(props: { readonly bot: BotCard }) {
+  const gt = useGT();
+  const { connected } = useBotMachines();
+  const machine = connected.find(
+    (choice) => choice.environmentId === props.bot.environmentId,
+  )?.label;
+  if (machine === undefined || machine === "") return null;
+  return (
+    <p className="text-xs text-muted-foreground" data-bot-home>
+      {gt`Runs on ${{ machine }}`}
+    </p>
   );
 }
 

@@ -57,7 +57,6 @@ export function HomeSectionHeader(props: {
 
 function BotRow(props: {
   readonly bot: ScopedBot;
-  readonly environmentLabel: string | undefined;
   readonly connected: boolean;
   readonly selected: boolean;
   readonly working: boolean;
@@ -115,7 +114,6 @@ function BotRow(props: {
           : null;
   const label = [
     bot.main ? gt`${{ name: bot.name }}, main bot` : bot.name,
-    props.environmentLabel,
     status,
     props.helperCountLabel,
     time,
@@ -148,15 +146,6 @@ function BotRow(props: {
             </AppText>
             {bot.main ? (
               <SymbolView name="star.fill" size={10} tintColorClassName="accent-icon-subtle" />
-            ) : null}
-            {props.environmentLabel ? (
-              <AppText
-                className="shrink text-foreground-tertiary"
-                numberOfLines={1}
-                textRole="label"
-              >
-                {props.environmentLabel}
-              </AppText>
             ) : null}
           </View>
           {time === null ? null : (
@@ -278,7 +267,6 @@ export function HomeBotsSection(props: {
             <BotRow
               bot={bot}
               selected={threadKey !== null && threadKey === props.selectedThreadKey}
-              environmentLabel={props.environments.length > 1 ? environment?.label : undefined}
               connected={environment?.connectionState === "connected"}
               working={working}
               helperCountLabel={helperCountLabel}
