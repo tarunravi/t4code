@@ -87,7 +87,13 @@ git -C "$repo" worktree add --detach "$src" "$sha" >>"$log" 2>&1
 sed "s#__T3CODE_HOME__#$data_home#" "$patch_file" | git -C "$src" apply -
 
 echo "==> pnpm install (log: $log)"
-(cd "$src" && pnpm install --frozen-lockfile) >>"$log" 2>&1
+# T3_PNPM_LOCK_UPDATE=1 is for a lockfile that still records an older pnpm than
+# packageManager. Frozen mode then refuses to refresh packageManagerDependencies.
+if [[ "${T3_PNPM_LOCK_UPDATE:-0}" == 1 ]]; then
+  (cd "$src" && pnpm install --no-frozen-lockfile --config.strictPeerDependencies=false) >>"$log" 2>&1
+else
+  (cd "$src" && pnpm install --frozen-lockfile) >>"$log" 2>&1
+fi
 
 echo "==> build desktop artifact $version ($arch)"
 # A dedicated TMPDIR makes the retained stage easy to find.
