@@ -19,10 +19,9 @@ import { useQuietThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 
 import { BotLookPicker } from "./BotLookPicker.tsx";
-import { BotMachineSelect, machineLabel } from "./BotMachineSelect.tsx";
+import { BotMachineSelect } from "./BotMachineSelect.tsx";
 import { BotMascot } from "./BotMascot.tsx";
 import {
-  botsOnMachine,
   createBot,
   loadBotRegistry,
   saveBotSettings,
@@ -185,16 +184,12 @@ export function BotsSidebarSection(props: {
   const gt = useGT();
   const navigate = useNavigate();
   const bots = useBotRegistry();
-  const { connected, writable } = useBotMachines();
+  const { writable } = useBotMachines();
   const threads = useQuietThreadShells(false, true);
   const canCreate = writable.length > 0;
   const [open, setOpen] = useLocalStorage(BOTS_SECTION_EXPANDED_KEY, true, Schema.Boolean);
   const [creating, setCreating] = useState(false);
-  const [machineId, setMachineId] = useState("");
-  const machineFilter = connected.some((machine) => machine.environmentId === machineId)
-    ? machineId
-    : "";
-  const listed = mainFirst(botsOnMachine(bots, machineFilter === "" ? null : machineFilter));
+  const listed = mainFirst(bots);
   const activityIndex = indexBotActivity(threads);
   const listedBotIds = new Set(bots.map((bot) => `${bot.environmentId}:${bot.id}`));
   const unlistedBotIds = [
@@ -278,13 +273,6 @@ export function BotsSidebarSection(props: {
           </div>
         ) : null}
       </div>
-      <BotMachineSelect
-        className="mx-1 mb-1"
-        machines={connected}
-        value={machineFilter}
-        allowAll
-        onChange={setMachineId}
-      />
       {canCreate && creating ? (
         <NewBotForm
           machines={writable}
@@ -305,7 +293,6 @@ export function BotsSidebarSection(props: {
             <li className="px-2 py-1.5 text-xs text-sidebar-muted-foreground">{gt`No bots yet`}</li>
           ) : null}
           {listed.map((bot) => {
-            const where = machineLabel(connected, bot.environmentId);
             const active =
               props.activeThread?.environmentId === bot.environmentId &&
               props.activeThread?.threadId === bot.threadId;
@@ -347,11 +334,7 @@ export function BotsSidebarSection(props: {
                             "group-hover/bot:pe-8 group-focus-within/bot:pe-8 max-sm:pe-8",
                         )}
                         aria-current={active ? "page" : undefined}
-                        aria-label={
-                          where === null
-                            ? gt`Chat with ${{ name: bot.name }}`
-                            : gt`Chat with ${{ name: bot.name }} on ${{ machine: where }}`
-                        }
+                        aria-label={gt`Chat with ${{ name: bot.name }}`}
                         aria-description={description ?? undefined}
                         onClick={() => openBot(bot)}
                       />
@@ -367,14 +350,7 @@ export function BotsSidebarSection(props: {
                       {bot.main ? <MainBotStar /> : null}
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="flex min-w-0 items-baseline gap-2">
-                        <span className="min-w-0 truncate text-sm font-medium">{bot.name}</span>
-                        {where === null ? null : (
-                          <span className="shrink-0 truncate text-xs font-normal text-sidebar-muted-foreground">
-                            {where}
-                          </span>
-                        )}
-                      </span>
+                      <span className="min-w-0 truncate text-sm font-medium">{bot.name}</span>
                       <span
                         className={cn(
                           "truncate text-xs",
