@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -397,4 +398,72 @@ it("Character Mode puts the character in the middle with the chat and composer i
   expect(document.querySelector("[data-bot-character-chat]")).toBeNull();
   await page.getByRole("button", { name: "Show chat" }).click();
   await expect.element(chat.getByText("kai-chat: question 0")).toBeVisible();
+});
+
+it("lists child threads in History and opens the one you click", async () => {
+  const dot = { ...threadWithHistory("dot-chat", 1), managedByBotId: "bot-dot" };
+  const wren = { ...threadWithHistory("wren-chat", 1), managedByBotId: "bot-wren" };
+  const finished = {
+    ...threadWithHistory("price-check", 1),
+    title: "Check prices",
+    providerSubagentOf: wren.id,
+    preview: "Compared the three suppliers.",
+    updatedAt: DateTime.makeUnsafe("2026-12-07T20:00:00.000Z"),
+  };
+  const running = {
+    ...threadWithHistory("draft-note", 1),
+    title: "Draft the note",
+    providerSubagentOf: wren.id,
+    preview: "Writing the first paragraph.",
+    shellStatus: "running" as const,
+    updatedAt: DateTime.makeUnsafe("2026-12-08T21:00:00.000Z"),
+  };
+  using _environment = installFakeEnvironment([dot, wren, finished, running], {
+    bots: [
+      fakeBot({ id: "bot-dot", name: "Dot", threadId: dot.id }),
+      fakeBot({ id: "bot-wren", name: "Wren", threadId: wren.id, main: true }),
+    ],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${dot.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await expect.element(page.getByRole("region", { name: "Conversation with Dot" })).toBeVisible();
+  (document.querySelector("[data-bot-chat-header]") as HTMLElement).click();
+  const dotInspector = page.getByRole("complementary", { name: "Dot" });
+  await dotInspector.getByRole("tab", { name: "History" }).click();
+  await expect.element(dotInspector.getByText("No work yet")).toBeVisible();
+
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${wren.id}` as never });
+  await expect.element(page.getByRole("region", { name: "Conversation with Wren" })).toBeVisible();
+  (document.querySelector("[data-bot-chat-header]") as HTMLElement).click();
+  const inspector = page.getByRole("complementary", { name: "Wren" });
+  await inspector.getByRole("tab", { name: "History" }).click();
+  await expect.element(inspector.getByRole("heading", { name: "Today" })).toBeVisible();
+  await expect.element(inspector.getByRole("heading", { name: "Yesterday" })).toBeVisible();
+  const runningRow = inspector.getByRole("button", { name: /Draft the note/ });
+  const finishedRow = inspector.getByRole("button", { name: /Check prices/ });
+  await expect.element(runningRow).toBeVisible();
+  await expect.element(finishedRow).toBeVisible();
+  expect(runningRow.element().getAttribute("data-history-state")).toBe("running");
+  expect(finishedRow.element().getAttribute("data-history-state")).toBe("done");
+  await expect.element(runningRow.getByText("Writing the first paragraph.")).toBeVisible();
+  await expect.element(finishedRow.getByText("Compared the three suppliers.")).toBeVisible();
+  expect(runningRow.element().querySelector("time")?.textContent?.trim().length).toBeGreaterThan(0);
+  expect(finishedRow.element().querySelector("time")?.textContent?.trim().length).toBeGreaterThan(
+    0,
+  );
+
+  await finishedRow.click();
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${finished.id}`);
+  });
+  await expect.element(page.getByText("Answer 0 for price-check.")).toBeVisible();
 });

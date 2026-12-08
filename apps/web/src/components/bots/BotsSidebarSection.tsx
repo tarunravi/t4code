@@ -85,6 +85,7 @@ function NewBotForm(props: {
       : props.machines[0]?.environmentId;
   const [environmentId, setEnvironmentId] = useState<EnvironmentId | undefined>(initial);
   const [name, setName] = useState("");
+  const [workDirectory, setWorkDirectory] = useState("");
   const [shape, setShape] = useState("hex");
   const [color, setColor] = useState<string>(
     () => BOT_COLORS[Math.floor(Math.random() * BOT_COLORS.length)]!.id,
@@ -98,6 +99,7 @@ function NewBotForm(props: {
   const create = async () => {
     if (name.trim() === "" || saving || chosen === undefined) return;
     setSaving(true);
+    const directory = workDirectory.trim();
     const result = await createBot(
       {
         name: name.trim(),
@@ -105,6 +107,7 @@ function NewBotForm(props: {
         color,
         characterMode: false,
         character: "custom",
+        ...(directory === "" ? {} : { workDirectory: directory }),
       },
       chosen,
     );
@@ -152,6 +155,18 @@ function NewBotForm(props: {
         color={color}
         onShapeChange={setShape}
         onColorChange={setColor}
+      />
+      <Input
+        size="compact"
+        aria-label={gt`Work directory`}
+        placeholder={gt`Work directory`}
+        autoComplete="off"
+        spellCheck={false}
+        value={workDirectory}
+        onChange={(event) => setWorkDirectory(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") props.onDone(null);
+        }}
       />
       {error === null ? null : <p className="text-xs text-destructive">{error}</p>}
       <div className="flex justify-end gap-1">

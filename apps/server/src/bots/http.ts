@@ -27,6 +27,7 @@ import {
   type EmailOAuthClient,
   type EmailProviderId,
 } from "@t3tools/bots/connectors";
+import type { EmailDraft } from "@t3tools/bots/connectorActions";
 import { parseBotHttpPath } from "@t3tools/bots/httpPath";
 import { normalizeColor, normalizeShape } from "@t3tools/bots/look";
 import { botPetEnabled, parseBotSettingsPatch, parseNewBotInput } from "@t3tools/bots/settings";
@@ -58,6 +59,8 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BotAvatarFiles from "./BotAvatarFiles.ts";
+import { commitEmailAction } from "./emailAction.ts";
+import { deliverGmailDraft } from "./gmailSend.ts";
 import * as BotRuntime from "./BotRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotStore from "./BotStore.ts";
@@ -205,12 +208,27 @@ const handle = Effect.gen(function* () {
     return yield* HttpServerResponse.json({ bot: yield* presentBot(bot) }, { headers: NO_STORE });
   }
   if (route.kind === "connectors") return yield* connectorsResponse(bot);
+  if (route.kind === "actions") {
+    const threadId = new URL(request.url, "http://127.0.0.1").searchParams.get("threadId") ?? "";
+    if (threadId === "") {
+      return yield* HttpServerResponse.json(
+        { error: "Name the chat with threadId." },
+        { status: 400, headers: NO_STORE },
+      );
+    }
+    return yield* HttpServerResponse.json(
+      { actions: yield* store.listEmailActions(bot.id, threadId) },
+      { headers: NO_STORE },
+    );
+  }
   if (
     route.kind === "threads" ||
     route.kind === "speech" ||
     route.kind === "transcribe" ||
     route.kind === "avatar-error" ||
-    route.kind === "email-connect"
+    route.kind === "email-connect" ||
+    route.kind === "action-send" ||
+    route.kind === "action-decline"
   ) {
     return HttpServerResponse.text("Use POST.", {
       status: 405,
@@ -472,8 +490,9 @@ const botSettings = Effect.fn("BotHttp.botSettings")(function* (method: "PATCH" 
 });
 
 /**
- * `POST /api/bots` with `{ name, shape?, color? }` creates a custom bot and its
- * thread. Needs the settings write scope, like changing a bot.
+ * `POST /api/bots` with `{ name, shape?, color?, workDirectory? }` creates a custom
+ * bot and its thread. A work directory is attached or created as the bot's project.
+ * Needs the settings write scope, like changing a bot.
  */
 const createBot = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -490,7 +509,20 @@ const createBot = Effect.gen(function* () {
       { status: 400, headers: NO_STORE },
     );
   }
-  const bot = yield* BotRuntime.createBot(parsed.input);
+  const created = yield* BotRuntime.createBot(parsed.input).pipe(
+    Effect.map((bot) => ({ _tag: "Bot" as const, bot })),
+    Effect.catchTags({
+      BotWorkDirectoryError: (error) =>
+        Effect.succeed({ _tag: "Rejected" as const, message: error.message }),
+    }),
+  );
+  if (created._tag === "Rejected") {
+    return yield* HttpServerResponse.json(
+      { error: created.message },
+      { status: 400, headers: NO_STORE },
+    );
+  }
+  const bot = created.bot;
   if (bot === null) {
     return yield* HttpServerResponse.json(
       { error: "Too many bots share that name." },
@@ -785,6 +817,36 @@ const createThread = Effect.gen(function* () {
   const route = parseBotHttpPath(url.split("?", 1)[0] ?? url);
   if (session._tag === "None") {
     return unauthorized;
+  }
+  if (route?.kind === "action-send" || route?.kind === "action-decline") {
+    if (!session.value.scopes.includes(AuthOrchestrationOperateScope)) return unauthorized;
+    const store = yield* BotStore.BotStore;
+    const bot = yield* store.getByHandle(route.handle);
+    if (bot === null) {
+      return HttpServerResponse.text("Not Found", { status: 404, headers: NO_STORE });
+    }
+    if (route.kind === "action-decline") {
+      const declined = yield* store.declineEmailAction(bot.id, route.actionId);
+      return declined
+        ? HttpServerResponse.empty({ status: 204, headers: NO_STORE })
+        : yield* HttpServerResponse.json(
+            { error: "This email was already sent or dismissed." },
+            { status: 409, headers: NO_STORE },
+          );
+    }
+    const names = EMAIL_OAUTH_CLIENT_SECRETS.gmail;
+    const clientId = yield* readSecret(names.clientId);
+    const clientSecret = yield* readSecret(names.clientSecret);
+    const refreshToken = yield* readSecret(names.refreshToken);
+    const deliver = (draft: EmailDraft) =>
+      clientId === null || clientSecret === null || refreshToken === null
+        ? Effect.fail("Gmail isn't connected. Connect it, then click Send email.")
+        : deliverGmailDraft({ clientId, clientSecret, refreshToken, draft });
+    const result = yield* commitEmailAction(bot.id, route.actionId, deliver);
+    return yield* HttpServerResponse.json(
+      result.ok ? { action: result.action } : { error: result.error },
+      { status: result.ok ? 200 : result.status, headers: NO_STORE },
+    );
   }
   if (route?.kind === "email-connect") {
     if (!session.value.scopes.includes(AuthSettingsWriteScope)) return unauthorized;

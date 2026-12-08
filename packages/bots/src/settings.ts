@@ -227,20 +227,37 @@ export interface NewBotInput {
   readonly character: BotCharacterId;
   /** Built-in connectors to enable. Omitted when the person picks none. */
   readonly connectors?: readonly BuiltinConnectorId[];
+  /**
+   * Directory that becomes this bot's T3 project. The bot's thread lives there,
+   * so that folder's AGENT.md or AGENTS.md is the instruction file the project
+   * rules already load. Omitted when the person leaves it blank.
+   */
+  readonly workDirectory?: string;
 }
 
 export type NewBotInputResult =
   | { readonly ok: true; readonly input: NewBotInput }
   | { readonly ok: false; readonly error: string };
 
-/** `POST /api/bots`: a name, and optionally a shape and colour normalised like a patch. */
+const MAX_WORK_DIRECTORY = 4096;
+
+/** `POST /api/bots`: a name, and optionally a shape, colour, and work directory. */
 export function parseNewBotInput(body: unknown): NewBotInputResult {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return { ok: false, error: "Send a JSON object." };
   }
   const input = body as Record<string, unknown>;
   const unknown = Object.keys(input).filter(
-    (key) => !["name", "shape", "color", "characterMode", "character", "connectors"].includes(key),
+    (key) =>
+      ![
+        "name",
+        "shape",
+        "color",
+        "characterMode",
+        "character",
+        "connectors",
+        "workDirectory",
+      ].includes(key),
   );
   if (unknown.length > 0) return { ok: false, error: `Unknown field: ${unknown.join(", ")}.` };
   const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -293,6 +310,17 @@ export function parseNewBotInput(body: unknown): NewBotInputResult {
     }
     if (ids.length > 0) connectors = ids;
   }
+  let workDirectory: string | undefined;
+  if ("workDirectory" in input) {
+    if (typeof input.workDirectory !== "string") {
+      return { ok: false, error: "workDirectory is a path on one line." };
+    }
+    const directory = input.workDirectory.trim();
+    if (directory.length > MAX_WORK_DIRECTORY || /[\u0000-\u001f\u007f]/u.test(directory)) {
+      return { ok: false, error: "workDirectory is a path on one line." };
+    }
+    if (directory.length > 0) workDirectory = directory;
+  }
   return {
     ok: true,
     input: {
@@ -301,6 +329,7 @@ export function parseNewBotInput(body: unknown): NewBotInputResult {
       character,
       ...look,
       ...(connectors === undefined ? {} : { connectors }),
+      ...(workDirectory === undefined ? {} : { workDirectory }),
     },
   };
 }

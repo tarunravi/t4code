@@ -81,15 +81,22 @@ it("creates a bot from a name, icon, and color, then opens its page", async () =
   expect(form.getByText("Character Mode").query()).toBeNull();
 
   await form.getByRole("textbox", { name: "Bot name" }).fill("Nova");
+  await form.getByRole("textbox", { name: "Work directory" }).fill("/data/bots");
   await form.getByRole("button", { name: "Create bot" }).click();
   await expect.element(section.getByRole("button", { name: "Chat with Nova" })).toBeVisible();
-  expect(section.getByRole("form", { name: "New bot" }).query()).toBeNull();
-  expect(requests[0]).toMatchObject({ name: "Nova", characterMode: false, character: "custom" });
+  await vi.waitFor(() => {
+    expect(section.getByRole("form", { name: "New bot" }).query()).toBeNull();
+  });
+  expect(requests[0]).toMatchObject({
+    name: "Nova",
+    characterMode: false,
+    character: "custom",
+    workDirectory: "/data/bots",
+  });
   expect(requests[0]).not.toHaveProperty("connectors");
   await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe("/bots");
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/bot-chat-nova`);
   });
-  expect(router.state.location.search).toEqual({ bot: "nova" });
 });
 
 it("lists bot threads only as bot rows, hides bot projects, and opening a bot leaves the thread list alone", async () => {

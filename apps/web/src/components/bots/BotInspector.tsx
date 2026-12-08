@@ -1,17 +1,26 @@
 import {
   AuthOrchestrationOperateScope,
-  type EnvironmentId,
+  EnvironmentId,
+  ThreadId,
   type ScheduledTask,
 } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { XIcon } from "lucide-react";
+import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Switch } from "~/components/ui/switch";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
+import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useQuietThreadProjection, useQuietThreadShells } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
@@ -19,19 +28,25 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { scheduleLabel } from "../settings/scheduledTasksSettings.logic";
 import { BotAvatarEditor } from "./BotAvatarEditor.tsx";
-import { routinesForBot } from "./botInspector.logic.ts";
+import {
+  groupHistoryRows,
+  historyRowsForBot,
+  routinesForBot,
+  type BotHistoryCandidate,
+} from "./botInspector.logic.ts";
 import { BotConnectorsPanel } from "./BotConnectorsPanel.tsx";
 import { useBotMachines, type BotCard } from "./botRegistry.ts";
 import { setVoiceMode } from "./botViewStore.ts";
 import { computerAwake } from "./computer/botComputerClient.ts";
 
-type InspectorTab = "activity" | "library" | "computer" | "connectors";
+type InspectorTab = "activity" | "library" | "computer" | "connectors" | "history";
 
 const TABS = [
   ["activity", "Activity"],
   ["library", "Library"],
   ["computer", "Computer"],
   ["connectors", "Connectors"],
+  ["history", "History"],
 ] as const satisfies ReadonlyArray<readonly [InspectorTab, string]>;
 
 /** The one right-hand panel: Activity, Library, Computer, and Connectors. */
@@ -88,8 +103,10 @@ export function BotInspector(props: {
                 <T>Library</T>
               ) : label === "Computer" ? (
                 <T>Computer</T>
-              ) : (
+              ) : label === "Connectors" ? (
                 <T>Connectors</T>
+              ) : (
+                <T>History</T>
               )}
             </button>
           ))}
@@ -107,6 +124,7 @@ export function BotInspector(props: {
           <ComputerTab bot={bot} onOpenComputer={props.onOpenComputer} />
         ) : null}
         {tab === "connectors" ? <ConnectorsTab bot={bot} /> : null}
+        {tab === "history" ? <HistoryTab bot={bot} /> : null}
       </div>
     </aside>
   );
@@ -275,6 +293,137 @@ function BotRoutineList(props: {
         </p>
       ) : null}
     </section>
+  );
+}
+
+function childPrompts(
+  projection: ReturnType<typeof useQuietThreadProjection>,
+): ReadonlyMap<string, string> {
+  const prompts = new Map<string, string>();
+  for (const item of projection?.projection.turnItems ?? []) {
+    if (item.type !== "subagent") continue;
+    const text = item.prompt.trim() || item.result?.trim() || "";
+    if (text.length === 0) continue;
+    if (item.childThreadId !== null) prompts.set(item.childThreadId, text);
+    if (item.remoteChild !== undefined) prompts.set(item.remoteChild.threadId, text);
+  }
+  return prompts;
+}
+
+function historyCandidate(
+  thread: EnvironmentThreadShell,
+  prompts: ReadonlyMap<string, string>,
+): BotHistoryCandidate {
+  return {
+    id: thread.id,
+    environmentId: thread.environmentId,
+    title: thread.title,
+    description: thread.source.latestVisibleMessage?.text ?? prompts.get(thread.id) ?? "",
+    at: thread.updatedAt,
+    running: threadRuntimeIsActive(thread.runtime) || thread.remoteWorking === true,
+    deleted: thread.deletedAt !== null,
+    parentThreadId: thread.lineage.parentThreadId,
+    relationship: thread.lineage.relationshipToParent,
+    delegatedFrom:
+      thread.delegatedFrom == null
+        ? null
+        : {
+            environmentId: thread.delegatedFrom.environmentId,
+            threadId: thread.delegatedFrom.threadId,
+          },
+  };
+}
+
+/** Child threads of this bot, as a Grok-style activity list. A row opens that thread. */
+function HistoryTab(props: { readonly bot: BotCard }) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const threads = useQuietThreadShells(false, true);
+  const parent =
+    props.bot.threadId === null
+      ? null
+      : scopeThreadRef(props.bot.environmentId, ThreadId.make(props.bot.threadId));
+  const projection = useQuietThreadProjection(parent);
+  const prompts = childPrompts(projection);
+  // The day groups are fixed for this open inspector. A later midnight can wait for the next open.
+  const [openedAtMs] = useState(() => Date.now());
+  const groups = groupHistoryRows(
+    historyRowsForBot(
+      threads.map((thread) => historyCandidate(thread, prompts)),
+      props.bot,
+    ),
+    openedAtMs,
+  );
+  if (groups.length === 0) {
+    return (
+      <p className="text-center text-sm text-muted-foreground" data-bot-history-empty>
+        <T>No work yet</T>
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-4" data-bot-history>
+      {groups.map((group) => (
+        <section key={group.key} className="flex flex-col gap-1">
+          <h2 className="text-xs font-medium text-muted-foreground">
+            {group.day === "today" ? (
+              <T>Today</T>
+            ) : group.day === "yesterday" ? (
+              <T>Yesterday</T>
+            ) : (
+              formatDayAwareTimestamp(group.rows[0]?.at ?? "", timestampFormat)
+            )}
+          </h2>
+          <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+            {group.rows.map((row) => {
+              const title = row.title || gt`Subagent`;
+              const description = row.description || (row.running ? gt`Working` : gt`Finished`);
+              return (
+                <li key={`${row.environmentId}:${row.id}`}>
+                  <button
+                    type="button"
+                    data-bot-history-row={row.id}
+                    data-history-state={row.running ? "running" : "done"}
+                    className="flex w-full min-w-0 items-start gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-accent"
+                    onClick={() => {
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: {
+                          environmentId: EnvironmentId.make(row.environmentId),
+                          threadId: ThreadId.make(row.id),
+                        },
+                      });
+                    }}
+                  >
+                    {row.running ? (
+                      <LoaderCircleIcon
+                        aria-hidden
+                        className="mt-0.5 size-3.5 shrink-0 animate-spin"
+                      />
+                    ) : (
+                      <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{title}</span>
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {description}
+                      </span>
+                    </span>
+                    <time
+                      dateTime={row.at}
+                      className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                    >
+                      {formatDayAwareTimestamp(row.at, timestampFormat)}
+                    </time>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
   );
 }
 

@@ -17,6 +17,7 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -134,7 +135,12 @@ const serveBots = (
       yield* orchestrator,
       Layer.mock(ProjectService.ProjectService)({
         bootstrap: () =>
-          Effect.succeed({ created: true, project: { id: ProjectId.make("proj-bot") } as Project }),
+          Effect.succeed({
+            created: true,
+            project: { id: ProjectId.make("proj-bot"), deletedAt: null } as Project,
+          }),
+        getById: (projectId) =>
+          Effect.succeed(Option.some({ id: projectId, deletedAt: null } as Project)),
       }),
       Layer.mock(ServerSettings.ServerSettingsService)({
         getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
@@ -237,6 +243,16 @@ it.live("creates a bot with a normalised look, its own handle and its thread", (
 
     assert.strictEqual((yield* request("/api/bots", post({ name: "" }))).status, 400);
     assert.strictEqual((yield* request("/api/bots", post({ name: "X", main: true }))).status, 400);
+    const withDirectory = yield* request(
+      "/api/bots",
+      post({ name: "Dot", workDirectory: "/work/dot" }),
+    );
+    assert.strictEqual(withDirectory.status, 201);
+    assert.strictEqual(withDirectory.body?.bot?.projectId, "proj-bot");
+    assert.strictEqual(
+      (yield* request("/api/bots", post({ name: "Dot", workDirectory: "/work/bad\npath" }))).status,
+      400,
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 

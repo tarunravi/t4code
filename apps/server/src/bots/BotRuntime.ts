@@ -17,8 +17,10 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { exhaustedUsageWindow, resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -52,6 +54,15 @@ const databasePath = (baseDir: string, join: (left: string, ...rest: string[]) =
   join(baseDir, "bots", "bots.sqlite");
 
 export const mainThreadSettingKey = (botId: string) => `main-thread:${botId}`;
+
+/** The work directory could not be attached as a T3 project, so the bot was not created. */
+export class BotWorkDirectoryError extends Data.TaggedError("BotWorkDirectoryError")<{
+  readonly detail: string;
+}> {
+  get message(): string {
+    return this.detail;
+  }
+}
 
 const writeStarterMemory = Effect.fn("BotRuntime.writeStarterMemory")(function* (
   bot: BotStore.StoredBot,
@@ -343,7 +354,6 @@ const ensureBotThread = Effect.fn("BotRuntime.ensureBotThread")(function* (
 ) {
   const store = yield* BotStore.BotStore;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
-  const projects = yield* ProjectService.ProjectService;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const existing = yield* orchestrator.findManagedBotThreadId(bot.id);
   if (existing !== null) {
@@ -357,14 +367,7 @@ const ensureBotThread = Effect.fn("BotRuntime.ensureBotThread")(function* (
     return existing;
   }
 
-  const projectId = ProjectId.make(bot.projectId ?? `bot-project:${bot.id}`);
-  const bootstrapped = yield* projects.bootstrap({
-    commandId: CommandId.make(`bot-project:${bot.id}`),
-    projectId,
-    title: bot.name,
-    workspaceRoot: bot.memoryRoot,
-    createWorkspaceRootIfMissing: true,
-  });
+  const project = yield* projectForBotThread(bot);
   const settings = yield* settingsService.getSettings;
   const modelSelection = yield* botModelSelection(bot, settings);
   const threadId = ThreadId.make(`bot-main:${bot.id}`);
@@ -372,7 +375,7 @@ const ensureBotThread = Effect.fn("BotRuntime.ensureBotThread")(function* (
     type: "thread.create" as const,
     commandId: CommandId.make(`bot-main-thread:${bot.id}`),
     threadId,
-    projectId: bootstrapped.project.id,
+    projectId: project.id,
     title: bot.name,
     managedByBotId: bot.id,
     modelSelection,
@@ -401,8 +404,61 @@ const ensureBotThread = Effect.fn("BotRuntime.ensureBotThread")(function* (
     });
   }
   const current = (yield* store.get(bot.id)) ?? bot;
-  yield* rememberThread(current, createdId, bootstrapped.project.id);
+  yield* rememberThread(current, createdId, project.id);
   return createdId;
+});
+
+/**
+ * The project the bot's thread lives in. A saved project id is the work
+ * directory attached at creation (or the project a previous start already
+ * made). Only a bot with no project yet gets one at its memory folder.
+ */
+const projectForBotThread = Effect.fn("BotRuntime.projectForBotThread")(function* (
+  bot: BotStore.StoredBot,
+) {
+  const projects = yield* ProjectService.ProjectService;
+  if (bot.projectId !== null) {
+    const existing = yield* projects.getById(ProjectId.make(bot.projectId));
+    if (Option.isSome(existing) && existing.value.deletedAt == null) return existing.value;
+    return yield* Effect.die(`${bot.name}'s project is missing.`);
+  }
+  const projectId = ProjectId.make(`bot-project:${bot.id}`);
+  return (yield* projects.bootstrap({
+    commandId: CommandId.make(`bot-project:${bot.id}`),
+    projectId,
+    title: bot.name,
+    workspaceRoot: bot.memoryRoot,
+    createWorkspaceRootIfMissing: true,
+  })).project;
+});
+
+/** Attaches an existing project at this directory, or creates one. Fails before the bot exists. */
+const attachWorkDirectory = Effect.fn("BotRuntime.attachWorkDirectory")(function* (
+  name: string,
+  workDirectory: string,
+) {
+  const projects = yield* ProjectService.ProjectService;
+  const stamp = yield* Clock.currentTimeMillis;
+  const bootstrapped = yield* projects
+    .bootstrap({
+      commandId: CommandId.make(`bot-workdir:${stamp}`),
+      projectId: ProjectId.make(`bot-project:workdir:${stamp}`),
+      title: name,
+      workspaceRoot: workDirectory,
+      createWorkspaceRootIfMissing: true,
+    })
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new BotWorkDirectoryError({
+            detail:
+              error.message.trim() === ""
+                ? "That work directory could not be opened."
+                : error.message,
+          }),
+      ),
+    );
+  return bootstrapped.project.id;
 });
 
 /**
@@ -467,6 +523,10 @@ export const createBot = Effect.fn("BotRuntime.createBot")(function* (input: New
   const store = yield* BotStore.BotStore;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
+  const workProjectId =
+    input.workDirectory === undefined
+      ? null
+      : yield* attachWorkDirectory(input.name, input.workDirectory);
   const base = handleFromName(input.name);
   const rolePrompt = rolePromptForCharacter(input.character, input.name);
   let bot: BotStore.StoredBot | null = null;
@@ -489,6 +549,10 @@ export const createBot = Effect.fn("BotRuntime.createBot")(function* (input: New
         ...(input.color === undefined ? {} : { color: normalizeColor(input.color, handle).id }),
       })
       .pipe(Effect.catchTags({ BotHandleTakenError: () => Effect.succeed(null) }));
+  }
+  if (workProjectId !== null) {
+    yield* store.update(bot.id, { projectId: workProjectId });
+    bot = (yield* store.get(bot.id)) ?? { ...bot, projectId: workProjectId };
   }
   for (const id of input.connectors ?? []) {
     // Email is Gmail OAuth. Choosing it at create does not open a mailbox.

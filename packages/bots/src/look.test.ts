@@ -91,6 +91,24 @@ describe("new bot input", () => {
     assert.isFalse(parseNewBotInput({ name: "Nova", characterMode: "yes" }).ok);
   });
 
+  it("keeps a work directory and drops a blank one", () => {
+    assert.deepStrictEqual(parseNewBotInput({ name: "Nova", workDirectory: "  /data/bots  " }), {
+      ok: true,
+      input: {
+        name: "Nova",
+        characterMode: false,
+        character: "custom",
+        workDirectory: "/data/bots",
+      },
+    });
+    assert.deepStrictEqual(parseNewBotInput({ name: "Nova", workDirectory: "  " }), {
+      ok: true,
+      input: { name: "Nova", characterMode: false, character: "custom" },
+    });
+    assert.isFalse(parseNewBotInput({ name: "Nova", workDirectory: "/work/bad\npath" }).ok);
+    assert.isFalse(parseNewBotInput({ name: "Nova", workDirectory: 4 }).ok);
+  });
+
   it("derives a handle the bot routes accept", () => {
     assert.strictEqual(handleFromName("Nova Prime"), "nova-prime");
     assert.strictEqual(handleFromName("Zoë"), "zoe");

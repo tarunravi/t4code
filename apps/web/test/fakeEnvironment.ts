@@ -237,6 +237,11 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
+  /** One line on the shell, so a history row can show a description without a transcript. */
+  readonly preview?: string;
+  /** Shell run status. Omit to keep a thread with runs completed. */
+  readonly shellStatus?: "running" | "completed";
+  readonly updatedAt?: DateTime.Utc;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
@@ -334,17 +339,25 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdBy: thread.providerSubagentOf ? "agent" : "user",
     creationSource: thread.providerSubagentOf ? "provider" : "web",
     latestRunId: latest?.id ?? null,
-    activeRunId: null,
+    activeRunId: thread.shellStatus === "running" ? (latest?.id ?? null) : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
+    status: thread.shellStatus ?? (latest ? "completed" : "idle"),
+    ...(thread.shellStatus === "running" ? { activityRunStatus: "running" as const } : {}),
     pendingRuntimeRequest: null,
-    latestVisibleMessage: latestBotLine(thread),
+    latestVisibleMessage: thread.preview
+      ? {
+          id: MessageId.make(`${thread.id}-preview`),
+          role: "assistant" as const,
+          text: thread.preview,
+          updatedAt: thread.updatedAt ?? AT,
+        }
+      : latestBotLine(thread),
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
-    updatedAt: AT,
+    updatedAt: thread.updatedAt ?? AT,
     archivedAt: null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,

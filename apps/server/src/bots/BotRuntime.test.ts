@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 
 import * as ServerConfig from "../config.ts";
@@ -144,6 +145,58 @@ describe("bot creation and threads", () => {
           yield* store.readJsonSetting(BotRuntime.mainThreadSettingKey(lumi.id)),
           first,
         );
+      }),
+    );
+
+    it.effect("puts the bot thread in the project at the work directory", () =>
+      Effect.gen(function* () {
+        const roots = yield* Ref.make<string[]>([]);
+        const threadProject = yield* Ref.make<string | null>(null);
+        const projectId = ProjectId.make("proj-work");
+        const deps = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            dispatch: (command) =>
+              Effect.gen(function* () {
+                if (command.type !== "thread.create" || command.managedByBotId === undefined) {
+                  return yield* Effect.die("expected a bot thread.create");
+                }
+                yield* Ref.set(threadProject, command.projectId);
+                return { sequence: 1, storedEvents: [] };
+              }),
+            findManagedBotThreadId: () => Effect.succeed(null),
+            findThread: (id) =>
+              Effect.succeed({
+                id,
+                managedByBotId: "bot" as BotId,
+                deletedAt: null,
+              } as OrchestrationV2AppThread),
+          }),
+          Layer.mock(ProjectService.ProjectService)({
+            bootstrap: (input) =>
+              Effect.gen(function* () {
+                yield* Ref.update(roots, (rows) => [...rows, input.workspaceRoot]);
+                return {
+                  created: true,
+                  project: { id: projectId, deletedAt: null } as Project,
+                };
+              }),
+            getById: () =>
+              Effect.succeed(Option.some({ id: projectId, deletedAt: null } as Project)),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+          }),
+        );
+        const bot = yield* BotRuntime.createBot({
+          name: "Dot",
+          characterMode: false,
+          character: "custom",
+          workDirectory: "/data/bots",
+        }).pipe(Effect.provide(deps));
+        assert.ok(bot);
+        assert.strictEqual(bot.projectId, projectId);
+        assert.deepStrictEqual(yield* Ref.get(roots), ["/data/bots"]);
+        assert.strictEqual(yield* Ref.get(threadProject), projectId);
       }),
     );
   });
@@ -633,6 +686,8 @@ describe("seeded model migration", () => {
     Layer.mock(ProjectService.ProjectService)({
       bootstrap: (input) =>
         Effect.succeed({ created: true, project: { id: input.projectId } as Project }),
+      getById: (projectId) =>
+        Effect.succeed(Option.some({ id: projectId, deletedAt: null } as Project)),
     }),
     Layer.mock(ServerSettings.ServerSettingsService)({
       getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
