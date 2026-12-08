@@ -20,6 +20,6 @@ it("switches the computer pill between watching and control", async () => {
   await expect
     .element(screen.getByRole("button", { name: "Take control" }))
     .not.toBeInTheDocument();
-  await screen.getByRole("button", { name: "Stop" }).click();
+  await screen.getByRole("button", { name: "I'm done" }).click();
   expect(stop).toHaveBeenCalledOnce();
 });

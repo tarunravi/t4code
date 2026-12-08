@@ -375,10 +375,28 @@ export function BotsSidebarSection(props: {
                           </span>
                         )}
                       </span>
-                      <span className="truncate text-xs text-sidebar-muted-foreground">
-                        {botPreview(activity?.ownedThreads ?? [], bot.id) ?? gt`Say hi`}
+                      <span
+                        className={cn(
+                          "truncate text-xs",
+                          bot.computer?.pendingTakeover
+                            ? "text-warning"
+                            : "text-sidebar-muted-foreground",
+                        )}
+                      >
+                        {bot.computer?.pendingTakeover
+                          ? gt`Waiting for you: ${{
+                              reason: bot.computer.takeoverReason?.trim() || gt`Needs you`,
+                            }}`
+                          : (botPreview(activity?.ownedThreads ?? [], bot.id) ?? gt`Say hi`)}
                       </span>
                     </span>
+                    {bot.computer?.pendingTakeover ? (
+                      <span
+                        aria-hidden
+                        className="size-2 shrink-0 rounded-full bg-warning"
+                        data-bot-needs-you
+                      />
+                    ) : null}
                   </SharedTooltipTrigger>
                   {bot.main ? null : (
                     <div className="pointer-events-none absolute inset-y-0 end-1 flex items-center opacity-0 group-hover/bot:pointer-events-auto group-hover/bot:opacity-100 group-focus-within/bot:pointer-events-auto group-focus-within/bot:opacity-100 max-sm:pointer-events-auto max-sm:opacity-100">

@@ -97,6 +97,19 @@ export async function takeComputerControl(
   );
 }
 
+export async function skipComputerHelp(
+  handle: string,
+): Promise<ComputerResult<BotComputerSnapshotType>> {
+  const response = await request(botPath(handle, "/cancel-takeover"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) return response;
+  const body = decode(Schema.Struct({ snapshot: BotComputerSnapshot }), response.body, "Skip");
+  return body.ok ? { ok: true, value: body.value.snapshot } : body;
+}
+
 export async function handBackComputer(
   handle: string,
 ): Promise<ComputerResult<BotComputerSnapshotType>> {

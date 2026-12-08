@@ -419,6 +419,8 @@ export const BotComputerSummary = Schema.Struct({
   spaceId: Schema.NullOr(BotComputerSpaceId),
   spaceName: Schema.optionalKey(Schema.String),
   pendingTakeover: Schema.Boolean,
+  /** Why the bot is waiting, when `pendingTakeover` is set. Absent on older servers. */
+  takeoverReason: Schema.optionalKey(Schema.String),
   viewerActive: Schema.Boolean,
 });
 export type BotComputerSummary = typeof BotComputerSummary.Type;

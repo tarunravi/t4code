@@ -11,6 +11,7 @@ import {
   handBackComputer,
   mintComputerViewer,
   readComputerStatus,
+  skipComputerHelp,
   takeComputerControl,
 } from "./botComputerClient.ts";
 
@@ -53,6 +54,7 @@ export function BotComputerFrame(props: {
 }) {
   const gt = useGT();
   const [phase, setPhase] = useState<FramePhase>("loading");
+  const [helpReason, setHelpReason] = useState<string | null>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [viewerKind, setViewerKind] = useState<ViewerKind>("pending");
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +76,11 @@ export function BotComputerFrame(props: {
         setPhase("asleep");
         return;
       }
+      setHelpReason(
+        status.value.controlState === "awaiting_help"
+          ? (status.value.pendingTakeover?.reason ?? "")
+          : null,
+      );
       const mode = status.value.controlState === "human_control" ? "control" : "watch";
       const ticket = await mintComputerViewer(props.handle, mode);
       if (cancelled) return;
@@ -108,6 +115,7 @@ export function BotComputerFrame(props: {
       }
       setViewerKind("pending");
       setSrc(viewer);
+      setHelpReason(null);
       setError(null);
       setPhase("control");
       void loadBotRegistry({ refresh: true });
@@ -140,8 +148,26 @@ export function BotComputerFrame(props: {
       }
       setViewerKind("pending");
       setSrc(viewer);
+      setHelpReason(null);
       setError(null);
       setPhase("watch");
+      void loadBotRegistry({ refresh: true });
+    })();
+  };
+
+  const skip = () => {
+    if (busy) return;
+    setBusy(true);
+    void (async () => {
+      const skipped = await skipComputerHelp(props.handle);
+      setBusy(false);
+      if (!skipped.ok) {
+        setError(skipped.error);
+        setPhase("error");
+        return;
+      }
+      setHelpReason(null);
+      setError(null);
       void loadBotRegistry({ refresh: true });
     })();
   };
@@ -193,7 +219,49 @@ export function BotComputerFrame(props: {
             ) : null}
           </div>
         ) : null}
-        {phase === "watch" || phase === "control" ? (
+        {phase === "watch" && helpReason !== null ? (
+          <div className="absolute inset-x-0 top-0 flex flex-col gap-1 bg-gradient-to-b from-black/70 to-transparent px-5 pt-4 pb-10">
+            <p className="text-base font-medium text-white">
+              <T>Action needed</T>
+            </p>
+            <p className="max-w-xl text-sm text-white/80">
+              {helpReason === "" ? (
+                <T>This bot is waiting for you. Take over, then hand it back.</T>
+              ) : (
+                helpReason
+              )}
+            </p>
+          </div>
+        ) : null}
+        {phase === "watch" && helpReason !== null ? (
+          <div className="absolute inset-x-0 bottom-6 flex justify-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded-full bg-white/90 px-4 py-2 text-sm font-medium text-black disabled:opacity-60"
+              onClick={skip}
+            >
+              <T>Skip</T>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded-full bg-white/90 px-4 py-2 text-sm font-medium text-black disabled:opacity-60"
+              onClick={stop}
+            >
+              <T>I'm done</T>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded-full bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+              onClick={takeControl}
+            >
+              <T>Take over</T>
+            </button>
+          </div>
+        ) : null}
+        {phase === "control" || (phase === "watch" && helpReason === null) ? (
           <div className="absolute inset-x-0 bottom-6 flex justify-center">
             <BotComputerPill
               controlling={phase === "control"}

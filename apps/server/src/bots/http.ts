@@ -87,6 +87,7 @@ const computerSummary = Effect.fn("BotHttp.computerSummary")(function* (bot: Bot
     spaceId: binding.spaceId,
     spaceName: binding.spaceName,
     pendingTakeover: binding.pendingTakeover !== null,
+    ...(binding.pendingTakeover === null ? {} : { takeoverReason: binding.pendingTakeover.reason }),
     viewerActive: proxy._tag === "Some" ? yield* proxy.value.hasActiveViewers(bot.id) : false,
   };
 });

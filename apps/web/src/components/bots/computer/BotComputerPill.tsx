@@ -31,7 +31,7 @@ export function BotComputerPill(props: {
           className="rounded-full bg-muted px-3 py-1.5 font-medium text-foreground disabled:opacity-60"
           onClick={props.onStop}
         >
-          <T>Stop</T>
+          <T>I'm done</T>
         </button>
       ) : (
         <button

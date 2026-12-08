@@ -66,7 +66,7 @@ export function BotsPage() {
 
   const openBot = (bot: BotCard) => {
     setDrawer(false);
-    setComputer(false);
+    setComputer(bot.computer?.pendingTakeover === true);
     void navigate({
       to: "/bots",
       search: { bot: bot.handle, environment: bot.environmentId },
