@@ -142,10 +142,12 @@ export const layer = Layer.effect(
         for (const instanceId of instanceIds) {
           const instance = yield* registry.getInstance(instanceId);
           if (!instance?.snapshot.refreshUsage) continue;
-          yield* instance.snapshot.refreshUsage.pipe(
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(scope, { startImmediately: true }),
-          );
+          yield* instance.snapshot
+            .refreshUsage()
+            .pipe(
+              Effect.ignoreCause({ log: true }),
+              Effect.forkIn(scope, { startImmediately: true }),
+            );
         }
       }),
     });

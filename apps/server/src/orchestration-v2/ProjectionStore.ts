@@ -1431,7 +1431,10 @@ type ShellPendingTurnItem = OrchestrationV2TurnItem & {
   readonly owedDelivery?: boolean;
 };
 
-type ShellPendingTurnItem = OrchestrationV2TurnItem & { readonly deliveryOnly?: true };
+type ShellPendingTurnItem = OrchestrationV2TurnItem & {
+  readonly owningProviderInstanceId?: ProviderInstanceId;
+  readonly owedDelivery?: boolean;
+};
 
 export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
   Pick<
@@ -2518,7 +2521,7 @@ function botHelperRoster(
   return {
     activeSubagents: pendingBackgroundTurnItems({ turnItems, ...(runs ? { runs } : {}) }).flatMap(
       (item) =>
-        item.type !== "subagent" || item.deliveryOnly
+        item.type !== "subagent" || item.owedDelivery === true
           ? []
           : [
               {
@@ -11071,7 +11074,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       for (const row of input.pendingTurnItemRows) {
         const turnItem: ShellPendingTurnItem = {
           ...(yield* decodeTurnItemPayload(row.payload_json)),
-          ...(row.delivery_only === 1 ? { deliveryOnly: true } : {}),
           ...(row.owning_provider_instance_id === null
             ? {}
             : {

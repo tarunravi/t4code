@@ -29,6 +29,7 @@ import {
 } from "@t3tools/shared/model";
 import { providerClients, resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { logicalInstanceIdFor } from "@t3tools/shared/accountPooling";
+import { pooledModelChoice, type PooledModelDisabledReason } from "@t3tools/shared/usageLimits";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 
@@ -53,6 +54,8 @@ export type ModelOption = {
   readonly accountOptions?: ReadonlyArray<ModelOption>;
   readonly accountLabel?: string;
   readonly explicitAccount?: boolean;
+  /** Set when no account in the pool can run this model. */
+  readonly poolBlock?: PooledModelDisabledReason;
   readonly providerBadge?: {
     readonly displayName: string;
     readonly accentColor?: string;
@@ -775,12 +778,9 @@ function computeModelOptions(
   const fallbackProvider = config?.providers.find(
     (entry) => entry.instanceId === fallbackModelSelection?.instanceId,
   );
-  const savedSlug = fallbackModelSelection?.model;
-  const fallbackModel =
-    fallbackProvider?.models.find((model) => model.slug === savedSlug) ??
-    (fallbackProvider && MULTI_ACCOUNT_DRIVERS.has(fallbackProvider.driver) && savedSlug
-      ? fallbackProvider.models.find((model) => model.aliases?.includes(savedSlug))
-      : undefined);
+  const fallbackModel = fallbackModelSelection
+    ? findSelectedModel(fallbackProvider, fallbackModelSelection.model)
+    : undefined;
   if (
     fallbackModelSelection &&
     (providerInstanceId === undefined || fallbackModelSelection.instanceId === providerInstanceId)

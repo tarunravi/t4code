@@ -568,6 +568,7 @@ function useAssistantForkAction(props: {
   const fork = () => {
     if (!available || busy) return;
     const targetThreadId = ThreadId.make(uuidv4());
+    const stillOnSourcePage = watchShownPage();
     setBusy(true);
     void Haptics.selectionAsync();
     void forkFromRun({
@@ -576,7 +577,7 @@ function useAssistantForkAction(props: {
         sourceThreadId: props.projectedItem.sourceThreadId,
         targetThreadId,
         runId,
-        title: `${props.sourceTitle} fork`,
+        title: gt("{title} fork", { title: props.sourceTitle }),
         creationSource: "mobile",
       },
     })
@@ -601,6 +602,7 @@ function useAssistantForkAction(props: {
           );
           return;
         }
+        if (!stillOnSourcePage()) return;
         selectDetail({
           name: "Thread",
           params: { environmentId: props.environmentId, threadId: targetThreadId },
@@ -3081,6 +3083,7 @@ function renderFeedEntry(
                 skills={props.skills}
                 linkHandlers={props.markdownLinkHandlers}
                 renderImage={props.renderMarkdownImage}
+                onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
               />
             </MarkdownImageAvailableWidthContext>
           ) : null}

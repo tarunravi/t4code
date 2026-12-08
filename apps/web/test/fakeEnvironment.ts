@@ -288,6 +288,22 @@ export function threadWithHistory(
 
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
 
+/** Bot shells carry the newest user or assistant line, the same exception the server makes. */
+function latestBotLine(thread: FakeThread): OrchestrationV2ThreadShell["latestVisibleMessage"] {
+  if (thread.managedByBotId === undefined) return null;
+  let latest: OrchestrationV2ThreadShell["latestVisibleMessage"] = null;
+  for (const item of thread.items) {
+    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+    latest = {
+      id: item.messageId,
+      role: item.type === "user_message" ? "user" : "assistant",
+      text: item.text.length > 280 ? item.text.slice(0, 280) : item.text,
+      updatedAt: item.updatedAt,
+    };
+  }
+  return latest;
+}
+
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
   const modelSelection = thread.modelSelection ?? MODEL;
@@ -322,7 +338,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest ? "completed" : "idle",
     pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
+    latestVisibleMessage: latestBotLine(thread),
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
@@ -454,16 +470,26 @@ const shellSnapshot = () => ({
   threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
   archivedThreads: [],
 });
-
 // An installation can reuse a connection the prior scenario left mounted. Its server state has
 // been replaced, so that connection needs the replacement's authoritative rows.
-const publishShellSnapshot = () => {
-  const queue = shellSubscriber;
-  if (queue === null) return;
-  sequence += 1;
-  void Effect.runPromise(Queue.offer(queue, { kind: "snapshot", snapshot: shellSnapshot() }));
+const publishSnapshots = () => {
+  for (const subscriber of configSubscribers) {
+    Effect.runSync(Queue.offer(subscriber, configSnapshot()));
+  }
+  if (shellSubscriber !== null) {
+    sequence += 1;
+    Effect.runSync(Queue.offerAll(shellSubscriber, [shellSnapshot(), { kind: "synchronized" }]));
+  }
 };
-
+const configSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
+const subscribeConfig = () =>
+  subscribe<ServerConfigStreamEvent>([configSnapshot()], (queue) => {
+    configSubscribers.add(queue);
+    return () => {
+      configSubscribers.delete(queue);
+    };
+  });
+let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -477,24 +503,13 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
     }),
   );
 
-const subscribeFakeServerConfig = () =>
-  subscribe<ServerConfigStreamEvent>(
-    [{ version: 1, type: "snapshot", config: serverConfig() }],
-    (queue) => {
-      serverConfigSubscribers.add(queue);
-      return () => {
-        serverConfigSubscribers.delete(queue);
-      };
-    },
-  );
-
 export async function emitDefaultModel(selection: ModelSelection): Promise<void> {
   baseServerConfig = {
     ...baseServerConfig,
     settings: { ...baseServerConfig.settings, defaultModelSelection: selection },
   };
   await Effect.runPromise(
-    Effect.forEach(serverConfigSubscribers, (queue) =>
+    Effect.forEach(configSubscribers, (queue) =>
       Queue.offer(queue, {
         version: 1,
         type: "settingsUpdated",
@@ -684,7 +699,6 @@ export function installFakeEnvironment(
   ];
   publishSnapshots();
   holdCommand = options?.holdCommand ?? (() => false);
-  publishShellSnapshot();
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);

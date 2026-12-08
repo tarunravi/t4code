@@ -17,11 +17,15 @@ import * as Ref from "effect/Ref";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BotComputerService from "./computer/BotComputerService.ts";
 import * as BotDatabase from "./BotDatabase.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotRuntime from "./BotRuntime.ts";
 import * as BotStore from "./BotStore.ts";
+import * as CuaSpaceAdapter from "./computer/CuaSpaceAdapter.ts";
+import * as FakeCuaSpaceAdapter from "./computer/FakeCuaSpaceAdapter.ts";
 
 const storeLayer = BotStore.layer.pipe(Layer.provide(BotDatabase.layerAt(":memory:")));
 const layerTest = Layer.mergeAll(
@@ -140,6 +144,202 @@ describe("bot creation and threads", () => {
           yield* store.readJsonSetting(BotRuntime.mainThreadSettingKey(lumi.id)),
           first,
         );
+      }),
+    );
+  });
+});
+
+describe("automatic bot computer", () => {
+  it.layer(layerTest)("create", (it) => {
+    const orchestration = Layer.mergeAll(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+        findManagedBotThreadId: () => Effect.succeed(null),
+        findThread: () => Effect.succeed(null),
+      }),
+      Layer.mock(ProjectService.ProjectService)({
+        bootstrap: () =>
+          Effect.succeed({
+            created: true,
+            project: { id: ProjectId.make("proj-bot") } as Project,
+          }),
+      }),
+    );
+
+    it.effect("creating a bot binds one Space, and a second ensure does not create another", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* FakeCuaSpaceAdapter.make;
+          const settings = {
+            ...DEFAULT_SERVER_SETTINGS,
+            bots: {
+              ...DEFAULT_SERVER_SETTINGS.bots,
+              computer: {
+                ...DEFAULT_SERVER_SETTINGS.bots.computer,
+                enabled: true,
+                defaultTarget: "host:desk",
+              },
+            },
+          };
+          const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed(settings),
+          });
+          const computers = BotComputerService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(CuaSpaceAdapter.CuaSpaceAdapter, fake.service),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  getThreadShell: (threadId) =>
+                    Effect.succeed({
+                      id: threadId,
+                      projectId: ProjectId.make("proj-bot"),
+                    } as never),
+                  sendToThread: () => Effect.die("unused"),
+                }),
+                settingsLayer,
+              ),
+            ),
+          );
+          yield* Effect.gen(function* () {
+            const bot = yield* BotRuntime.createBot({
+              name: "Kai",
+              characterMode: true,
+              character: "kai",
+            });
+            assert.ok(bot);
+            const store = yield* BotStore.BotStore;
+            const binding = yield* store.computer(bot.id);
+            assert.ok(binding);
+            assert.strictEqual(binding.hostTarget, "host:desk");
+            const created = (yield* Ref.get(fake.calls)).filter(
+              (call) => call.method === "createSpace",
+            );
+            assert.strictEqual(created.length, 1);
+
+            const service = yield* BotComputerService.BotComputerService;
+            yield* service.ensure(bot);
+            const again = (yield* Ref.get(fake.calls)).filter(
+              (call) => call.method === "createSpace",
+            );
+            assert.strictEqual(again.length, 1);
+            assert.strictEqual((yield* store.computer(bot.id))?.spaceId, binding.spaceId);
+          }).pipe(Effect.provide(Layer.mergeAll(orchestration, settingsLayer, computers)));
+        }),
+      ),
+    );
+
+    it.effect(
+      "an unreachable desktop still creates the bot and leaves the computer unavailable",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fake = yield* FakeCuaSpaceAdapter.make;
+            const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.succeed({
+                ...DEFAULT_SERVER_SETTINGS,
+                bots: {
+                  ...DEFAULT_SERVER_SETTINGS.bots,
+                  computer: { ...DEFAULT_SERVER_SETTINGS.bots.computer, enabled: true },
+                },
+              }),
+            });
+            const computers = BotComputerService.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(
+                    CuaSpaceAdapter.CuaSpaceAdapter,
+                    CuaSpaceAdapter.CuaSpaceAdapter.of({
+                      ...fake.service,
+                      isAvailable: Effect.succeed({ ok: false, reason: "The desktop is off." }),
+                    }),
+                  ),
+                  Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                  settingsLayer,
+                ),
+              ),
+            );
+            yield* Effect.gen(function* () {
+              const bot = yield* BotRuntime.createBot({
+                name: "Lumi",
+                characterMode: true,
+                character: "lumi",
+              });
+              assert.ok(bot);
+              const store = yield* BotStore.BotStore;
+              assert.isNull(yield* store.computer(bot.id));
+              const service = yield* BotComputerService.BotComputerService;
+              const snap = yield* service.snapshot(bot);
+              assert.strictEqual(snap.adapterReady, false);
+              assert.strictEqual(snap.controlState, "detached");
+              assert.include(snap.unavailableReason ?? "", "desktop is off");
+              const created = (yield* Ref.get(fake.calls)).filter(
+                (call) => call.method === "createSpace",
+              );
+              assert.strictEqual(created.length, 0);
+            }).pipe(Effect.provide(Layer.mergeAll(orchestration, settingsLayer, computers)));
+          }),
+        ),
+    );
+  });
+
+  it.layer(layerTest)("driver", (it) => {
+    it.effect("releases the driver when the run is idle and keeps it while help is open", () =>
+      Effect.gen(function* () {
+        const store = yield* BotStore.BotStore;
+        const bot = yield* store.create({
+          handle: "kai",
+          name: "Kai",
+          rolePrompt: "test",
+          main: false,
+          character: "kai",
+          memoryRoot: "/tmp/kai-driver",
+        });
+        yield* store.bindComputer({
+          botId: bot.id,
+          spaceId: "local:kai",
+          spaceName: "kai",
+          hostTarget: "local",
+        });
+        assert.strictEqual(yield* store.claimComputerDriver(bot.id, "chat-a"), true);
+        const shell = yield* Ref.make<{
+          readonly status: string;
+          readonly activeRunId: string | null;
+          readonly managedByBotId: typeof bot.id;
+          readonly deletedAt: null;
+        }>({
+          status: "running",
+          activeRunId: "run-1",
+          managedByBotId: bot.id,
+          deletedAt: null,
+        });
+        const deps = Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadShell: () => Ref.get(shell).pipe(Effect.map((row) => row as never)),
+        });
+        const held = yield* BotRuntime.releaseComputerDriverIfIdle(ThreadId.make("chat-a")).pipe(
+          Effect.provide(deps),
+        );
+        assert.strictEqual(held, false);
+        assert.strictEqual((yield* store.computer(bot.id))?.driverThreadId, "chat-a");
+
+        yield* Ref.set(shell, {
+          status: "completed",
+          activeRunId: null,
+          managedByBotId: bot.id,
+          deletedAt: null,
+        });
+        yield* store.setComputerControlState(bot.id, "awaiting_help");
+        const duringHelp = yield* BotRuntime.releaseComputerDriverIfIdle(
+          ThreadId.make("chat-a"),
+        ).pipe(Effect.provide(deps));
+        assert.strictEqual(duringHelp, false);
+        assert.strictEqual((yield* store.computer(bot.id))?.driverThreadId, "chat-a");
+
+        yield* store.setComputerControlState(bot.id, "ready");
+        const released = yield* BotRuntime.releaseComputerDriverIfIdle(
+          ThreadId.make("chat-a"),
+        ).pipe(Effect.provide(deps));
+        assert.strictEqual(released, true);
+        assert.strictEqual((yield* store.computer(bot.id))?.driverThreadId, null);
       }),
     );
   });
@@ -291,6 +491,19 @@ describe("bot model selection", () => {
         grok,
       );
       assert.deepStrictEqual(
+        yield* BotRuntime.botModelSelection(
+          {
+            preferredModel: {
+              instanceId: "grok",
+              model: "grok-4.7",
+              options: [{ id: "fastMode", value: true }],
+            },
+          },
+          withParent,
+        ),
+        { ...grok, options: [{ id: "fastMode", value: true }] },
+      );
+      assert.deepStrictEqual(
         yield* BotRuntime.botModelSelection({ preferredModel: null }, withParent),
         opus,
       );
@@ -307,6 +520,105 @@ describe("bot model selection", () => {
       );
     }),
   );
+});
+
+describe("bot fast mode", () => {
+  it.layer(layerTest)("a thread already on grok-4.7", (it) => {
+    it.effect("keeps that model id and writes fastMode onto the thread", () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("bot-main:wren");
+        const threads = yield* Ref.make<ReadonlyArray<{ id: ThreadId; botId: BotId }>>([]);
+        const current = yield* Ref.make<ModelSelection>({
+          instanceId: ProviderInstanceId.make("grok"),
+          model: "grok-4.7",
+        });
+        const sets = yield* Ref.make<ReadonlyArray<ModelSelection>>([]);
+        const deps = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            dispatch: (command) =>
+              Effect.gen(function* () {
+                if (command.type === "thread.create" && command.managedByBotId !== undefined) {
+                  const botId = command.managedByBotId;
+                  yield* Ref.update(threads, (rows) => [...rows, { id: command.threadId, botId }]);
+                } else if (command.type === "thread.model-selection.set") {
+                  yield* Ref.set(current, command.modelSelection);
+                  yield* Ref.update(sets, (rows) => [...rows, command.modelSelection]);
+                } else {
+                  return yield* Effect.die(`unexpected ${command.type}`);
+                }
+                return { sequence: 1, storedEvents: [] };
+              }),
+            findManagedBotThreadId: (botId) =>
+              Ref.get(threads).pipe(
+                Effect.map((rows) => rows.find((row) => row.botId === botId)?.id ?? null),
+              ),
+            listManagedBotThreadIds: (botId) =>
+              Ref.get(threads).pipe(
+                Effect.map((rows) =>
+                  rows.filter((row) => row.botId === botId).map((row) => row.id),
+                ),
+              ),
+            findThread: (id) =>
+              Ref.get(current).pipe(
+                Effect.map(
+                  (modelSelection) =>
+                    ({
+                      id,
+                      deletedAt: null,
+                      archivedAt: null,
+                      modelSelection,
+                    }) as OrchestrationV2AppThread,
+                ),
+              ),
+          }),
+          Layer.mock(ProjectService.ProjectService)({
+            bootstrap: (input) =>
+              Effect.succeed({ created: true, project: { id: input.projectId } as Project }),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+          }),
+        );
+        const store = yield* BotStore.BotStore;
+        const wren = yield* store.create({
+          handle: "wren",
+          name: "Wren",
+          rolePrompt: "",
+          main: false,
+          character: "custom",
+          memoryRoot: "/tmp/t3-bot-runtime/wren",
+        });
+        yield* Ref.set(threads, [{ id: threadId, botId: wren.id }]);
+        const fast = {
+          instanceId: "grok",
+          model: "grok-4.7",
+          options: [{ id: "fastMode" as const, value: true }],
+        };
+        const updated = yield* BotRuntime.updateBotSettings(wren, { preferredModel: fast }).pipe(
+          Effect.provide(deps),
+        );
+        assert.deepStrictEqual(updated?.preferredModel, fast);
+        assert.deepStrictEqual(yield* Ref.get(sets), [
+          {
+            instanceId: ProviderInstanceId.make("grok"),
+            model: "grok-4.7",
+            options: [{ id: "fastMode", value: true }],
+          },
+        ]);
+
+        yield* BotRuntime.updateBotSettings(wren, {
+          preferredModel: { ...fast, options: [{ id: "fastMode", value: false }] },
+        }).pipe(Effect.provide(deps));
+        assert.strictEqual((yield* Ref.get(sets)).at(-1)?.options?.[0]?.value, false);
+        assert.strictEqual((yield* Ref.get(sets)).at(-1)?.model, "grok-4.7");
+
+        yield* BotRuntime.updateBotSettings(wren, {
+          preferredModel: { ...fast, options: [{ id: "fastMode", value: false }] },
+        }).pipe(Effect.provide(deps));
+        assert.strictEqual((yield* Ref.get(sets)).length, 2);
+      }),
+    );
+  });
 });
 
 describe("seeded model migration", () => {

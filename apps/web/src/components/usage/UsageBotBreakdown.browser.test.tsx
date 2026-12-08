@@ -14,6 +14,7 @@ const ghost = BotId.make("bot-ghost");
 
 const card = (id: string, name: string): BotCard => ({
   id,
+  environmentId: desk,
   handle: name.toLowerCase(),
   name,
   main: false,

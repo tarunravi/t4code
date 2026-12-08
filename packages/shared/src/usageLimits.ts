@@ -1,7 +1,9 @@
 import {
+  defaultInstanceIdForDriver,
   type EnvironmentId,
   MULTI_ACCOUNT_DRIVERS,
   type ModelSelection,
+  type ProviderDriverKind,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -21,7 +23,11 @@ import {
 
 import * as DateTime from "effect/DateTime";
 
-import { accountPoolDescriptor, applicableUsageWindows } from "./accountPooling.ts";
+import {
+  accountPoolDescriptor,
+  applicableUsageWindows,
+  providerOffersModel,
+} from "./accountPooling.ts";
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
@@ -100,6 +106,58 @@ export function exhaustedUsageWindow(
         !window.id.startsWith("go_") ||
         model.startsWith("opencode-go/")),
   );
+}
+
+export type PooledModelDisabledReason = "exhausted" | "unavailable";
+
+export interface PooledModelChoice {
+  /** The driver's logical instance id, which the server pools when the pick is not an account. */
+  readonly instanceId: ProviderInstanceId;
+  readonly selectable: boolean;
+  readonly disabledReason: PooledModelDisabledReason | null;
+}
+
+const signedInAccount = (account: ServerProvider) =>
+  account.enabled &&
+  account.installed &&
+  account.availability !== "unavailable" &&
+  account.status !== "error" &&
+  account.status !== "disabled" &&
+  account.auth.status !== "unauthenticated";
+
+/**
+ * One composer choice for a model across a driver's accounts. A pinned or exhausted account
+ * stays inside the pool instead of becoming its own row. The choice is disabled only when no
+ * account can run the model.
+ */
+export function pooledModelChoice(input: {
+  readonly driver: ProviderDriverKind;
+  readonly accounts: ReadonlyArray<ServerProvider>;
+  readonly model: string;
+  readonly nowMs: number;
+  readonly canRun?: (account: ServerProvider) => boolean;
+  readonly offersModel?: (account: ServerProvider, model: string) => boolean;
+}): PooledModelChoice | null {
+  const offers = input.offersModel ?? providerOffersModel;
+  const offering = input.accounts.filter((account) => offers(account, input.model));
+  if (offering.length === 0) return null;
+  const canRun = input.canRun ?? signedInAccount;
+  const ready = offering.filter(canRun);
+  const runnable = ready.filter(
+    (account) => exhaustedUsageWindow(account, input.nowMs, input.model) === undefined,
+  );
+  const instanceId = defaultInstanceIdForDriver(input.driver);
+  if (runnable.length > 0) {
+    return { instanceId, selectable: true, disabledReason: null };
+  }
+  const exhausted =
+    ready.length > 0 &&
+    ready.every((account) => exhaustedUsageWindow(account, input.nowMs, input.model) !== undefined);
+  return {
+    instanceId,
+    selectable: false,
+    disabledReason: exhausted ? "exhausted" : "unavailable",
+  };
 }
 
 export function resolveNewThreadModelSelection(input: {

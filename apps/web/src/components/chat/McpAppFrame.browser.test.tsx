@@ -284,3 +284,45 @@ describe("McpApp document link", () => {
     }
   });
 });
+
+describe("McpApp document link", () => {
+  it("closes a port with the wrong document proof", () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const channel = new MessageChannel();
+    const close = vi.spyOn(channel.port1, "close");
+    const stop = vi.fn();
+    const deliver = vi.fn();
+    const link = attachMcpAppDocumentLink(frame, DOCUMENT_PROOF, deliver, stop);
+    try {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { t3: MCP_APP_DOCUMENT_MESSAGE, proof: "other-document" },
+          ports: [channel.port1],
+        }),
+      );
+      expect(stop).toHaveBeenCalledExactlyOnceWith("missing");
+      expect(close).toHaveBeenCalledOnce();
+      expect(deliver).not.toHaveBeenCalled();
+    } finally {
+      link.dispose();
+      channel.port2.close();
+      frame.remove();
+    }
+  });
+
+  it("stops a loaded frame with no bootstrap", () => {
+    using _timers = fakeTimers();
+    const frame = document.createElement("iframe");
+    const stop = vi.fn();
+    const link = attachMcpAppDocumentLink(frame, DOCUMENT_PROOF, vi.fn(), stop);
+    try {
+      frame.dispatchEvent(new Event("load"));
+      vi.advanceTimersByTime(MCP_APP_DOCUMENT_TIMEOUT_MS);
+      expect(stop).toHaveBeenCalledExactlyOnceWith("missing");
+    } finally {
+      link.dispose();
+    }
+  });
+});

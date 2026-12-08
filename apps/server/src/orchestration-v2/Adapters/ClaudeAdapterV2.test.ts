@@ -288,6 +288,44 @@ describe("ClaudeAdapterV2 native resume history", () => {
       ]),
       "completed-tool",
     );
+    assert.isFalse(ClaudeAdapterV2.claudeBlocksNativeDelegation({}));
+    const bot = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "bot-thread",
+      resume: false,
+      cwd: "/workspace",
+      mcpServers: t3Mcp,
+      blockNativeDelegation: true,
+    });
+    assert.deepEqual(bot.disallowedTools, ["Agent", "Task", "Workflow"]);
+    // MCP tools such as delegate_task and message_bot stay on the list.
+    assert.deepEqual(bot.mcpServers, t3Mcp);
+    const append = appendOf(bot);
+    assert.include(append, "Use `delegate_task` for subagents");
+    assert.notInclude(append, "use your native tool");
+
+    const normal = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "normal-thread",
+      resume: false,
+      cwd: "/workspace",
+      mcpServers: t3Mcp,
+    });
+    assert.isUndefined(normal.disallowedTools);
+    const normalAppend = appendOf(normal);
+    assert.include(normalAppend, "use your native tool");
+  });
+
+  it("keeps a caller's own disallowed tools beside the bot block", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "bot-thread",
+      resume: false,
+      cwd: "/workspace",
+      disallowedTools: ["WebFetch", "Agent"],
+      blockNativeDelegation: true,
+    });
+    assert.deepEqual(options.disallowedTools, ["WebFetch", "Agent", "Task", "Workflow"]);
   });
 });
 

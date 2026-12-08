@@ -1,3 +1,4 @@
+import { parseConnectorWrite, presentConnectors } from "@t3tools/bots/connectors";
 import { parseBotSettingsPatch, parseNewBotInput } from "@t3tools/bots/settings";
 import { OrchestratorMcpFailure, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -283,6 +284,27 @@ const handlers = {
       if (bot === null) return yield* fail("invalid_request", "Too many bots share that name.");
       const [described] = yield* describeBots([bot]);
       return described ?? (yield* fail("orchestration_error", "The new bot was not found."));
+    }),
+  ),
+  t3_bot_add_connector: McpToolAccess.writesEnvironment((input) =>
+    Effect.gen(function* () {
+      const bot = yield* findBot(input.bot);
+      const store = yield* BotStore.BotStore;
+      const existing = yield* store.listConnectors(bot.id).pipe(Effect.mapError(storeFailure));
+      const parsed = parseConnectorWrite(
+        {
+          name: input.name,
+          ...(input.description === undefined ? {} : { description: input.description }),
+          ...(input.connected === undefined ? {} : { connected: input.connected }),
+        },
+        existing,
+      );
+      if (!parsed.ok) return yield* fail("invalid_request", parsed.error);
+      yield* store.saveConnector(bot.id, parsed.row).pipe(Effect.mapError(storeFailure));
+      const connectors = presentConnectors(
+        yield* store.listConnectors(bot.id).pipe(Effect.mapError(storeFailure)),
+      );
+      return { connectors };
     }),
   ),
   t3_bot_update: McpToolAccess.writesEnvironment(({ bot: target, ...patch }) =>

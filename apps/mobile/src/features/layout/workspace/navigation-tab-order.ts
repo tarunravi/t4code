@@ -1,6 +1,10 @@
 import { msg, type Msg } from "gt-react-native";
 
-export const NAVIGATION_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"] as const;
+/**
+ * Threads stay first. Bots is second so the phone bar shows it with no roster and without
+ * opening Settings. Pull requests and issues still share one slot, then Usage.
+ */
+export const NAVIGATION_TAB_ORDER = ["threads", "bots", "pullRequests", "issues", "usage"] as const;
 /** Built, but left out of the tab bar while workflows are a soft launch on web. */
 type UnlistedTab = "workflows";
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;

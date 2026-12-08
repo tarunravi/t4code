@@ -1,11 +1,13 @@
 import {
   defaultInstanceIdForDriver,
   MULTI_ACCOUNT_DRIVERS,
+  multiAccountDriverOf,
   type ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderModel,
   type ServerProviderUsageWindow,
+  type ServerSettings,
 } from "@t3tools/contracts";
 
 /**
@@ -70,8 +72,10 @@ const antigravity: AccountPoolDescriptor = {
     const account = email(provider);
     return account && JSON.stringify([account, workspace(provider) ?? null]);
   },
-  measure: (_provider, windows, model) => {
-    const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
+  measure: (provider, windows, model) => {
+    // A saved default is an alias of the model the instance advertises as its default.
+    const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
+    const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
     return mostConstrained(
       windows.filter((window) => {
         const pool = window.id.match(/^(gemini|claude|gpt|3p)-/)?.[1];
@@ -133,6 +137,18 @@ export function logicalInstanceIdFor(
   driver: ProviderDriverKind,
 ): ProviderInstanceId {
   return MULTI_ACCOUNT_DRIVERS.has(driver) ? logicalProviderInstanceId(driver) : instanceId;
+}
+
+/**
+ * A composer pick of the driver's logical id. The server pools it when the command also sends
+ * `explicitAccount: false`; a concrete account id is not this.
+ */
+export function isLogicalModelSelection(
+  settings: Pick<ServerSettings, "providerInstances">,
+  instanceId: ProviderInstanceId,
+): boolean {
+  const driver = multiAccountDriverOf(settings, instanceId);
+  return driver !== undefined && instanceId === logicalProviderInstanceId(driver);
 }
 
 /** True when a provider instance's catalog offers a model, including through an alias. */

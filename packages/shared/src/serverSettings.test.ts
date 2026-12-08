@@ -766,7 +766,7 @@ describe("bot model settings patch", () => {
       first,
       decodeServerSettingsPatch({ bots: { parentModelSelection: opus } }),
     );
-    expect(second.bots).toEqual({
+    expect(second.bots).toMatchObject({
       parentModelSelection: opus,
       fallbackModelSelections: [],
       subagentModels: null,

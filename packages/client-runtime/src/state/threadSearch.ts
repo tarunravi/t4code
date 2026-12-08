@@ -116,6 +116,26 @@ export function filterSearchableThreads<
 }
 
 /**
+ * Filters a thread list to top-level searchable conversations: excludes archived
+ * threads, subagents, remote delegates (`delegatedFrom`), side chats, workflow
+ * steps, and departed handoff copies.
+ */
+export function filterSearchableThreads<
+  T extends Pick<EnvironmentThreadShell, "archivedAt" | "lineage"> & {
+    readonly delegatedFrom?: EnvironmentThreadShell["delegatedFrom"] | undefined;
+    readonly handoff?: EnvironmentThreadShell["handoff"] | undefined;
+  },
+>(threads: ReadonlyArray<T>): T[] {
+  return threads.filter(
+    (thread) =>
+      thread.archivedAt === null &&
+      thread.handoff?.state !== "departed" &&
+      thread.delegatedFrom == null &&
+      isListedThreadLineage(thread.lineage),
+  );
+}
+
+/**
  * The caller's project scope, which limits message hits on every environment, and how a search
  * reaches environments whose shells omit older settled threads (others ignore it): its names for
  * environments, which its own ranking matches, and whether to skip message search.

@@ -1,3 +1,4 @@
+import { isBuiltinConnectorId, type BuiltinConnectorId } from "./connectors.ts";
 import { voiceIdAllowed } from "./voice.ts";
 
 /** Personas a new bot may start with. `custom` is a blank persona the user shapes. */
@@ -9,8 +10,20 @@ export type BotCharacterId = (typeof BOT_CHARACTER_IDS)[number];
  * is optional; `null` clears it. Unknown fields are refused so a typo is not
  * silently ignored.
  */
+/** Grok 4.7 Fast is `grok-4.7` with this option, not a second model id. */
+export interface BotFastModeOption {
+  readonly id: "fastMode";
+  readonly value: boolean;
+}
+
+export interface BotPreferredModel {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: readonly BotFastModeOption[];
+}
+
 export interface BotSettingsPatch {
-  readonly preferredModel?: { readonly instanceId: string; readonly model: string } | null;
+  readonly preferredModel?: BotPreferredModel | null;
   readonly dailyTokenCap?: number | null;
   readonly modelPath?: string | null;
   /** `true` stars this bot as the parent (main) bot; the others lose the star. */
@@ -47,6 +60,28 @@ const MAX_LOOK = 32;
 export const MAX_BOT_NAME = 40;
 const MAX_CAP = 1_000_000_000;
 
+function readFastModeOptions(
+  value: unknown,
+): { ok: true; options?: readonly BotFastModeOption[] } | { ok: false; error: string } {
+  if (!Array.isArray(value)) {
+    return { ok: false, error: "preferredModel fastMode is true or false." };
+  }
+  let fast: boolean | undefined;
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      return { ok: false, error: "preferredModel fastMode is true or false." };
+    }
+    const option = entry as Record<string, unknown>;
+    if (option.id !== "fastMode" || typeof option.value !== "boolean") {
+      return { ok: false, error: "preferredModel fastMode is true or false." };
+    }
+    fast = option.value;
+  }
+  return fast === undefined
+    ? { ok: true }
+    : { ok: true, options: [{ id: "fastMode", value: fast }] };
+}
+
 function text(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -68,7 +103,7 @@ export function parseBotSettingsPatch(body: unknown): BotSettingsPatchResult {
   const unknown = Object.keys(input).filter((key) => !FIELDS.has(key));
   if (unknown.length > 0) return { ok: false, error: `Unknown field: ${unknown.join(", ")}.` };
   const patch: {
-    preferredModel?: { readonly instanceId: string; readonly model: string } | null;
+    preferredModel?: BotPreferredModel | null;
     dailyTokenCap?: number | null;
     modelPath?: string | null;
     main?: true;
@@ -87,10 +122,19 @@ export function parseBotSettingsPatch(body: unknown): BotSettingsPatchResult {
         typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
       const instanceId = text(record?.instanceId);
       const model = text(record?.model);
-      if (instanceId === null || model === null) {
+      if (record === null || instanceId === null || model === null) {
         return { ok: false, error: "preferredModel needs instanceId and model, or null." };
       }
-      patch.preferredModel = { instanceId, model };
+      if ("options" in record && record.options !== undefined) {
+        const options = readFastModeOptions(record.options);
+        if (!options.ok) return options;
+        patch.preferredModel =
+          options.options === undefined
+            ? { instanceId, model }
+            : { instanceId, model, options: options.options };
+      } else {
+        patch.preferredModel = { instanceId, model };
+      }
     }
   }
 
@@ -181,6 +225,8 @@ export interface NewBotInput {
   readonly color?: string;
   readonly characterMode: boolean;
   readonly character: BotCharacterId;
+  /** Built-in connectors to enable. Omitted when the person picks none. */
+  readonly connectors?: readonly BuiltinConnectorId[];
 }
 
 export type NewBotInputResult =
@@ -194,7 +240,7 @@ export function parseNewBotInput(body: unknown): NewBotInputResult {
   }
   const input = body as Record<string, unknown>;
   const unknown = Object.keys(input).filter(
-    (key) => !["name", "shape", "color", "characterMode", "character"].includes(key),
+    (key) => !["name", "shape", "color", "characterMode", "character", "connectors"].includes(key),
   );
   if (unknown.length > 0) return { ok: false, error: `Unknown field: ${unknown.join(", ")}.` };
   const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -226,7 +272,37 @@ export function parseNewBotInput(body: unknown): NewBotInputResult {
     if (value === null) return { ok: false, error: `${field} is a short id or hex.` };
     look[field] = value;
   }
-  return { ok: true, input: { name, characterMode, character, ...look } };
+  let connectors: BuiltinConnectorId[] | undefined;
+  if ("connectors" in input) {
+    const value = input.connectors;
+    if (!Array.isArray(value)) {
+      return {
+        ok: false,
+        error: "connectors is a list of email, stripe, revenuecat, tailscale or cloudflare.",
+      };
+    }
+    const ids: BuiltinConnectorId[] = [];
+    for (const entry of value) {
+      if (typeof entry !== "string" || !isBuiltinConnectorId(entry)) {
+        return {
+          ok: false,
+          error: "connectors is a list of email, stripe, revenuecat, tailscale or cloudflare.",
+        };
+      }
+      if (!ids.includes(entry)) ids.push(entry);
+    }
+    if (ids.length > 0) connectors = ids;
+  }
+  return {
+    ok: true,
+    input: {
+      name,
+      characterMode,
+      character,
+      ...look,
+      ...(connectors === undefined ? {} : { connectors }),
+    },
+  };
 }
 
 /**

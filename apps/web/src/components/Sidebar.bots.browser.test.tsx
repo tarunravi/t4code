@@ -35,7 +35,7 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-it("creates a bot from an empty sidebar with a Character Mode preset", async () => {
+it("creates a bot from a name, icon, and color, then opens its page", async () => {
   const alpha = threadWithHistory("alpha", 1);
   const bots: Array<ReturnType<typeof fakeBot>> = [];
   using _environment = installFakeEnvironment([alpha], { bots });
@@ -76,32 +76,20 @@ it("creates a bot from an empty sidebar with a Character Mode preset", async () 
   await expect.element(screen.getByText(alpha.title)).toBeVisible();
   await section.getByRole("button", { name: "New bot" }).click();
   const form = section.getByRole("form", { name: "New bot" });
-  const mode = form.getByRole("switch", { name: "Character Mode" });
-  const presets = form.getByRole("radiogroup", { name: "Character" });
-  expect(presets.query()).toBeNull();
+  expect(form.getByRole("switch").query()).toBeNull();
+  expect(form.getByText("Email").query()).toBeNull();
+  expect(form.getByText("Character Mode").query()).toBeNull();
 
-  const kai = { ...threadWithHistory("kai-main", 1), managedByBotId: "bot-kai" };
-  bots.push(fakeBot({ id: "bot-kai", name: "Kai", threadId: kai.id }));
-  await emitNewThread(kai);
-  await expect.element(section.getByRole("button", { name: "Chat with Kai" })).toBeVisible();
-
-  await mode.click();
-  await expect.element(presets.getByRole("radio", { name: "Lumi" })).toBeVisible();
-  await presets.getByRole("radio", { name: "Kai" }).click();
-  await expect.element(form.getByRole("textbox", { name: "Bot name" })).toHaveValue("Kai");
-  await mode.click();
-  expect(presets.query()).toBeNull();
   await form.getByRole("textbox", { name: "Bot name" }).fill("Nova");
   await form.getByRole("button", { name: "Create bot" }).click();
   await expect.element(section.getByRole("button", { name: "Chat with Nova" })).toBeVisible();
+  expect(section.getByRole("form", { name: "New bot" }).query()).toBeNull();
   expect(requests[0]).toMatchObject({ name: "Nova", characterMode: false, character: "custom" });
-
-  await section.getByRole("button", { name: "New bot" }).click();
-  await mode.click();
-  await presets.getByRole("radio", { name: "Lumi" }).click();
-  await form.getByRole("button", { name: "Create bot" }).click();
-  await expect.element(section.getByRole("button", { name: "Chat with Lumi" })).toBeVisible();
-  expect(requests[1]).toMatchObject({ name: "Lumi", characterMode: true, character: "lumi" });
+  expect(requests[0]).not.toHaveProperty("connectors");
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe("/bots");
+  });
+  expect(router.state.location.search).toEqual({ bot: "nova" });
 });
 
 it("lists bot threads only as bot rows, hides bot projects, and opening a bot leaves the thread list alone", async () => {
@@ -232,7 +220,7 @@ it("heads the bots and the threads like the Settled shelf, with no divider betwe
   await botsHeader.click();
 });
 
-it("shows the effective bot model and links live helpers without app runs", async () => {
+it("links live helpers without showing the model on the row", async () => {
   const kai = threadWithHistory("bot-main:bot-kai", 1);
   const completed = {
     ...threadWithHistory("completed-review", 1),
@@ -261,7 +249,8 @@ it("shows the effective bot model and links live helpers without app runs", asyn
   await using screen = await render(<AppRoot router={router} />, { router: false });
   const section = screen.getByRole("region", { name: "Bots" });
   const row = section.getByRole("button", { name: "Chat with Kai" });
-  await expect.element(row.getByText("GPT-5.5")).toBeVisible();
+  await expect.element(row.getByText("Kai")).toBeVisible();
+  expect(row.getByText("GPT-5.5").query()).toBeNull();
   expect(section.getByText(/active helpers?/).query()).toBeNull();
   expect(section.getByText(completed.title).query()).toBeNull();
 
@@ -285,9 +274,8 @@ it("shows the effective bot model and links live helpers without app runs", asyn
 
   await expect.element(section.getByText("4 active helpers")).toBeVisible();
   await expect.element(section.getByText("+1 more")).toBeVisible();
-  await expect
-    .element(row)
-    .toHaveAttribute("aria-description", "Uses default (GPT-5.5). 4 active helpers.");
+  await expect.element(row).toHaveAttribute("aria-description", "4 active helpers");
+  expect(row.getByText("GPT-5.5").query()).toBeNull();
   const review = section.getByRole("button", { name: "Review changes. Working." });
   expect(review.getByText("GPT-5.4").query()).toBeNull();
   expect(section.getByText("Private task prompt").query()).toBeNull();
@@ -297,7 +285,7 @@ it("shows the effective bot model and links live helpers without app runs", asyn
 
   bots[0]!.effectiveModel = { instanceId: codex, model: "gpt-5.4" };
   await emitDefaultModel(bots[0]!.effectiveModel);
-  await expect.element(row.getByText("GPT-5.4")).toBeVisible();
+  expect(row.getByText("GPT-5.4").query()).toBeNull();
 
   await emitNewThread({ ...kai, activeSubagents: [] }, "running");
   await vi.waitFor(() => expect(section.getByText("4 active helpers").query()).toBeNull());

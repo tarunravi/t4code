@@ -5,7 +5,6 @@ import {
   AuthFilesystemReadScope,
   EnvironmentId,
   SOURCE_CONTROL_MEDIA_ASSET,
-  ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import type { downloadAttachmentForPreview } from "../../lib/attachmentDownload";

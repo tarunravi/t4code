@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { builtinConnectorRow, presentConnectors } from "@t3tools/bots/connectors";
 import { hatchRoutineId } from "@t3tools/bots/hatch";
 import { mentionedHandles } from "@t3tools/bots/mentions";
 import { ThreadId } from "@t3tools/contracts";
@@ -167,6 +168,50 @@ describe("bot store", () => {
         assert.strictEqual(archived?.mainThreadId, threadId);
         assert.strictEqual(yield* store.update(lumi.id, { characterState: "idle" }), null);
         assert.isTrue((yield* memory.read(lumi, "topics/memory-archive.md"))?.includes("- note"));
+      }),
+    );
+
+    it.effect("stores a connector flag without a token and drops it when the bot is archived", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const store = yield* BotStore.BotStore;
+        const bot = yield* store.create({
+          handle: "nova",
+          name: "Nova",
+          rolePrompt: "Be brief.",
+          main: false,
+          character: "custom",
+          memoryRoot: path.join("/tmp", "nova"),
+        });
+        assert.deepStrictEqual(
+          presentConnectors(yield* store.listConnectors(bot.id))
+            .filter((connector) => connector.connected)
+            .map((connector) => connector.id),
+          [],
+        );
+        yield* store.saveConnector(bot.id, builtinConnectorRow("stripe", true));
+        yield* store.saveConnector(bot.id, {
+          id: "notion",
+          name: "Notion",
+          description: "Notes",
+          kind: "custom",
+          connected: true,
+        });
+        const listed = presentConnectors(yield* store.listConnectors(bot.id));
+        assert.strictEqual(listed.find((connector) => connector.id === "stripe")?.connected, true);
+        assert.strictEqual(listed.find((connector) => connector.id === "email")?.connected, false);
+        assert.deepStrictEqual(
+          listed.find((connector) => connector.id === "notion"),
+          {
+            id: "notion",
+            name: "Notion",
+            description: "Notes",
+            kind: "custom",
+            connected: true,
+          },
+        );
+        assert.isTrue(yield* store.archive(bot.handle));
+        assert.deepStrictEqual(yield* store.listConnectors(bot.id), []);
       }),
     );
   });

@@ -122,7 +122,7 @@ export function ModelRowContent(
                 {gt({ context: "model is hidden from the picker" })`Hidden`}
               </Text>
             ) : null}
-            {props.option.isUnavailable ? (
+            {props.option.poolBlock === "exhausted" ? (
               <Text className="text-xs text-foreground">
                 {gt({ context: "model cannot be used" })`Unavailable`}
               </Text>

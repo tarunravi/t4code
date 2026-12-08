@@ -14,6 +14,7 @@ import {
   type Project,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -22,6 +23,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import type * as NetAddress from "effect/net/NetAddress";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -108,6 +110,11 @@ const serveBots = (
       Layer.mock(ServerSettings.ServerSettingsService)({
         getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
       }),
+      ServerSecretStore.layer.pipe(
+        Layer.provide(ServerConfig.layerTest("/tmp", { prefix: "t3-bot-email-secrets-" })),
+        Layer.provide(SecureRandom.layerWebCrypto),
+        Layer.provide(NodeServices.layer),
+      ),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({
         authenticateHttpRequest: () =>
           Effect.succeed({ scopes } as unknown as EnvironmentAuth.AuthenticatedSession),
@@ -147,7 +154,11 @@ const serveBots = (
         const body = (await response.json().catch(() => null)) as {
           readonly bot?: PresentedBot;
           readonly bots?: ReadonlyArray<PresentedBot>;
+          readonly connectors?: ReadonlyArray<{ readonly id: string; readonly connected: boolean }>;
           readonly error?: string;
+          readonly connected?: boolean;
+          readonly authorizationUrl?: string;
+          readonly ok?: boolean;
         } | null;
         return { status: response.status, body };
       });
@@ -201,6 +212,77 @@ it.live("takes the next handle when another request claims it first", () =>
     assert.deepStrictEqual(
       [first.status, first.body?.bot?.handle, second.status, second.body?.bot?.handle],
       [201, "nova", 201, "nova-2"],
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live(
+  "creates Wren without marking email connected and a second create does not invent Lumi or Kai",
+  () =>
+    Effect.gen(function* () {
+      const request = yield* serveBots([AuthOrchestrationReadScope, AuthSettingsWriteScope]);
+      const created = yield* request("/api/bots", post({ name: "Wren", connectors: ["email"] }));
+      assert.strictEqual(created.status, 201);
+      assert.deepInclude(created.body?.bot, {
+        handle: "wren",
+        name: "Wren",
+        character: "custom",
+        characterMode: false,
+      });
+
+      const connectors = yield* request("/api/bots/wren/connectors");
+      assert.strictEqual(connectors.status, 200);
+      assert.deepStrictEqual(
+        connectors.body?.connectors?.map((connector) => ({
+          id: connector.id,
+          connected: connector.connected,
+        })),
+        [
+          { id: "email", connected: false },
+          { id: "stripe", connected: false },
+          { id: "revenuecat", connected: false },
+          { id: "tailscale", connected: false },
+          { id: "cloudflare", connected: false },
+        ],
+      );
+
+      const second = yield* request("/api/bots", post({ name: "Poe" }));
+      assert.strictEqual(second.status, 201);
+      assert.deepInclude(second.body?.bot, { handle: "poe", character: "custom" });
+
+      const listed = yield* request("/api/bots");
+      assert.deepStrictEqual(
+        listed.body?.bots?.map((bot) => ({ handle: bot.handle, character: bot.character })),
+        [
+          { handle: "poe", character: "custom" },
+          { handle: "wren", character: "custom" },
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("does not connect Gmail when no OAuth client is configured", () =>
+  Effect.gen(function* () {
+    const request = yield* serveBots([AuthOrchestrationReadScope, AuthSettingsWriteScope]);
+    assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
+    const connect = yield* request("/api/bots/wren/connectors/email", post({ provider: "gmail" }));
+    assert.strictEqual(connect.status, 400);
+    assert.strictEqual(connect.body?.ok, false);
+    assert.strictEqual(connect.body?.connected, false);
+    assert.strictEqual(connect.body?.authorizationUrl, undefined);
+    assert.strictEqual(
+      connect.body?.error,
+      "This connection needs a Google app. The mailbox stays disconnected.",
+    );
+    const toggled = yield* request(
+      "/api/bots/wren/connectors",
+      post({ id: "email", connected: true }),
+    );
+    assert.strictEqual(toggled.status, 400);
+    const connectors = yield* request("/api/bots/wren/connectors");
+    assert.strictEqual(
+      connectors.body?.connectors?.find((connector) => connector.id === "email")?.connected,
+      false,
     );
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

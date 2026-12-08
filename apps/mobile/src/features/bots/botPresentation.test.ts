@@ -13,8 +13,11 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 
 import { themeColorContrastRatio } from "../../lib/mobileTheme";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
+  belongsOnBotChat,
   botChatAccent,
+  botComputerStatus,
   botForThread,
   botNameColor,
   botRowIndicator,
@@ -57,6 +60,34 @@ describe("bot thread presentation", () => {
     expect(isBotManagedThread(thread(ThreadId.make("bot-main:kai")))).toBe(true);
     expect(isBotManagedThread(thread(kai.threadId, kai.id))).toBe(true);
     expect(isBotManagedThread(thread(ThreadId.make("ordinary")))).toBe(false);
+  });
+
+  it("hides a bot chat from the thread list, including one the roster knows first", () => {
+    const environmentId = EnvironmentId.make("local");
+    const ordinary = {
+      ...thread(ThreadId.make("ordinary")),
+      environmentId,
+    };
+    const managed = {
+      ...thread(ThreadId.make("bot-main:kai")),
+      environmentId,
+    };
+    const listed = {
+      ...thread(kai.threadId),
+      environmentId,
+    };
+    const keys = new Set([scopedThreadKey(environmentId, kai.threadId)]);
+    expect(belongsOnBotChat(ordinary, keys)).toBe(false);
+    expect(belongsOnBotChat(managed, new Set())).toBe(true);
+    expect(belongsOnBotChat(listed, keys)).toBe(true);
+  });
+
+  it("reads a missing computer as idle and a live one by its control state", () => {
+    expect(botComputerStatus(null)).toBe("idle");
+    expect(botComputerStatus({ controlState: "detached" })).toBe("idle");
+    expect(botComputerStatus({ controlState: "ready" })).toBe("awake");
+    expect(botComputerStatus({ controlState: "awaiting_help" })).toBe("needs-you");
+    expect(botComputerStatus({ controlState: "human_control" })).toBe("in-control");
   });
 
   it("shows only helpers when a bot has both a helper and shell work in the background", () => {

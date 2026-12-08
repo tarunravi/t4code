@@ -16,6 +16,7 @@ import { getDisplayModelName } from "../chat/providerIconUtils";
 export interface BotModelRef {
   readonly instanceId: string;
   readonly model: string;
+  readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
 }
 
 /**
@@ -65,3 +66,82 @@ export function useBotModelChoices() {
 
 export const sameBotModel = (left: BotModelRef | null, right: BotModelRef | null) =>
   left?.instanceId === right?.instanceId && left?.model === right?.model;
+
+/** `undefined` when the model has no fastMode option; `false` is an explicit Standard. */
+export function fastModeOption(ref: BotModelRef | null | undefined): boolean | undefined {
+  const value = ref?.options?.find((option) => option.id === "fastMode")?.value;
+  return typeof value === "boolean" ? value : undefined;
+}
+
+export function botFastMode(ref: BotModelRef | null | undefined): boolean {
+  return fastModeOption(ref) === true;
+}
+
+export function sameBotModelSetting(left: BotModelRef | null, right: BotModelRef | null): boolean {
+  return sameBotModel(left, right) && fastModeOption(left) === fastModeOption(right);
+}
+
+export function modelOffersFastMode(
+  models: ReadonlyArray<{
+    readonly slug: string;
+    readonly aliases?: ReadonlyArray<string> | undefined;
+    readonly capabilities?:
+      | {
+          readonly optionDescriptors?:
+            | ReadonlyArray<{ readonly id: string; readonly type: string }>
+            | undefined;
+        }
+      | null
+      | undefined;
+  }>,
+  model: string,
+): boolean {
+  const match = models.find(
+    (entry) => entry.slug === model || entry.aliases?.includes(model) === true,
+  );
+  return (
+    match?.capabilities?.optionDescriptors?.some(
+      (descriptor) => descriptor.id === "fastMode" && descriptor.type === "boolean",
+    ) === true
+  );
+}
+
+/** Fast is the same model id with `fastMode: true`. */
+export function withBotFastMode(
+  ref: Pick<BotModelRef, "instanceId" | "model">,
+  fast: boolean,
+): BotModelRef {
+  return {
+    instanceId: ref.instanceId,
+    model: ref.model,
+    options: [{ id: "fastMode", value: fast }],
+  };
+}
+
+/**
+ * Picking a model keeps the current speed when that model advertises fastMode.
+ * A model without the switch stores only the id.
+ */
+export function selectBotModel(
+  current: BotModelRef | null,
+  shown: BotModelRef | null,
+  next: Pick<BotModelRef, "instanceId" | "model">,
+  offersFast: boolean,
+): BotModelRef {
+  if (!offersFast) return { instanceId: next.instanceId, model: next.model };
+  return withBotFastMode(next, botFastMode(current ?? shown));
+}
+
+/**
+ * Standard or Fast on the row. Choosing the speed the default already runs
+ * leaves the bot on that default; any other speed pins this model.
+ */
+export function selectBotSpeed(
+  current: BotModelRef | null,
+  shown: BotModelRef,
+  fast: boolean,
+): BotModelRef | null {
+  if (current === null && fast === botFastMode(shown)) return null;
+  const base = current ?? shown;
+  return withBotFastMode({ instanceId: base.instanceId, model: base.model }, fast);
+}

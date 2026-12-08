@@ -1,6 +1,14 @@
 import { MarkedText, markedTextEnglish, translatableMessage } from "../errors/translatable.ts";
 import { msg } from "gt-i18n";
 import {
+  BotConnector,
+  BotConnectorWrite,
+  BUILTIN_CONNECTOR_IDS,
+  EMAIL_PROVIDER_IDS,
+  EmailConnectFailure,
+  EmailConnectSuccess,
+} from "@t3tools/bots/connectors";
+import {
   BotComputerAttachInput,
   BotComputerCancelTakeoverInput,
   BotComputerHandbackInput,
@@ -8,6 +16,7 @@ import {
   BotComputerResetInput,
   BotComputerSnapshot,
   BotComputerSpaceSummary,
+  BotComputerSummary,
   BotComputerTakeoverInput,
   BotComputerViewerTicket,
   BotComputerViewerTicketInput,

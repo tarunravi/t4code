@@ -20,8 +20,11 @@ import { resolvePrimaryEnvironmentHttpUrl } from "~/environments/primary/target"
 import { m } from "~/i18n/messages";
 import { environmentSummaries } from "~/state/presentation";
 import { environmentShell } from "~/state/shell";
+import {
+  hasUnseenCompletion,
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 
-import { hasUnseenCompletion, resolveSidebarThreadStatus } from "../Sidebar.logic";
 import { activityOf } from "./botPose.ts";
 import {
   currentBotRegistry,
@@ -63,7 +66,7 @@ function observe(
 ): PetThreadObservation & { readonly limited: boolean } {
   const thread = presentThreadShell(environmentId, raw, null);
   const status = petSidebarStatus({
-    status: resolveSidebarThreadStatus(thread),
+    status: resolveThreadListStatus(thread),
     runFailed: thread.latestRun?.status === "failed",
     threadFailed: raw.status === "failed",
     // A failure is as old as the thread's last change: a failed run often has no completion

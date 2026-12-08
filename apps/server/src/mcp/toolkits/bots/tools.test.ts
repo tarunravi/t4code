@@ -43,6 +43,12 @@ describe("bot thread tools", () => {
     assert.isTrue(Exit.isFailure(decode({ name: "Scout", character: "unknown" })));
     assert.isTrue(Exit.isFailure(decode({ name: "Scout", characterMode: "true" })));
     assert.isTrue(Exit.isFailure(decode({ name: "" })));
+    const add = Schema.decodeUnknownExit(BotsToolkit.tools.t3_bot_add_connector.parametersSchema);
+    assert.isTrue(Exit.isSuccess(add({ bot: "kai", name: "Notion", description: "Notes" })));
+    assert.isTrue(Exit.isFailure(add({ bot: "kai", name: "" })));
+    const withToken = add({ bot: "kai", name: "Notion", token: "sk_live_x" });
+    assert.isTrue(Exit.isSuccess(withToken));
+    if (Exit.isSuccess(withToken)) assert.strictEqual("token" in withToken.value, false);
   });
 
   it.effect(

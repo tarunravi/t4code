@@ -50,12 +50,12 @@ function useSideConversation(props: {
   });
   const shells = useQuietThreadShells();
   const entries = buildBotChatEntries(items);
-  const self = faceOf(props.bot, gt("This bot"));
+  const self = faceOf(props.bot, gt`This bot`);
   const { view, bots } = props;
   if (view.kind === "sent") {
     const sent = sentSideConversation(entries, view.exchangeId);
     if (sent === null) return null;
-    const target = exchangeFace(bots, sent.anchor, gt("Bot"));
+    const target = exchangeFace(bots, sent.anchor, gt`Bot`);
     return { first: self, second: target, messages: sent.messages };
   }
   const sender = bots.find((bot) => bot.id === view.senderBotId);
@@ -106,11 +106,11 @@ function SideBubble(props: { readonly bot: BotFace; readonly message: SideMessag
             />
           ) : message.state === "running" ? (
             <AppText className="text-foreground-muted" textRole="footnote">
-              {gt("{name} is replying…", { name: props.bot.name })}
+              {gt`${{ name: props.bot.name }} is replying…`}
             </AppText>
           ) : (
             <AppText className="text-foreground-muted" textRole="footnote">
-              {message.note ?? gt("{name} didn't reply.", { name: props.bot.name })}
+              {message.note ?? gt`${{ name: props.bot.name }} didn't reply.`}
             </AppText>
           )}
         </UserBubbleMenu>
@@ -136,11 +136,8 @@ export function BotSideConversationSheet(props: {
   const conversation = useSideConversation(props);
   const title =
     conversation === null
-      ? gt("Bot conversation")
-      : gt("{first} and {second}", {
-          first: conversation.first.name,
-          second: conversation.second.name,
-        });
+      ? gt`Bot conversation`
+      : gt`${{ first: conversation.first.name }} and ${{ second: conversation.second.name }}`;
   return (
     <Modal
       visible
@@ -182,7 +179,7 @@ export function BotSideConversationSheet(props: {
               >
                 {conversation === null || conversation.messages.length === 0 ? (
                   <AppText className="pt-8 text-center text-foreground-muted" textRole="footnote">
-                    {gt("This conversation isn't loaded on this device.")}
+                    {gt`This conversation isn't loaded on this device.`}
                   </AppText>
                 ) : (
                   conversation.messages.map((message) => (
@@ -202,7 +199,7 @@ export function BotSideConversationSheet(props: {
                     tintColorClassName="accent-icon-muted"
                   />
                   <AppText className="text-foreground-muted" textRole="footnote">
-                    {gt("Read-only")}
+                    {gt`Read-only`}
                   </AppText>
                 </View>
               </View>

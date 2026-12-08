@@ -721,6 +721,21 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const noteQuicStartupFailure = Effect.fnUntraced(function* (connector: ActiveConnector) {
+    if (transportChosenByUser || (yield* Ref.get(http2Ref))) return;
+    if ((yield* Ref.get(activeRef)) !== connector) return;
+    const failures = yield* Ref.updateAndGet(quicStartupFailuresRef, (count) => count + 1);
+    if (failures < QUIC_STARTUP_FAILURES_BEFORE_HTTP2) return;
+    yield* Ref.set(quicStartupFailuresRef, 0);
+    // The exiting connector is restarted by its supervisor, which now picks HTTP/2.
+    yield* rememberHttp2Fallback();
+    yield* Effect.logWarning("Relay client keeps failing QUIC registration; switching to HTTP/2", {
+      pid: Number(connector.child.pid),
+      tunnelId: connector.config.tunnelId,
+      tunnelName: connector.config.tunnelName,
+    });
+  });
+
   const observeConnectorOutput = (connector: ActiveConnector) => {
     let rejectedRegistrations = 0;
     let quicOutages: ReadonlyArray<{
@@ -831,6 +846,13 @@ export const make = Effect.gen(function* () {
           case "warning":
             if (isQuicTimeoutOutput(line)) {
               return noteQuicStall(line).pipe(
+                Effect.andThen(
+                  Effect.logWarning("Relay client reported a transport warning", attributes),
+                ),
+              );
+            }
+            if (isQuicRegistrationTimeoutOutput(line)) {
+              return noteQuicStartupFailure(connector).pipe(
                 Effect.andThen(
                   Effect.logWarning("Relay client reported a transport warning", attributes),
                 ),

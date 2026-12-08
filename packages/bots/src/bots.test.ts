@@ -285,6 +285,10 @@ describe("bot seam", () => {
       kind: "avatar-error",
       handle: "lumi",
     });
+    assert.deepStrictEqual(parseBotHttpPath("/api/bots/lumi/connectors"), {
+      kind: "connectors",
+      handle: "lumi",
+    });
     assert.isNull(parseBotHttpPath("/api/bots/Not%20A%20Handle"));
   });
 });
@@ -335,6 +339,53 @@ describe("bot settings patch", () => {
     assert.isFalse(parseBotSettingsPatch({ dailyTokenCap: -1 }).ok);
     assert.isFalse(parseBotSettingsPatch({ dailyTokenCap: 1.5 }).ok);
     assert.isFalse(parseBotSettingsPatch({ preferredModel: { instanceId: "grok" } }).ok);
+    assert.deepStrictEqual(
+      parseBotSettingsPatch({
+        preferredModel: {
+          instanceId: "grok",
+          model: "grok-4.7",
+          options: [{ id: "fastMode", value: true }],
+        },
+      }),
+      {
+        ok: true,
+        patch: {
+          preferredModel: {
+            instanceId: "grok",
+            model: "grok-4.7",
+            options: [{ id: "fastMode", value: true }],
+          },
+        },
+      },
+    );
+    assert.deepStrictEqual(
+      parseBotSettingsPatch({
+        preferredModel: {
+          instanceId: "grok",
+          model: "grok-4.7",
+          options: [{ id: "fastMode", value: false }],
+        },
+      }),
+      {
+        ok: true,
+        patch: {
+          preferredModel: {
+            instanceId: "grok",
+            model: "grok-4.7",
+            options: [{ id: "fastMode", value: false }],
+          },
+        },
+      },
+    );
+    assert.isFalse(
+      parseBotSettingsPatch({
+        preferredModel: {
+          instanceId: "grok",
+          model: "grok-4.7",
+          options: [{ id: "fastMode", value: "true" }],
+        },
+      }).ok,
+    );
     assert.isFalse(parseBotSettingsPatch({ modelPath: "../../secrets" }).ok);
     assert.isFalse(parseBotSettingsPatch({ modelPath: "/etc/passwd" }).ok);
     assert.isFalse(parseBotSettingsPatch([]).ok);

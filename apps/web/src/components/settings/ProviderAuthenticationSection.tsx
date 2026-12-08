@@ -502,6 +502,7 @@ export function ProviderAuthenticationSection({
                         environmentId,
                         input: {
                           instanceId,
+                          callbackMode: readProviderAuthCallbackMode(environmentId),
                           ...(methodId && auth?.methods?.some((method) => method.id === methodId)
                             ? { methodId }
                             : {}),
@@ -595,6 +596,57 @@ export function ProviderAuthenticationSection({
         </>
       ) : null}
     </SettingsRow>
+  );
+}
+
+type CredentialsInteraction = Extract<ProviderAuthInteraction, { type: "credentials" }>;
+
+/**
+ * The fields a provider asks for to sign in, such as an API key. Mount it with a key per
+ * interaction so a new request starts empty. `onSubmit` resolves true once the provider took
+ * the values, which clears the form.
+ */
+export function ProviderAuthCredentialsForm({
+  fields,
+  disabled,
+  submitLabel,
+  onSubmit,
+}: {
+  readonly fields: CredentialsInteraction["fields"];
+  readonly disabled: boolean;
+  // Defaults to Connect.
+  readonly submitLabel?: string;
+  readonly onSubmit: (values: Record<string, string>) => Promise<boolean>;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  return (
+    <form
+      className="grid gap-2 py-2 text-sm leading-normal"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void onSubmit(values).then((sent) => {
+          if (sent) setValues({});
+        });
+      }}
+    >
+      {fields.map((field) => (
+        <label key={field.name} className="grid gap-1">
+          {field.label}
+          <Input
+            size="sm"
+            type={field.secret ? "password" : "text"}
+            autoComplete="off"
+            value={values[field.name] ?? ""}
+            disabled={disabled}
+            maxLength={16_384}
+            onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
+          />
+        </label>
+      ))}
+      <Button type="submit" size="sm" variant="outline" className="w-fit" disabled={disabled}>
+        {submitLabel ?? <T>Connect</T>}
+      </Button>
+    </form>
   );
 }
 

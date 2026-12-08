@@ -3846,7 +3846,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             />
             <BotsSidebarSection
               activeThread={routeThreadRef}
-              providersByEnvironment={providerEntriesByEnvironment}
               onOpenThread={(ref) => void navigateToThread(ref)}
             />
           </SidebarGroup>

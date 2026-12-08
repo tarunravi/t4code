@@ -35,6 +35,21 @@ header:hover > [data-bot-mascot],
   animation: bot-mascot-working-bob 1400ms ease-in-out infinite;
 }
 
+/* Thinking replaces the eyes with three dots. They take turns rising so the mark stays alive. */
+[data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bot-mascot-eyes 900ms ease-in-out infinite;
+}
+
+[data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+[data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle:nth-child(3) {
+  animation-delay: 300ms;
+}
+
 @keyframes bot-mascot-hop {
   0%,
   100% {
@@ -64,6 +79,17 @@ header:hover > [data-bot-mascot],
   }
 }
 
+@keyframes bot-mascot-eyes {
+  0%,
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+  35% {
+    transform: translateY(-14px);
+  }
+}
+
 @keyframes bot-mascot-pop {
   0% {
     transform: scale(0.55) rotate(-10deg);
@@ -88,7 +114,8 @@ header:hover > [data-bot-mascot],
   button:hover > [data-bot-mascot],
   header:hover > [data-bot-mascot],
   [data-bot-row]:hover [data-bot-mascot],
-  [data-bot-mascot][data-working="true"] {
+  [data-bot-mascot][data-working="true"],
+  [data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle {
     animation: none;
   }
 }

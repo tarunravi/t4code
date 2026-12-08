@@ -74,7 +74,11 @@ import {
   type LogicalProviderInstanceEntry,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
-import { modelAccountChoices } from "./ProviderModelPicker.logical";
+import {
+  modelAccountChoices,
+  modelRowAccountChipLabels,
+  type PooledModelDisabledReason,
+} from "./ProviderModelPicker.logical";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
@@ -202,6 +206,15 @@ function ModelAccountSelect({
       })}
     </span>
   );
+}
+
+function pooledModelDisabledLabel(
+  reason: PooledModelDisabledReason,
+  gt: ReturnType<typeof useGT>,
+): string {
+  return reason === "exhausted"
+    ? gt("Every account is out of usage for this model")
+    : gt("No signed-in account can run this model");
 }
 
 function adjacentModelPickerProvider(input: {
@@ -613,6 +626,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     });
   };
 
+  const modelDisabledReason = (instanceId: ProviderInstanceId, modelSlug: string) => {
+    const locked = getModelDisabledReason?.(instanceId, modelSlug);
+    if (locked) return locked;
+    const entry = instanceEntries.find((candidate) => candidate.instanceId === instanceId);
+    const block = entry
+      ? modelAccountChoices(entry, modelSlug, props.accountOffersModel)[0]?.disabledReason
+      : undefined;
+    return block ? pooledModelDisabledLabel(block, gt) : null;
+  };
+
   const handleModelSelect = (
     modelSlug: string,
     instanceId: ProviderInstanceId,
@@ -620,9 +643,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     accountInstanceId?: ProviderInstanceId,
   ): string | null => {
     if (
-      accountInstanceId === undefined
-        ? getModelDisabledReason?.(instanceId, modelSlug)
-        : props.getAccountDisabledReason?.(accountInstanceId, modelSlug)
+      modelDisabledReason(instanceId, modelSlug) ||
+      (accountInstanceId !== undefined &&
+        props.getAccountDisabledReason?.(accountInstanceId, modelSlug))
     ) {
       return null;
     }
@@ -943,7 +966,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   });
 
   const modelJumpModelKeys = visibleModels
-    .filter((model) => !getModelDisabledReason?.(model.instanceId, model.slug))
+    .filter((model) => !modelDisabledReason(model.instanceId, model.slug))
     .slice(0, MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length)
     .map((model) => modelPickerModelKey(model.instanceId, model.slug));
   const allItemKeys = ((): string[] => [
@@ -1311,12 +1334,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 if (!model) {
                   return null;
                 }
-                const disabledReason =
-                  getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
-                const logicalEntry = entryByInstanceId.get(model.instanceId);
-                const accountSelect = logicalEntry ? (
+                const disabledReason = modelDisabledReason(model.instanceId, model.slug);
+                const rowEntry = entryByInstanceId.get(model.instanceId);
+                const accountSelect = rowEntry ? (
                   <ModelAccountSelect
-                    logicalEntry={logicalEntry}
+                    logicalEntry={rowEntry}
                     model={model.slug}
                     accountOffersModel={props.accountOffersModel}
                     getAccountDisabledReason={props.getAccountDisabledReason}
@@ -1334,6 +1356,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     index={index}
                     slug={model.slug}
                     name={model.name}
+                    accountChipLabels={modelRowAccountChipLabels(
+                      rowEntry
+                        ? modelAccountChoices(rowEntry, model.slug, props.accountOffersModel)
+                        : [],
+                    )}
                     subProvider={model.subProvider}
                     instanceId={model.instanceId}
                     driverKind={model.driverKind}

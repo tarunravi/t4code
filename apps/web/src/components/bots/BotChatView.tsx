@@ -1,22 +1,27 @@
 import type { OrchestrationV2ThreadShell, ScopedThreadRef } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { CheckIcon, ChevronRightIcon, LoaderCircleIcon, WrenchIcon, XIcon } from "lucide-react";
-import { useNavigate } from "@tanstack/react-router";
+import {
+  botComputerSteps,
+  botComputerTool,
+  type BotComputerTool,
+} from "@t3tools/client-runtime/work-log/tool-presentation";
 import { useRef, useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
-import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 
 import { observeResize } from "~/lib/observeResize";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useQuietBotThreadShells, useThreadVisibleTurnItems } from "~/state/entities";
 import { cn } from "~/lib/utils";
 import type { PendingApproval } from "~/session-logic";
 
 import ChatMarkdown from "../ChatMarkdown";
 import { PendingApprovalRow } from "../chat/TimelinePendingApprovalRow";
+import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import type { TimelineRowSharedState } from "../chat/timelineRowContext";
 import { BotMascot } from "./BotMascot.tsx";
-import { BotSettingsForm } from "./BotSettingsForm.tsx";
+import { useBotPageChrome } from "./botPageChrome.tsx";
 import {
   BotSideConversation,
   faceOf,
@@ -57,64 +62,82 @@ export function useBotChat(thread: OrchestrationV2ThreadShell | null): BotCard |
   return botForThread(bots, thread);
 }
 
+function computerStepLabel(tool: BotComputerTool, gt: ReturnType<typeof useGT>): string {
+  switch (tool) {
+    case "status":
+      return gt`Checking the computer`;
+    case "spaces":
+      return gt`Looking for a computer`;
+    case "attach":
+      return gt`Starting the computer`;
+    case "screenshot":
+      return gt`Taking a screenshot`;
+    case "act":
+      return gt`Working on the computer`;
+    case "shell":
+      return gt`Running a command`;
+    case "request_takeover":
+      return gt`Asking for help`;
+  }
+}
+
+const headerPillClassName =
+  "group absolute top-1/2 left-1/2 z-10 max-w-[min(20rem,50%)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]";
+
 /**
- * The chat header: the bot's mascot and name in a pill centred over the view,
- * with a quiet note while it works. Clicking it opens that bot's settings, with a
- * way through to Settings → Bots.
+ * The chat header: the bot's mascot and name in a pill centred over the view.
+ * The pill stays the name while the bot works; the mark carries the activity.
+ * On the bots page it opens the right-hand inspector. It does not open settings.
  */
 export function BotChatHeader(props: {
   readonly bot: BotCard;
   readonly thread: OrchestrationV2ThreadShell;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
+  const openDrawer = useBotPageChrome();
   const working = activityIsLive(activityOf(props.thread));
   const { bot } = props;
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <Button
-            variant="glass"
-            size="sm-pill"
-            className="absolute top-1/2 left-1/2 z-10 max-w-[min(20rem,50%)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]"
-          />
-        }
-        aria-label={gt("{name} settings", { name: bot.name })}
-        data-bot-chat-header
-      >
-        <BotMascot shape={bot.shape} color={bot.color} size={22} working={working} />
-        <span className="truncate text-sm font-medium text-foreground">{bot.name}</span>
-        {working ? (
-          <span className="shrink-0 text-xs text-muted-foreground" data-bot-chat-header-status>
-            {gt("working…")}
-          </span>
-        ) : null}
-      </PopoverTrigger>
-      <PopoverPopup side="bottom" align="center" padding="none" width="lg" data-bot-header-settings>
-        {/* Solid, not the menu glass: the form sits over the character, which smeared through it. */}
-        <div className="min-w-0 bg-popover">
-          <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
-            <BotMascot shape={bot.shape} color={bot.color} size={20} working={working} />
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">{bot.name}</span>
-            <Button
-              variant="ghost"
-              size="compact"
-              data-bot-header-all-settings
-              onClick={() => {
-                setOpen(false);
-                void navigate({ to: "/settings/bots", search: { bot: bot.handle } });
-              }}
-            >
-              {gt("All bot settings")}
-              <ChevronRightIcon aria-hidden />
-            </Button>
-          </div>
-          <BotSettingsForm bot={bot} working={working} onDone={() => setOpen(false)} />
-        </div>
-      </PopoverPopup>
-    </Popover>
+    <Button
+      variant="glass"
+      size="sm-pill"
+      className={headerPillClassName}
+      aria-label={gt`${{ name: bot.name }}`}
+      data-bot-chat-header
+      onClick={openDrawer ?? undefined}
+    >
+      <BotMascot shape={bot.shape} color={bot.color} size={22} thinking={working} />
+      <span className="truncate text-sm font-medium text-foreground">{bot.name}</span>
+      {openDrawer === null ? null : (
+        <ChevronRightIcon aria-hidden className="size-3.5 opacity-0 group-hover:opacity-100" />
+      )}
+    </Button>
+  );
+}
+
+function ComputerSteps(props: {
+  readonly items: ReadonlyArray<{ readonly item: Parameters<typeof botComputerSteps>[0][number] }>;
+}) {
+  const gt = useGT();
+  const steps = botComputerSteps(props.items.map((row) => row.item));
+  const running = [...steps].reverse().find((step) => step.running) ?? null;
+  const shots = steps.filter((step) => step.imageUrl !== null);
+  if (running === null && shots.length === 0) return null;
+  return (
+    <>
+      {shots.map((step) => (
+        <img
+          key={step.id}
+          data-bot-computer-shot
+          alt={computerStepLabel(step.tool, gt)}
+          src={step.imageUrl ?? undefined}
+          className="max-w-sm rounded-2xl"
+        />
+      ))}
+      {running === null ? null : (
+        <ShimmerLine computer>{computerStepLabel(running.tool, gt)}</ShimmerLine>
+      )}
+    </>
   );
 }
 
@@ -133,15 +156,17 @@ function useToolLabel() {
   return (tool: BotChatTool) => {
     switch (tool.kind) {
       case "shell":
-        return gt("Shell");
+        return gt`Shell`;
       case "edit":
-        return gt("Edit");
+        return gt`Edit`;
       case "search":
-        return gt("Search");
+        return gt`Search`;
       case "web":
-        return gt("Web");
-      case "tool":
-        return tool.name ?? gt("Tool");
+        return gt`Web`;
+      case "tool": {
+        const computer = botComputerTool(tool.name);
+        return computer === null ? (tool.name ?? gt`Tool`) : computerStepLabel(computer, gt);
+      }
     }
   };
 }
@@ -155,8 +180,20 @@ function ToolLine(props: { readonly tool: BotChatTool }) {
     tool.count === null
       ? null
       : tool.kind === "search"
-        ? gt("{count, plural, one {# match} other {# matches}}", { count: tool.count })
-        : gt("{count, plural, one {# result} other {# results}}", { count: tool.count });
+        ? gt`${plural(
+            { count: tool.count },
+            {
+              one: part`${{ count: tool.count }} match`,
+              other: part`${{ count: tool.count }} matches`,
+            },
+          )}`
+        : gt`${plural(
+            { count: tool.count },
+            {
+              one: part`${{ count: tool.count }} result`,
+              other: part`${{ count: tool.count }} results`,
+            },
+          )}`;
   const result = [tool.result, countText]
     .filter((part) => part !== null && part !== "")
     .join(" · ");
@@ -207,10 +244,51 @@ function ToolLine(props: { readonly tool: BotChatTool }) {
   );
 }
 
+/** One short line whose letters catch a moving highlight, the way a live step does in the thread. */
+function ShimmerLine(props: { readonly children: ReactNode; readonly computer?: boolean }) {
+  return (
+    <p
+      ref={observeVisibleAnimation}
+      data-bot-computer-step={props.computer ? "" : undefined}
+      className="relative w-fit max-w-full overflow-hidden px-1 text-sm text-muted-foreground"
+    >
+      <span>{props.children}</span>
+      <ActivityShimmerOverlay>{props.children}</ActivityShimmerOverlay>
+    </p>
+  );
+}
+
+/**
+ * On the bots page a finished run is only how long it took. A step still running is one
+ * shimmering line, and a computer step already has its own line above.
+ */
+function QuietWorkLine(props: { readonly entry: Extract<BotChatEntry, { kind: "tools" }> }) {
+  const gt = useGT();
+  const labelOf = useToolLabel();
+  const running = [...props.entry.tools].reverse().find((tool) => tool.state === "running") ?? null;
+  if (running !== null) {
+    if (running.kind === "tool" && botComputerTool(running.name) !== null) return null;
+    return <ShimmerLine>{labelOf(running)}</ShimmerLine>;
+  }
+  const seconds = workedSeconds(props.entry);
+  return (
+    <p className="px-1 text-xs text-muted-foreground" data-bot-chat-tools>
+      {seconds === null ? gt`Worked` : gt`Worked for ${{ seconds }}s`}
+    </p>
+  );
+}
+
 /**
  * A run of tool calls as one quiet status line that opens to the steps.
+ * The bots page never opens it: the step list is the normal thread's work log.
  */
 function ToolsBlock(props: { readonly entry: Extract<BotChatEntry, { kind: "tools" }> }) {
+  const onPage = useBotPageChrome() !== null;
+  if (onPage) return <QuietWorkLine entry={props.entry} />;
+  return <ToolsLog entry={props.entry} />;
+}
+
+function ToolsLog(props: { readonly entry: Extract<BotChatEntry, { kind: "tools" }> }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const { tools } = props.entry;
@@ -218,10 +296,10 @@ function ToolsBlock(props: { readonly entry: Extract<BotChatEntry, { kind: "tool
   const failed = tools.some((tool) => tool.state === "failed");
   const seconds = workedSeconds(props.entry);
   const summary = running
-    ? gt("Working…")
+    ? gt`Working…`
     : seconds === null
-      ? gt("Worked")
-      : gt("Worked for {seconds}s", { seconds });
+      ? gt`Worked`
+      : gt`Worked for ${{ seconds }}s`;
   return (
     <div className="flex w-full min-w-0 flex-col items-start" data-bot-chat-tools>
       <button
@@ -242,7 +320,13 @@ function ToolsBlock(props: { readonly entry: Extract<BotChatEntry, { kind: "tool
           ·
         </span>
         <span className="shrink-0 tabular-nums">
-          {gt("{count, plural, one {# step} other {# steps}}", { count: tools.length })}
+          {gt`${plural(
+            { count: tools.length },
+            {
+              one: part`${{ count: tools.length }} step`,
+              other: part`${{ count: tools.length }} steps`,
+            },
+          )}`}
         </span>
         <ChevronRightIcon
           aria-hidden
@@ -251,7 +335,7 @@ function ToolsBlock(props: { readonly entry: Extract<BotChatEntry, { kind: "tool
       </button>
       {open ? (
         <ul
-          aria-label={gt("Tool activity")}
+          aria-label={gt`Tool activity`}
           className="ms-3 mt-1 flex w-fit max-w-full min-w-0 flex-col border-s border-border ps-2 text-xs"
         >
           {tools.map((tool) => (
@@ -269,13 +353,13 @@ function HelpersBlock(props: {
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
-  const fallback = gt("Helper");
+  const fallback = gt`Helper`;
   const names = helperNames(props.helpers, fallback);
   const lead = names.slice(0, -1).join(", ");
   const label =
     names.length === 1
-      ? gt("Messages from {name}", { name: names[0]! })
-      : gt("Messages from {names} and {last}", { names: lead, last: names.at(-1)! });
+      ? gt`Messages from ${{ name: names[0]! }}`
+      : gt`Messages from ${{ names: lead }} and ${{ last: names.at(-1)! }}`;
   const running = props.helpers.some((helper) => helper.state === "running");
   return (
     <div className="flex flex-col items-start gap-2" data-bot-chat-helpers>
@@ -304,11 +388,7 @@ function HelpersBlock(props: {
                 <StepIcon state={helper.state} />
                 {helper.name ?? fallback}
               </p>
-              {helper.text === null ? (
-                <p className="text-xs text-muted-foreground">{gt("Working…")}</p>
-              ) : (
-                <ChatMarkdown text={helper.text} cwd={props.cwd} />
-              )}
+              {helper.text === null ? null : <ChatMarkdown text={helper.text} cwd={props.cwd} />}
             </div>
           ))}
         </div>
@@ -332,13 +412,50 @@ function Row(props: { readonly side: "start" | "end" | "center"; readonly childr
 }
 
 function UserBubble(props: { readonly text: string }) {
+  // The bots page is a messenger: the person's words are a black pill. A bot thread
+  // opened anywhere else keeps the primary bubble.
+  const onPage = useBotPageChrome() !== null;
   return (
     <Row side="end">
       <div
-        className="max-w-[80%] rounded-2xl rounded-br-md bg-primary px-3.5 py-2 text-sm whitespace-pre-wrap text-primary-foreground"
+        className={cn(
+          "max-w-[80%] px-3.5 py-2 text-sm whitespace-pre-wrap",
+          onPage
+            ? "rounded-full bg-black px-4 text-white"
+            : "rounded-2xl rounded-br-md bg-primary text-primary-foreground",
+        )}
         data-bot-chat-user
       >
         {props.text}
+      </div>
+    </Row>
+  );
+}
+
+function BotReply(props: {
+  readonly text: string;
+  readonly cwd: string | undefined;
+  readonly threadRef: ScopedThreadRef | null;
+  readonly streaming: boolean;
+  readonly itemId: string;
+}) {
+  const onPage = useBotPageChrome() !== null;
+  return (
+    <Row side="start">
+      <div
+        className={cn(
+          "max-w-[85%] min-w-0 px-3.5 py-2 text-sm [&_pre]:max-w-full",
+          onPage ? "rounded-3xl" : "rounded-2xl rounded-bl-md bg-message text-message-foreground",
+        )}
+        data-bot-chat-reply
+      >
+        <ChatMarkdown
+          text={props.text}
+          cwd={props.cwd}
+          threadRef={props.threadRef ?? undefined}
+          isStreaming={props.streaming}
+          streamingId={props.itemId}
+        />
       </div>
     </Row>
   );
@@ -389,20 +506,13 @@ function EntryView(props: {
     }
     case "bot":
       return (
-        <Row side="start">
-          <div
-            className="max-w-[85%] min-w-0 rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground [&_pre]:max-w-full"
-            data-bot-chat-reply
-          >
-            <ChatMarkdown
-              text={entry.text}
-              cwd={props.cwd}
-              threadRef={props.threadRef ?? undefined}
-              isStreaming={entry.streaming}
-              streamingId={entry.itemId}
-            />
-          </div>
-        </Row>
+        <BotReply
+          text={entry.text}
+          cwd={props.cwd}
+          threadRef={props.threadRef}
+          streaming={entry.streaming}
+          itemId={entry.itemId}
+        />
       );
     case "tools":
       return (
@@ -512,7 +622,6 @@ export function BotChatTimeline(
       : sideConversation({ view: sideView, bot: props.bot, bots, entries, senderOf, working });
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
-  const last = entries.at(-1);
   // New messages and streamed text grow the content; while the reader is at the
   // bottom, each growth keeps the newest line in view.
   const followContent = (content: HTMLDivElement | null) => {
@@ -529,7 +638,7 @@ export function BotChatTimeline(
         ref={scrollRef}
         role="region"
         className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both"
-        aria-label={gt("Conversation with {name}", { name: props.bot.name })}
+        aria-label={gt`Conversation with ${{ name: props.bot.name }}`}
         data-bot-chat
         onScroll={(event) => {
           const element = event.currentTarget;
@@ -551,7 +660,7 @@ export function BotChatTimeline(
                 working={working}
               />
               <p className="text-sm text-muted-foreground">
-                {gt("Say hi to {name}.", { name: props.bot.name })}
+                {gt`Say hi to ${{ name: props.bot.name }}.`}
               </p>
             </div>
           ) : (
@@ -567,6 +676,7 @@ export function BotChatTimeline(
               />
             ))
           )}
+          <ComputerSteps items={items} />
           {props.pendingApprovals
             .filter((approval) => !props.heldApprovalRequestIds.has(approval.requestId))
             .map((approval) => (
@@ -578,17 +688,6 @@ export function BotChatTimeline(
                 onRespondToApproval={props.onRespondToApproval}
               />
             ))}
-          {working && last?.kind !== "bot" ? (
-            <Row side="start">
-              <span
-                className="flex items-center gap-1.5 text-xs text-muted-foreground"
-                data-bot-chat-typing
-              >
-                <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
-                {gt("{name} is working…", { name: props.bot.name })}
-              </span>
-            </Row>
-          ) : null}
         </div>
       </div>
       {side === null ? null : (

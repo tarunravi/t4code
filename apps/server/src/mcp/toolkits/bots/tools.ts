@@ -1,3 +1,4 @@
+import { BotConnector, BUILTIN_CONNECTOR_IDS } from "@t3tools/bots/connectors";
 import { BOT_CHARACTER_IDS, MAX_BOT_NAME } from "@t3tools/bots/settings";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Path from "effect/Path";
@@ -176,12 +177,43 @@ const BotCreateTool = Tool.make("t3_bot_create", {
         description: "Persona preset. Lumi and Kai require characterMode true. Default custom.",
       }),
     ),
+    connectors: Schema.optional(
+      Schema.Array(Schema.Literals(BUILTIN_CONNECTOR_IDS)).annotate({
+        description:
+          "Built-in connectors to enable: email, stripe, revenuecat, tailscale, cloudflare. Omit to skip them.",
+      }),
+    ),
   }),
   success: McpBot,
 })
   .annotate(Tool.Title, "Create a T3 bot")
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false);
+
+const BotAddConnectorTool = Tool.make("t3_bot_add_connector", {
+  ...shared,
+  description:
+    "Add a connector for a bot, or connect a default (email, stripe, revenuecat, tailscale, cloudflare) by its name. Stores the name, a short description, and that it is connected. Token fields are dropped and never stored or returned.",
+  parameters: Schema.Struct({
+    bot: BotTarget,
+    name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BOT_NAME)),
+    description: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(160)).annotate({
+        description: "One line. Ignored when name is a default connector.",
+      }),
+    ),
+    connected: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "Defaults to true. False disconnects a default or a custom connector.",
+      }),
+    ),
+  }),
+  success: Schema.Struct({ connectors: Schema.Array(BotConnector) }),
+})
+  .annotate(Tool.Title, "Add a bot connector")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
 
 const BotUpdateTool = Tool.make("t3_bot_update", {
   ...shared,
@@ -207,5 +239,6 @@ export const BotsToolkit = Toolkit.make(
   BotListTool,
   BotSendTool,
   BotCreateTool,
+  BotAddConnectorTool,
   BotUpdateTool,
 );

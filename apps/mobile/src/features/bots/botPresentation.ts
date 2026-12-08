@@ -2,9 +2,11 @@ import { normalizeColor } from "@t3tools/bots/look";
 import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
 import { isBotHelperThread } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { themeAccentWithContrast, themeColorWithContrast } from "../../lib/mobileTheme";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasUnseenCompletion } from "../threads/threadListV2";
 
 type BotThreadIdentity = Pick<EnvironmentThreadShell, "id" | "lineage" | "delegatedFrom"> & {
@@ -16,6 +18,37 @@ export function isBotManagedThread(thread: BotThreadIdentity): boolean {
     !isBotHelperThread(thread) &&
     (thread.source.managedByBotId !== undefined || thread.id.startsWith("bot-main:"))
   );
+}
+
+/**
+ * A managed bot chat belongs on BotChat. The Threads list hides it so the row
+ * cannot open the thread toolbar. `botThreadKeys` catches a roster thread whose
+ * shell has not yet reported `managedByBotId`.
+ */
+export function belongsOnBotChat(
+  thread: BotThreadIdentity & { readonly environmentId: EnvironmentId },
+  botThreadKeys: ReadonlySet<string>,
+): boolean {
+  return (
+    isBotManagedThread(thread) ||
+    botThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id))
+  );
+}
+
+/** What the profile's Computer row shows. Missing or detached reads as idle. */
+export function botComputerStatus(
+  computer: { readonly controlState: string } | null | undefined,
+): "idle" | "awake" | "needs-you" | "in-control" {
+  switch (computer?.controlState) {
+    case "awaiting_help":
+      return "needs-you";
+    case "human_control":
+      return "in-control";
+    case "ready":
+      return "awake";
+    default:
+      return "idle";
+  }
 }
 
 export function visibleChatBackgroundTasks(

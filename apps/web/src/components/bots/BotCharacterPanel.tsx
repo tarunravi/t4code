@@ -40,7 +40,7 @@ export function BotCharacterPanel(props: { readonly threadRef: ScopedThreadRef }
   return (
     <section
       className="flex h-full min-h-0 flex-col bg-background"
-      aria-label={gt("{name}'s character", { name: bot.name })}
+      aria-label={gt`${{ name: bot.name }}'s character`}
       data-bot-character-panel
     >
       <div className="flex items-center gap-1 border-b border-border px-3 py-1.5">
@@ -53,7 +53,7 @@ export function BotCharacterPanel(props: { readonly threadRef: ScopedThreadRef }
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label={gt("Voice mode")}
+          aria-label={gt`Voice mode`}
           aria-pressed={voiceMode}
           onClick={() => {
             // A click lets the page play the bot's voice later.
@@ -66,7 +66,7 @@ export function BotCharacterPanel(props: { readonly threadRef: ScopedThreadRef }
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label={gt("{name} settings", { name: bot.name })}
+          aria-label={gt`${{ name: bot.name }} settings`}
           aria-pressed={editing}
           onClick={() => setEditing(!editing)}
         >
@@ -87,8 +87,8 @@ export function BotCharacterPanel(props: { readonly threadRef: ScopedThreadRef }
         {voiceMode || bot.characterMode === true ? (
           <p className="flex h-full items-center justify-center px-6 text-center text-xs text-muted-foreground">
             {bot.characterMode === true
-              ? gt("{name} is in the middle of the window.", { name: bot.name })
-              : gt("{name} is in voice mode.", { name: bot.name })}
+              ? gt`${{ name: bot.name }} is in the middle of the window.`
+              : gt`${{ name: bot.name }} is in voice mode.`}
           </p>
         ) : (
           <BotAvatar bot={bot} pose={pose} gaze={gaze} />

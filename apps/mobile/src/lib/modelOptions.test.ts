@@ -10,6 +10,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 
+import { providerAccounts } from "../features/settings/providerAccountGroups";
 import {
   automaticRoutingModelOption,
   buildModelOptions,
@@ -437,6 +438,47 @@ describe("synchronized mobile model visibility", () => {
     });
   });
 
+  it("keeps a saved default alias on its catalog row and hides that row by its slug", () => {
+    const saved = {
+      instanceId: provider,
+      model: "antigravity-default",
+      options: [{ id: "thought_level", value: "high" }],
+    };
+    const withHidden = (hiddenModels: ReadonlyArray<string>) =>
+      ({
+        ...config,
+        settings: {
+          ...config.settings,
+          providerModelPreferences: { [provider]: { hiddenModels, modelOrder: [] } },
+        },
+        providers: config.providers.map((entry) => ({
+          ...entry,
+          driver: "antigravity",
+          models: models.map((model) =>
+            model.slug === "first" ? { ...model, isDefault: true, aliases: [saved.model] } : model,
+          ),
+        })),
+      }) as unknown as ServerConfig;
+    const slugs = (config: ServerConfig, includeHidden = false) =>
+      buildModelOptions(config, saved, provider, null, includeHidden).map((row) => row.slug);
+
+    const shown = withHidden([]);
+    expect(isModelSelectionUnavailable(shown, saved, null)).toBe(false);
+    expect(slugs(shown)).toEqual(["hidden", "first", "second", "custom"]);
+    expect(buildModelOptions(shown, saved, provider, null)[1]).toMatchObject({
+      isDefault: true,
+      selection: saved,
+    });
+
+    const hidden = withHidden(["first"]);
+    expect(slugs(hidden)).toEqual(["hidden", "second", "custom"]);
+    expect(buildModelOptions(hidden, saved, provider, null, true)[1]).toMatchObject({
+      slug: "first",
+      isHidden: true,
+      selection: saved,
+    });
+  });
+
   describe("managed provider policy", () => {
     const config = {
       providers: [
@@ -510,5 +552,85 @@ describe("synchronized mobile model visibility", () => {
     const logical = automaticRoutingModelOption(options[0]!);
     expect(logical.selection).toEqual({ instanceId: "codex", model: "gpt-5.6-sol" });
     expect(modelOptionForSelection(options, logical.selection)).toBe(options[0]);
+  });
+
+  it("collapses Cursor accounts that offer grok-4.7, and keeps exhausted accounts off their own row", () => {
+    const cursor = ProviderDriverKind.make("cursor");
+    const exhausted = {
+      checkedAt: "2026-06-01T00:00:00.000Z",
+      windows: [
+        {
+          id: "apiPercentUsed",
+          kind: "monthly" as const,
+          label: "API",
+          usedPercent: 100,
+          resetsAt: "2099-01-01T00:00:00.000Z",
+        },
+        {
+          id: "autoPercentUsed",
+          kind: "monthly" as const,
+          label: "Auto",
+          usedPercent: 100,
+          resetsAt: "2099-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    const account = (instanceId: string, displayName: string, limits?: typeof exhausted) => ({
+      instanceId,
+      driver: "cursor",
+      displayName,
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      models: [{ slug: "grok-4.7", name: "Grok 4.7", isCustom: false, capabilities: null }],
+      ...(limits ? { usageLimits: limits } : {}),
+    });
+    const providers = [
+      account("cursor_2", "Cursor account 2"),
+      account("cursor_3", "Cursor account 3"),
+      account("cursor_4", "Cursor account 4", exhausted),
+    ];
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          cursor_2: { driver: cursor, enabled: true, displayName: "Cursor account 2" },
+          cursor_3: { driver: cursor, enabled: true, displayName: "Cursor account 3" },
+          cursor_4: { driver: cursor, enabled: true, displayName: "Cursor account 4" },
+        },
+        modelAccounts: { cursor: { "grok-4.7": ProviderInstanceId.make("cursor_3") } },
+      },
+      providers,
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(config, null, undefined, null);
+    const rows = options.filter((option) => option.selection.model === "grok-4.7");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.providerLabel).toBe("Grok Build");
+    expect(rows.map((option) => option.accountLabel)).toEqual([undefined]);
+    expect(rows[0]?.poolBlock).toBeUndefined();
+    expect(automaticRoutingModelOption(rows[0]!).selection.instanceId).toBe("cursor");
+    expect(
+      providerAccounts(
+        cursor,
+        config.providers,
+        { "grok-4.7": ProviderInstanceId.make("cursor_3") },
+        new Set(),
+      ).accounts.map((account) => account.label),
+    ).toEqual(["Cursor account 2", "Cursor account 3", "Cursor account 4"]);
+
+    const spent = buildModelOptions(
+      {
+        ...config,
+        providers: providers.map((provider) => ({ ...provider, usageLimits: exhausted })),
+      } as unknown as ServerConfig,
+      null,
+      undefined,
+      null,
+    );
+    expect(spent.filter((option) => option.slug === "grok-4.7")).toEqual([
+      expect.objectContaining({ poolBlock: "exhausted", isUnavailable: true }),
+    ]);
   });
 });

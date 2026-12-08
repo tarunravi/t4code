@@ -886,7 +886,7 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
-  if (!hasAnyThreads && visibleBots.length === 0) {
+  if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -967,19 +967,6 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
-      {visibleBots.length > 0 ? (
-        <>
-          <HomeBotsSection
-            bots={visibleBots}
-            environments={props.environments}
-            selectedThreadKey={selectedThreadKey}
-          />
-          {/* With bots above, the thread list gets its own title so the two read as sections. */}
-          <View className="px-3 pb-1">
-            <HomeSectionHeader title={gt("Threads")} />
-          </View>
-        </>
-      ) : null}
     </>
   );
 
@@ -1022,7 +1009,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListV2Items.length === 0 && visibleBots.length === 0) {
+  if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">

@@ -384,31 +384,18 @@ it("Character Mode puts the character in the middle with the chat and composer i
     stage.element().querySelector("[data-bot-stage-status]")?.classList.contains("sr-only"),
   ).toBe(true);
 
-  // The header's centred name pill opens the bot's settings, with a way to Settings → Bots.
-  const pill = page.getByRole("button", { name: "Kai settings" });
-  await expect.element(pill).toBeVisible();
-  const pillBox = pill.element().getBoundingClientRect();
+  // The header's centred name pill does not open a second settings surface.
+  const pill = document.querySelector<HTMLElement>("[data-bot-chat-header]")!;
+  expect(pill).not.toBeNull();
+  const pillBox = pill.getBoundingClientRect();
   const headerBox = document.querySelector("[data-chat-header]")!.getBoundingClientRect();
   expect(
     Math.abs(pillBox.left + pillBox.width / 2 - (headerBox.left + headerBox.width / 2)),
   ).toBeLessThan(2);
-  await pill.click();
-  await expect.element(page.getByRole("button", { name: "All bot settings" })).toBeVisible();
-  const settings = document.querySelector<HTMLElement>("[data-bot-header-settings]")!;
-  expect(settings.textContent).toContain("Character Mode");
-  await expect.poll(() => settings.getBoundingClientRect().width).toBeCloseTo(384, 0);
-  const settingsBox = settings.getBoundingClientRect();
-  expect(
-    Math.abs((settingsBox.left + settingsBox.right) / 2 - (pillBox.left + pillBox.right) / 2),
-  ).toBeLessThan(2);
-  const viewport = settings.querySelector<HTMLElement>('[data-slot="popover-viewport"]')!;
-  expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
-  await page.viewport(360, 720);
-  await expect.poll(() => settings.getBoundingClientRect().width).toBeCloseTo(328, 0);
-  expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
-  await page.viewport(1728, 994);
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await expect.poll(() => document.querySelector("[data-bot-header-settings]")).toBeNull();
+  pill.click();
+  expect(page.getByRole("button", { name: "All bot settings" }).query()).toBeNull();
+  expect(document.querySelector("[data-bot-header-settings]")).toBeNull();
+  await expect.element(chat.getByText("kai-chat: question 0")).toBeVisible();
 
   // Hiding the chat gives the character the whole width, composer underneath.
   await page.getByRole("button", { name: "Hide chat" }).click();

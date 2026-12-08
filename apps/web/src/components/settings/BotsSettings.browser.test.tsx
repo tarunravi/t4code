@@ -65,9 +65,12 @@ vi.mock("../../hooks/useSettings", async (importOriginal) => ({
   useUpdatePrimarySettings: () => (patch: ServerSettingsPatch) => mocks.saved.push(patch),
 }));
 
+const local = EnvironmentId.make("local");
+
 const bots: BotCard[] = [
   {
     id: "bot-lumi",
+    environmentId: local,
     handle: "lumi",
     name: "Lumi",
     main: true,
@@ -86,6 +89,7 @@ const bots: BotCard[] = [
   },
   {
     id: "bot-kai",
+    environmentId: local,
     handle: "kai",
     name: "Kai",
     main: false,

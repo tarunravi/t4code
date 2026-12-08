@@ -680,7 +680,7 @@ function ThreadSettingsSessionProvider(
       setStagedPrompt(null);
     }
     if (option.explicitAccount) {
-      setPendingPrompt(null);
+      setStagedPrompt(null);
       setPendingModel({
         ...option,
         selection: props.restoreSelection?.(option.selection) ?? option.selection,

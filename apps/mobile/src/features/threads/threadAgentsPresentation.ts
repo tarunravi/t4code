@@ -19,6 +19,16 @@ import { m, type MessageResolver } from "../../i18n/messages";
 
 export type SubagentRowTone = "working" | "completed" | "failed" | "stopped";
 
+export function orderAgentsSheetRows<T extends Pick<OrchestrationV2Subagent, "status">>(
+  subagents: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  return copySorted(
+    subagents,
+    (left, right) =>
+      Number(isActiveSubagentStatus(right.status)) - Number(isActiveSubagentStatus(left.status)),
+  );
+}
+
 export interface SubagentRowPresentation {
   readonly title: string;
   readonly detail: string | null;

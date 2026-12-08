@@ -281,7 +281,7 @@ describe("ProviderAccountsSection", () => {
     const toggle = page.getByRole("switch", { name: "Pool Antigravity accounts" });
     await expect.element(toggle).not.toBeChecked();
     await expect
-      .element(page.getByText(/a new thread runs on the account picked in the model picker/))
+      .element(page.getByText(/a new thread runs on an account that offers the model/))
       .toBeVisible();
     await expect
       .element(page.getByRole("combobox", { name: "Billed from for Gemini Hydrogen" }))

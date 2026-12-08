@@ -28,6 +28,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsRow } from "../settings/components/SettingsRow";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { BotConnectorsSection } from "./BotConnectorsSection";
 import { BotMascot } from "./BotMascot";
 
 export type BotSettingsParams = {
@@ -52,10 +53,9 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
 
   if (!bot) {
     return (
-      <SettingsScreen title={gt("Bot settings")}>
+      <SettingsScreen title={gt`Bot settings`}>
         <AppText className="px-5 py-4 text-foreground-muted">
-          {roster.error ??
-            (roster.isPending ? gt("Loading…") : gt("This bot is no longer available."))}
+          {roster.error ?? (roster.isPending ? gt`Loading…` : gt`This bot is no longer available.`)}
         </AppText>
       </SettingsScreen>
     );
@@ -67,18 +67,15 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
   const modelLabel = (model: BotModel) =>
     modelOptionForSelection(options, model)?.label ?? model.model;
   const defaultLabel = defaultModel
-    ? gt("Uses default ({model})", { model: modelLabel(defaultModel) })
-    : gt("Uses default");
+    ? gt`Uses default (${{ model: modelLabel(defaultModel) }})`
+    : gt`Uses default`;
   const effective = bot.effectiveModel;
   const modelValue =
     preferred === null
       ? defaultLabel
       : effective !== undefined &&
           (preferred.instanceId !== effective.instanceId || preferred.model !== effective.model)
-        ? gt("Preferred model: {preferred}. Effective model: {effective}.", {
-            preferred: modelLabel(preferred),
-            effective: modelLabel(effective),
-          })
+        ? gt`Preferred model: ${{ preferred: modelLabel(preferred) }}. Effective model: ${{ effective: modelLabel(effective) }}.`
         : modelLabel(preferred);
   const disabled = !canWrite || pending;
   const target = { environmentId, input: { handle } };
@@ -98,7 +95,7 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
       roster.refresh();
       if (navigation.isFocused()) navigation.goBack();
     } else if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(gt("Could not save the bot model"));
+      Dialog.alert(gt`Could not save the bot model`);
     }
   };
 
@@ -111,7 +108,7 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
       roster.refresh();
       if (navigation.isFocused()) navigation.goBack();
     } else if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(gt("Could not delete bot"));
+      Dialog.alert(gt`Could not delete bot`);
     }
   };
 
@@ -128,13 +125,13 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
   }
 
   return (
-    <SettingsScreen title={gt("Bot settings")}>
+    <SettingsScreen title={gt`Bot settings`}>
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic" className="flex-1">
         <View className="gap-6 px-4 py-4">
           <View
             accessible
             accessibilityRole="header"
-            accessibilityLabel={bot.main ? gt("{name}, main bot", { name: bot.name }) : bot.name}
+            accessibilityLabel={bot.main ? gt`${{ name: bot.name }}, main bot` : bot.name}
             className="flex-row items-center gap-3 px-2"
           >
             <BotMascot bot={bot} />
@@ -148,7 +145,7 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
           <SettingsSection>
             <SettingsRow
               icon="brain"
-              label={gt("Model")}
+              label={gt`Model`}
               value={modelValue}
               valuePosition="below"
               disabled={disabled}
@@ -159,20 +156,24 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
               }
             />
           </SettingsSection>
+          <BotConnectorsSection
+            environmentId={environmentId}
+            handle={handle}
+            botName={bot.name}
+            canWrite={canWrite}
+          />
           <SettingsSection>
             <ListActionRow
-              label={gt("Delete bot")}
+              label={gt`Delete bot`}
               icon="trash"
               tone="danger"
               disabled={!canWrite}
               loading={pending}
               onPress={() =>
                 Dialog.confirm({
-                  title: gt("Delete {name}?", { name: bot.name }),
-                  message: gt(
-                    "This removes the bot from your list. Its chats and memory are kept.",
-                  ),
-                  confirmText: gt("Delete bot"),
+                  title: gt`Delete ${{ name: bot.name }}?`,
+                  message: gt`This removes the bot from your list. Its chats and memory are kept.`,
+                  confirmText: gt`Delete bot`,
                   destructive: true,
                   onConfirm: () => void deleteBot(),
                 })
@@ -197,8 +198,8 @@ function BotModelPicker(props: {
   const search = {
     value: query,
     onChangeText: setQuery,
-    placeholder: gt("Find a model"),
-    clearAccessibilityLabel: gt("Clear model search"),
+    placeholder: gt`Find a model`,
+    clearAccessibilityLabel: gt`Clear model search`,
     mode: "inline" as const,
     compactToolbar: true,
   };
@@ -213,7 +214,7 @@ function BotModelPicker(props: {
   );
 
   return (
-    <SettingsScreen title={gt("Model")} search={search}>
+    <SettingsScreen title={gt`Model`} search={search}>
       <LegendList
         renderScrollComponent={NativeScrollView}
         data={models}
@@ -242,7 +243,7 @@ function BotModelPicker(props: {
         }
         ListEmptyComponent={
           <AppText className="p-4 text-center text-foreground-muted">
-            {gt("No matching models")}
+            {gt`No matching models`}
           </AppText>
         }
         renderItem={({ item, index }) => (

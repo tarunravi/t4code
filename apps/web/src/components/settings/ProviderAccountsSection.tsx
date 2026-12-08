@@ -234,8 +234,8 @@ export function ProviderAccountsSection({
               <p className="px-4 pt-3 text-xs text-muted-foreground">
                 {!pooled ? (
                   <T>
-                    With All accounts, a new thread runs on the account picked in the model picker.
-                    A specific account always runs the model.
+                    With All accounts, a new thread runs on an account that offers the model. A
+                    specific account always runs the model.
                   </T>
                 ) : failsOver ? (
                   <T>

@@ -1,16 +1,55 @@
 import { useAtomValue } from "@effect/atom-react";
-import { botModelDefaultsKey, isBotHelperThread } from "@t3tools/client-runtime/state/models";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { BotComputerSummary } from "@t3tools/bots/computer";
+import {
+  presentConnectors,
+  type BotConnector,
+  type BotConnectorWrite,
+  type EmailConnectResponse,
+  type EmailProviderId,
+} from "@t3tools/bots/connectors";
 import type { BotCharacterId, NewBotInput } from "@t3tools/bots/settings";
+import { executeConnectedEnvironmentHttpRequest } from "@t3tools/client-runtime/state/environmentHttpAuth";
+import { botModelDefaultsKey, isBotHelperThread } from "@t3tools/client-runtime/state/models";
+import {
+  createEnvironmentCommand,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  type EnvironmentId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { Atom } from "effect/reactivity";
+import * as Schema from "effect/Schema";
+import { msg } from "gt-react";
 import { useEffect, useSyncExternalStore } from "react";
 
-import { fetchPrimaryEnvironment } from "~/environments/primary/primaryFetch";
-import { resolvePrimaryEnvironmentHttpUrl } from "~/environments/primary/target";
+import { m } from "~/i18n/messages";
+
+import { connectionAtomRuntime } from "~/connection/runtime";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import {
+  readPrimaryEnvironmentId,
+  useConnectedEnvironmentIds,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "~/state/environments";
+import { environmentSummaries } from "~/state/presentation";
 import { primaryServerConfigAtom } from "~/state/server";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
+
+import { botCreateCall, type BotHttpCall, type BotMachineChoice } from "./botMachines.ts";
+import type { BotModelRef } from "./botModels.ts";
+
+export type { BotMachineChoice } from "./botMachines.ts";
+export { botsOnMachine, resolveOpenBot, showMachineControl } from "./botMachines.ts";
 
 export interface BotCard {
   readonly id: string;
+  readonly environmentId: EnvironmentId;
   readonly handle: string;
   readonly name: string;
   readonly main: boolean;
@@ -19,10 +58,10 @@ export interface BotCard {
   readonly characterState: "idle" | "thinking" | "speaking" | "error";
   readonly modelPath: string | null;
   readonly configuredModelPath?: string | null;
-  readonly preferredModel?: { readonly instanceId: string; readonly model: string } | null;
+  readonly preferredModel?: BotModelRef | null;
   /** The model the bot's threads run on now, and the one it would get without its own. */
-  readonly effectiveModel?: { readonly instanceId: string; readonly model: string };
-  readonly defaultModel?: { readonly instanceId: string; readonly model: string };
+  readonly effectiveModel?: BotModelRef;
+  readonly defaultModel?: BotModelRef;
   readonly coreScriptUrl: string | null;
   readonly sealed: boolean;
   readonly dailyTokenCap: number | null;
@@ -37,11 +76,136 @@ export interface BotCard {
   /** Whether the desktop pet shows this bot (resolved), and the stored choice (null follows Character Mode). */
   readonly pet?: boolean;
   readonly configuredPet?: boolean | null;
+  /** Computer status from the bot list. Null when the bot has no computer. */
+  readonly computer?: BotComputerSummary | null;
+}
+
+const decodeBotComputer = Schema.decodeUnknownExit(Schema.NullOr(BotComputerSummary));
+
+function readBotCard(value: unknown, environmentId: EnvironmentId): BotCard | null {
+  if (typeof value !== "object" || value === null) return null;
+  const card = value as Omit<BotCard, "environmentId"> & { readonly computer?: unknown };
+  const decoded = decodeBotComputer(card.computer ?? null);
+  return {
+    ...card,
+    environmentId,
+    computer: decoded._tag === "Success" ? decoded.value : null,
+  };
+}
+
+export type BotHttpResult = {
+  readonly ok: boolean;
+  readonly json: unknown;
+  readonly error: string | null;
+};
+
+/**
+ * One bots request on a connected machine. The URL callback runs before the
+ * fetch, and that same string is what gets signed, so a relay proof matches.
+ * The body stays the JSON the server already accepts: the typed create client
+ * would drop shape and color, and the typed list would drop the rest of the card.
+ */
+const botHttpCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "web:bots:http",
+  execute: (call: BotHttpCall) => {
+    const signed = { url: "" };
+    return executeConnectedEnvironmentHttpRequest({
+      group: "bots",
+      method: call.method,
+      url: (urls) => {
+        const handle = "handle" in call.endpoint ? call.endpoint.handle : "";
+        const params = { handle };
+        switch (call.endpoint.kind) {
+          case "collection":
+            signed.url = call.method === "POST" ? urls.create() : urls.list();
+            break;
+          case "connectors":
+            signed.url =
+              call.method === "POST"
+                ? urls.writeConnector({ params })
+                : urls.connectors({ params });
+            break;
+          case "email":
+            signed.url = urls.connectEmail({ params });
+            break;
+          case "bot":
+            signed.url =
+              call.method === "DELETE" ? urls.archive({ params }) : urls.updateSettings({ params });
+            break;
+        }
+        return signed.url;
+      },
+      timeoutMs: 8_000,
+      request: ({ headers }) =>
+        Effect.promise(async (): Promise<BotHttpResult> => {
+          try {
+            const requestHeaders = new Headers();
+            if (headers.authorization !== undefined) {
+              requestHeaders.set("authorization", headers.authorization);
+            }
+            if (headers.dpop !== undefined) requestHeaders.set("dpop", headers.dpop);
+            if (call.body !== undefined) requestHeaders.set("content-type", "application/json");
+            const response = await fetch(signed.url, {
+              method: call.method,
+              headers: requestHeaders,
+              body: call.body === undefined ? undefined : JSON.stringify(call.body),
+              credentials: headers.authorization === undefined ? "include" : "omit",
+            });
+            const json = (await response.json().catch(() => null)) as unknown;
+            if (!response.ok) {
+              const message =
+                typeof json === "object" &&
+                json !== null &&
+                "error" in json &&
+                typeof json.error === "string"
+                  ? json.error
+                  : `${response.status} ${response.statusText}`;
+              return { ok: false, json, error: message };
+            }
+            return { ok: true, json, error: null };
+          } catch (cause) {
+            return {
+              ok: false,
+              json: null,
+              error: cause instanceof Error ? cause.message : String(cause),
+            };
+          }
+        }),
+    });
+  },
+});
+
+async function connectedBotHttp(call: BotHttpCall): Promise<BotHttpResult> {
+  try {
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      botHttpCommand,
+      { environmentId: call.environmentId, input: call },
+      { reportFailure: false, reportDefect: false },
+    );
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      return {
+        ok: false,
+        json: null,
+        error: failure instanceof Error ? failure.message : String(failure),
+      };
+    }
+    return result.value;
+  } catch (cause) {
+    return {
+      ok: false,
+      json: null,
+      error: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
 }
 
 let cards: readonly BotCard[] = [];
+const cardsByEnvironment = new Map<string, readonly BotCard[]>();
 const listeners = new Set<() => void>();
 let loading: Promise<void> | null = null;
+let generation = 0;
 let lastModelDefaults: string | undefined;
 const botModelDefaultsAtom = Atom.map(primaryServerConfigAtom, (config) =>
   botModelDefaultsKey(config?.settings),
@@ -51,21 +215,69 @@ function emit() {
   for (const listener of listeners) listener();
 }
 
-/** Reloads the bot list, for example after the bot defaults changed the models it shows. */
+function publish(ids: readonly string[]) {
+  cards = ids.flatMap((id) => cardsByEnvironment.get(id) ?? []);
+  emit();
+}
+
+/** Connected machines the user can read. This Mac is included once it is known. */
+function loadTargets(): readonly EnvironmentId[] {
+  const connected = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+  const primaryId = readPrimaryEnvironmentId();
+  const pool = connected.length > 0 ? connected : primaryId === null ? [] : [primaryId];
+  const readable = pool.filter(
+    (id) => id === primaryId || readEnvironmentScope(id, AuthOrchestrationReadScope),
+  );
+  if (readable.length > 0) return readable;
+  return primaryId === null ? [] : [primaryId];
+}
+
+function remember(bot: BotCard) {
+  const existing = cardsByEnvironment.get(bot.environmentId) ?? [];
+  cardsByEnvironment.set(bot.environmentId, [
+    ...existing.filter((item) => item.handle !== bot.handle),
+    bot,
+  ]);
+}
+
+async function fetchBotList(environmentId: EnvironmentId): Promise<readonly BotCard[] | null> {
+  const result = await connectedBotHttp({
+    environmentId,
+    method: "GET",
+    endpoint: { kind: "collection" },
+  });
+  if (!result.ok) return null;
+  const bots = (result.json as { readonly bots?: unknown } | null)?.bots;
+  if (!Array.isArray(bots)) return null;
+  return bots.flatMap((bot) => {
+    const card = readBotCard(bot, environmentId);
+    return card === null ? [] : [card];
+  });
+}
+
+/** Reloads bots from every connected machine the user can read. */
 export function loadBotRegistry(options?: { readonly refresh?: boolean }): Promise<void> {
-  if (loading !== null) return options?.refresh ? loading.then(() => loadBotRegistry()) : loading;
+  void options;
+  if (loading !== null) return loading.then(() => loadBotRegistry());
+  const ticket = ++generation;
   loading = (async () => {
     try {
-      const response = await fetchPrimaryEnvironment(
-        resolvePrimaryEnvironmentHttpUrl("/api/bots"),
-        {},
+      const ids = loadTargets();
+      const next = await Promise.all(
+        ids.map(async (environmentId) => {
+          const bots = await fetchBotList(environmentId);
+          return [environmentId, bots] as const;
+        }),
       );
-      if (!response.ok) return;
-      const body = (await response.json()) as { bots?: BotCard[] };
-      cards = body.bots ?? [];
-      emit();
-    } catch {
-      return;
+      if (ticket !== generation) return;
+      const alive = new Set<string>(ids);
+      for (const id of cardsByEnvironment.keys()) {
+        if (!alive.has(id)) cardsByEnvironment.delete(id);
+      }
+      for (const [environmentId, bots] of next) {
+        if (bots !== null) cardsByEnvironment.set(environmentId, bots);
+      }
+      publish(ids);
     } finally {
       loading = null;
     }
@@ -74,7 +286,7 @@ export function loadBotRegistry(options?: { readonly refresh?: boolean }): Promi
 }
 
 export interface BotSettingsInput {
-  readonly preferredModel?: { readonly instanceId: string; readonly model: string } | null;
+  readonly preferredModel?: BotModelRef | null;
   readonly dailyTokenCap?: number | null;
   readonly modelPath?: string | null;
   readonly main?: true;
@@ -85,24 +297,29 @@ export interface BotSettingsInput {
   readonly pet?: boolean | null;
 }
 
-/** `PATCH /api/bots/<handle>`. Resolves to an error message, or null when saved. */
+function resolveEnvironment(handle: string, environmentId?: EnvironmentId): EnvironmentId | null {
+  if (environmentId !== undefined) return environmentId;
+  const matches = cards.filter((bot) => bot.handle === handle);
+  if (matches.length === 1) return matches[0]?.environmentId ?? null;
+  return readPrimaryEnvironmentId();
+}
+
+/** `PATCH /api/bots/<handle>` on the bot's machine. Resolves to an error message, or null when saved. */
 export async function saveBotSettings(
   handle: string,
   settings: BotSettingsInput,
+  environmentId?: EnvironmentId,
 ): Promise<string | null> {
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return m(msg`No machine is connected.`);
   try {
-    const response = await fetchPrimaryEnvironment(
-      resolvePrimaryEnvironmentHttpUrl(`/api/bots/${encodeURIComponent(handle)}`),
-      {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(settings),
-      },
-    );
-    if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { error?: string } | null;
-      return body?.error ?? `${response.status} ${response.statusText}`;
-    }
+    const result = await connectedBotHttp({
+      environmentId: target,
+      method: "PATCH",
+      endpoint: { kind: "bot", handle },
+      body: settings,
+    });
+    if (!result.ok) return result.error ?? m(msg`The bot was not saved.`);
     await loadBotRegistry();
     return null;
   } catch (error) {
@@ -110,39 +327,119 @@ export async function saveBotSettings(
   }
 }
 
-export async function archiveBot(handle: string): Promise<boolean> {
-  const response = await fetchPrimaryEnvironment(
-    resolvePrimaryEnvironmentHttpUrl(`/api/bots/${encodeURIComponent(handle)}`),
-    { method: "DELETE" },
-  ).catch(() => null);
-  if (!response?.ok) return false;
-  await loadBotRegistry({ refresh: true });
-  if (cards.some((bot) => bot.handle === handle)) {
-    cards = cards.filter((bot) => bot.handle !== handle);
-    emit();
-  }
+export async function archiveBot(handle: string, environmentId?: EnvironmentId): Promise<boolean> {
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return false;
+  const result = await connectedBotHttp({
+    environmentId: target,
+    method: "DELETE",
+    endpoint: { kind: "bot", handle },
+  });
+  if (!result.ok) return false;
+  cardsByEnvironment.set(
+    target,
+    (cardsByEnvironment.get(target) ?? []).filter((bot) => bot.handle !== handle),
+  );
+  publish(loadTargets());
+  await loadBotRegistry();
   return true;
 }
 
-/** `POST /api/bots`. Resolves to the new bot, or an error message. */
+/** `GET /api/bots/<handle>/connectors` on the bot's machine. Null when the list could not be loaded. */
+export async function loadBotConnectors(
+  handle: string,
+  environmentId?: EnvironmentId,
+): Promise<readonly BotConnector[] | null> {
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return null;
+  const result = await connectedBotHttp({
+    environmentId: target,
+    method: "GET",
+    endpoint: { kind: "connectors", handle },
+  });
+  if (!result.ok) return null;
+  const connectors = (result.json as { readonly connectors?: BotConnector[] } | null)?.connectors;
+  return presentConnectors(connectors ?? []);
+}
+
+/** `POST /api/bots/<handle>/connectors` on the bot's machine. The same row the settings page reads back. */
+export async function writeBotConnector(
+  handle: string,
+  write: BotConnectorWrite,
+  environmentId?: EnvironmentId,
+): Promise<{ readonly connectors: readonly BotConnector[] } | { readonly error: string }> {
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return { error: m(msg`No machine is connected.`) };
+  const result = await connectedBotHttp({
+    environmentId: target,
+    method: "POST",
+    endpoint: { kind: "connectors", handle },
+    body: write,
+  });
+  if (!result.ok) return { error: result.error ?? m(msg`The connectors were not saved.`) };
+  const connectors = (result.json as { readonly connectors?: BotConnector[] } | null)?.connectors;
+  if (connectors === undefined) return { error: m(msg`The connectors were not saved.`) };
+  return { connectors: presentConnectors(connectors) };
+}
+
+function emailConnectFallback(): EmailConnectResponse {
+  return {
+    ok: false,
+    connected: false,
+    error: m(msg`This connection needs a Google or Microsoft app. The mailbox stays disconnected.`),
+  };
+}
+
+/** `POST /api/bots/<handle>/connectors/email` on the bot's machine. Never marks the mailbox connected. */
+export async function startBotEmailConnect(
+  handle: string,
+  provider: EmailProviderId,
+  environmentId?: EnvironmentId,
+): Promise<EmailConnectResponse> {
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return emailConnectFallback();
+  try {
+    const result = await connectedBotHttp({
+      environmentId: target,
+      method: "POST",
+      endpoint: { kind: "email", handle },
+      body: { provider },
+    });
+    const body = result.json as Partial<EmailConnectResponse> | null;
+    if (
+      body?.ok === true &&
+      body.connected === false &&
+      typeof body.authorizationUrl === "string"
+    ) {
+      return { ok: true, connected: false, authorizationUrl: body.authorizationUrl };
+    }
+    if (body?.ok === false && body.connected === false && typeof body.error === "string") {
+      return { ok: false, connected: false, error: body.error };
+    }
+    return emailConnectFallback();
+  } catch {
+    return emailConnectFallback();
+  }
+}
+
+/** `POST /api/bots` on the chosen machine. Resolves to the new bot, or an error message. */
 export async function createBot(
   input: NewBotInput,
+  environmentId: EnvironmentId,
+  transport: (call: BotHttpCall) => Promise<BotHttpResult> = connectedBotHttp,
 ): Promise<{ readonly bot: BotCard } | { readonly error: string }> {
   try {
-    const response = await fetchPrimaryEnvironment(resolvePrimaryEnvironmentHttpUrl("/api/bots"), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    });
-    const body = (await response.json().catch(() => null)) as {
-      bot?: BotCard;
-      error?: string;
-    } | null;
-    if (!response.ok || body?.bot === undefined) {
-      return { error: body?.error ?? `${response.status} ${response.statusText}` };
+    const result = await transport(botCreateCall(environmentId, input));
+    if (!result.ok) return { error: result.error ?? m(msg`The bot was not created.`) };
+    const bot = readBotCard((result.json as { readonly bot?: unknown } | null)?.bot, environmentId);
+    if (bot === null) return { error: m(msg`The bot was not created.`) };
+    if (transport === connectedBotHttp) {
+      remember(bot);
+      const ids = loadTargets();
+      publish(ids.includes(environmentId) ? ids : [...ids, environmentId]);
+      await loadBotRegistry();
     }
-    await loadBotRegistry();
-    return { bot: body.bot };
+    return { bot };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
@@ -159,8 +456,35 @@ export function subscribeBotRegistry(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Connected machines, and the ones this user may create a bot on. */
+export function useBotMachines(): {
+  readonly connected: readonly BotMachineChoice[];
+  readonly writable: readonly BotMachineChoice[];
+} {
+  const { environments } = useEnvironments();
+  const connectedIds = useConnectedEnvironmentIds();
+  const connectedSet = new Set<EnvironmentId>(connectedIds);
+  const listed = environments.filter((environment) => connectedSet.has(environment.environmentId));
+  const writableIds = useEnvironmentsWithScope(listed, AuthSettingsWriteScope);
+  const connected = listed.map((environment) => ({
+    environmentId: environment.environmentId,
+    label: environment.label,
+  }));
+  return {
+    connected,
+    writable: connected.filter((environment) => writableIds.has(environment.environmentId)),
+  };
+}
+
 export function useBotRegistry(): readonly BotCard[] {
+  const primaryId = usePrimaryEnvironmentId();
+  const connectedIds = useConnectedEnvironmentIds();
+  const readable = useEnvironmentsWithScope(
+    connectedIds.map((environmentId) => ({ environmentId })),
+    AuthOrchestrationReadScope,
+  );
   const modelDefaults = useAtomValue(botModelDefaultsAtom);
+  const loadKey = connectedIds.filter((id) => id === primaryId || readable.has(id)).join("\n");
   const snapshot = useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
@@ -169,10 +493,11 @@ export function useBotRegistry(): readonly BotCard[] {
     () => cards,
     () => cards,
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the bot list from the server
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads bots from every connected machine
   useEffect(() => {
-    void loadBotRegistry();
-  }, []);
+    // loadKey changes when a machine connects or its read scope arrives.
+    if (loadKey.length >= 0) void loadBotRegistry();
+  }, [loadKey]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- live server settings invalidate the shared HTTP bot registry
   useEffect(() => {
     if (modelDefaults === "" || lastModelDefaults === modelDefaults) return;
@@ -185,11 +510,20 @@ export function useBotRegistry(): readonly BotCard[] {
 
 export function botForThread(
   bots: readonly BotCard[],
-  thread: Pick<OrchestrationV2ThreadShell, "id" | "managedByBotId" | "lineage" | "delegatedFrom">,
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "id" | "managedByBotId" | "lineage" | "delegatedFrom"
+  > & {
+    readonly environmentId?: EnvironmentId;
+  },
 ): BotCard | null {
   if (isBotHelperThread(thread)) return null;
+  const scoped =
+    thread.environmentId === undefined
+      ? bots
+      : bots.filter((bot) => bot.environmentId === thread.environmentId);
   return (
-    bots.find((bot) =>
+    scoped.find((bot) =>
       thread.managedByBotId === undefined
         ? bot.threadId === thread.id
         : bot.id === thread.managedByBotId,

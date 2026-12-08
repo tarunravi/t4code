@@ -604,6 +604,9 @@ export const layer = Api.make(
                   })
                 : Effect.void,
             ),
+            Effect.andThen(
+              HostRequests.HostRequests.pipe(Effect.flatMap((requests) => requests.pruneExpired)),
+            ),
             Effect.catchCause((cause) =>
               Cause.hasInterrupts(cause)
                 ? Effect.interrupt

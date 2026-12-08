@@ -10,6 +10,14 @@ import {
   type BotComputerSpacePolicyError,
   type BotComputerToolError,
 } from "@t3tools/bots/computer";
+import {
+  EMAIL_OAUTH_CLIENT_SECRETS,
+  emailOAuthClientFromPair,
+  emailProviderOf,
+  parseConnectorWrite,
+  presentConnectors,
+  startEmailConnect,
+} from "@t3tools/bots/connectors";
 import { parseBotHttpPath } from "@t3tools/bots/httpPath";
 import { normalizeColor, normalizeShape } from "@t3tools/bots/look";
 import { botPetEnabled, parseBotSettingsPatch, parseNewBotInput } from "@t3tools/bots/settings";
@@ -28,6 +36,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BotAvatarFiles from "./BotAvatarFiles.ts";
 import * as BotRuntime from "./BotRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -35,6 +44,18 @@ import * as BotStore from "./BotStore.ts";
 import * as BotVoice from "./BotVoice.ts";
 import * as BotComputerService from "./computer/BotComputerService.ts";
 import * as BotComputerViewerProxy from "./computer/BotComputerViewerProxy.ts";
+
+const publishedModel = (selection: {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+}) => ({
+  instanceId: selection.instanceId,
+  model: selection.model,
+  ...(selection.options === undefined || selection.options.length === 0
+    ? {}
+    : { options: selection.options }),
+});
 
 /** The bot card, with the model its threads run on now and the one the bot defaults give it. */
 export const presentBot = Effect.fn("BotHttp.presentBot")(function* (bot: BotStore.StoredBot) {
@@ -46,9 +67,9 @@ export const presentBot = Effect.fn("BotHttp.presentBot")(function* (bot: BotSto
       : yield* BotRuntime.botModelSelection({ preferredModel: null }, settings);
   return {
     ...botCard(bot),
-    effectiveModel: { instanceId: effective.instanceId, model: effective.model },
+    effectiveModel: publishedModel(effective),
     /** What the bot runs on without a model of its own. */
-    defaultModel: { instanceId: fallback.instanceId, model: fallback.model },
+    defaultModel: publishedModel(fallback),
     computer: yield* computerSummary(bot),
   };
 });
@@ -162,11 +183,18 @@ const handle = Effect.gen(function* () {
   if (route.kind === "bot") {
     return yield* HttpServerResponse.json({ bot: yield* presentBot(bot) }, { headers: NO_STORE });
   }
+  if (route.kind === "connectors") {
+    return yield* HttpServerResponse.json(
+      { connectors: presentConnectors(yield* store.listConnectors(bot.id)) },
+      { headers: NO_STORE },
+    );
+  }
   if (
     route.kind === "threads" ||
     route.kind === "speech" ||
     route.kind === "transcribe" ||
-    route.kind === "avatar-error"
+    route.kind === "avatar-error" ||
+    route.kind === "email-connect"
   ) {
     return HttpServerResponse.text("Use POST.", {
       status: 405,
@@ -583,6 +611,62 @@ const createThread = Effect.gen(function* () {
   const route = parseBotHttpPath(url.split("?", 1)[0] ?? url);
   if (session._tag === "None") {
     return unauthorized;
+  }
+  if (route?.kind === "email-connect") {
+    if (!session.value.scopes.includes(AuthSettingsWriteScope)) return unauthorized;
+    const store = yield* BotStore.BotStore;
+    const bot = yield* store.getByHandle(route.handle);
+    if (bot === null) {
+      return HttpServerResponse.text("Not Found", { status: 404, headers: NO_STORE });
+    }
+    const body = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
+    const requested = emailProviderOf(body);
+    if (!requested.ok) {
+      return yield* HttpServerResponse.json(requested, { status: 400, headers: NO_STORE });
+    }
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const names = EMAIL_OAUTH_CLIENT_SECRETS[requested.provider];
+    const readSecret = (name: string) =>
+      secrets.get(name).pipe(
+        Effect.map((value) =>
+          Option.isNone(value) || value.value.byteLength === 0
+            ? null
+            : new TextDecoder().decode(value.value),
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+    const client = emailOAuthClientFromPair(
+      yield* readSecret(names.clientId),
+      yield* readSecret(names.redirectUri),
+    );
+    const started = startEmailConnect(requested.provider, client);
+    // The authorization URL is not a grant. The connector row stays untouched.
+    return yield* HttpServerResponse.json(started, {
+      status: started.ok ? 200 : 400,
+      headers: NO_STORE,
+    });
+  }
+  if (route?.kind === "connectors") {
+    if (!session.value.scopes.includes(AuthSettingsWriteScope)) return unauthorized;
+    const store = yield* BotStore.BotStore;
+    const bot = yield* store.getByHandle(route.handle);
+    if (bot === null) {
+      return HttpServerResponse.text("Not Found", { status: 404, headers: NO_STORE });
+    }
+    const body = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
+    const existing = yield* store.listConnectors(bot.id);
+    const parsed = parseConnectorWrite(body, existing);
+    if (!parsed.ok) {
+      return yield* HttpServerResponse.json(
+        { error: parsed.error },
+        { status: 400, headers: NO_STORE },
+      );
+    }
+    yield* store.saveConnector(bot.id, parsed.row);
+    return yield* HttpServerResponse.json(
+      { connectors: presentConnectors(yield* store.listConnectors(bot.id)) },
+      { headers: NO_STORE },
+    );
   }
   if (route?.kind === "computer") {
     if (!COMPUTER_POST_ACTIONS.has(route.action as never)) {

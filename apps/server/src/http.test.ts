@@ -187,6 +187,40 @@ describe("browser API CORS", () => {
     }
   });
 
+  it("accepts authenticated browser preflights for deleting a bot", async () => {
+    const layerRoute = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const router = yield* HttpRouter.HttpRouter;
+        yield* router.add("DELETE", "/api/bots/test", HttpServerResponse.empty());
+      }),
+    );
+    const layerApp = Layer.merge(layerRoute, ServerHttp.layerBrowserApiCors).pipe(
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "http-cors-test-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+
+    try {
+      const response = await handler(
+        new Request("https://backend.example/api/bots/test", {
+          method: "OPTIONS",
+          headers: {
+            origin: "https://app.t3.codes",
+            "access-control-request-method": "DELETE",
+            "access-control-request-headers": ["authorization", "dpop"].join(", "),
+          },
+        }),
+      );
+      expect(response.status).toBe(204);
+      expect(response.headers.get("access-control-allow-origin")).toBe("*");
+      expect(response.headers.get("access-control-allow-methods")?.split(/,\s*/)).toContain(
+        "DELETE",
+      );
+    } finally {
+      await dispose();
+    }
+  });
+
   it("allows originless desktop requests in dev mode while still rejecting disallowed browser origins", async () => {
     const layerRoute = Layer.effectDiscard(
       Effect.gen(function* () {

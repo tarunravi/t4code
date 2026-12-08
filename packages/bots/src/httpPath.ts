@@ -15,7 +15,9 @@ export type BotHttpRoute =
       /** Path under the viewer mount, "" for the mount root. */
       readonly rest: string;
     }
-  | { readonly kind: "avatar-error"; readonly handle: string };
+  | { readonly kind: "avatar-error"; readonly handle: string }
+  | { readonly kind: "connectors"; readonly handle: string }
+  | { readonly kind: "email-connect"; readonly handle: string };
 
 /** Phase-1 `/api/bots/:bot/computer/*` actions the parser recognizes. */
 export type BotComputerHttpAction =
@@ -92,6 +94,14 @@ export function parseBotHttpPath(pathname: string): BotHttpRoute | null {
   }
   const mcp = /^\/api\/bots\/([^/]+)\/mcp$/u.exec(path);
   if (mcp?.[1] !== undefined && HANDLE.test(mcp[1])) return { kind: "mcp", handle: mcp[1] };
+  const emailConnect = /^\/api\/bots\/([^/]+)\/connectors\/email\/?$/u.exec(path);
+  if (emailConnect?.[1] !== undefined && HANDLE.test(emailConnect[1])) {
+    return { kind: "email-connect", handle: emailConnect[1] };
+  }
+  const connectors = /^\/api\/bots\/([^/]+)\/connectors\/?$/u.exec(path);
+  if (connectors?.[1] !== undefined) {
+    return HANDLE.test(connectors[1]) ? { kind: "connectors", handle: connectors[1] } : null;
+  }
   const action = /^\/api\/bots\/([^/]+)\/(threads|speech|transcribe|avatar-error)$/u.exec(path);
   if (action?.[1] !== undefined && HANDLE.test(action[1])) {
     const kind = action[2] as "threads" | "speech" | "transcribe" | "avatar-error";

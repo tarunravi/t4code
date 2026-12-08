@@ -26,7 +26,7 @@ import { AppText } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
-import type { ThreadFeedActivity } from "../../lib/threadActivity";
+import type { ThreadFeedActivity } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useQuietThreadShell } from "../../state/entities";
 import { copyPromptLink } from "../prompt-links/prompt-link-actions";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
@@ -136,16 +136,16 @@ export function UserBubbleMenu(props: {
   }
   const linkText = replaceComposerContextReferences(props.text, (reference) => reference.label);
   const actions: CompactBubbleAction[] = [
-    { id: "copy-message", title: gt("Copy message"), image: "doc.on.doc" },
+    { id: "copy-message", title: gt`Copy message`, image: "doc.on.doc" },
     ...(linkText.length <= PROMPT_LINK_MAX_PROMPT_LENGTH
-      ? [{ id: "copy-prompt-link", title: gt("Copy prompt link"), image: "link" }]
+      ? [{ id: "copy-prompt-link", title: gt`Copy prompt link`, image: "link" }]
       : []),
   ];
   return (
     <CompactBubbleMenu
       actions={actions}
       accessibilityLabel={props.text}
-      accessibilityHint={gt("Long press for message actions")}
+      accessibilityHint={gt`Long press for message actions`}
       onAction={(id) => {
         if (id === "copy-message") {
           if (props.contextCopy === undefined) copyTextWithHaptic(props.text);
@@ -192,7 +192,7 @@ function BotCreditLine(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={props.accessibilityLabel}
-        accessibilityHint={gt("Opens the conversation between the two bots.")}
+        accessibilityHint={gt`Opens the conversation between the two bots.`}
         className="min-h-[44px] max-w-full min-w-[44px] flex-row items-center gap-1.5 rounded-full px-3 py-1.5 active:bg-subtle"
         onPress={props.onPress}
       >
@@ -215,19 +215,19 @@ function BotMessagedLine(props: {
 }) {
   const gt = useGT();
   const { exchange } = props;
-  const target = exchangeFace(props.bots, exchange, gt("Bot"));
+  const target = exchangeFace(props.bots, exchange, gt`Bot`);
   const status =
     exchange.state === "running"
-      ? gt("Waiting for a reply")
+      ? gt`Waiting for a reply`
       : exchange.state === "failed"
-        ? gt("No reply")
-        : gt("Replied", { $context: "bot message status" });
+        ? gt`No reply`
+        : gt({ context: "bot message status" })`Replied`;
   return (
     <BotCreditLine
-      lead={gt("Messaged", { $context: "a bot sent another bot a message" })}
+      lead={gt({ context: "a bot sent another bot a message" })`Messaged`}
       bot={target}
       state={exchange.state}
-      accessibilityLabel={gt("Messaged {name}. {status}.", { name: target.name, status })}
+      accessibilityLabel={gt`Messaged ${{ name: target.name }}. ${{ status }}.`}
       onPress={props.onOpen}
     />
   );
@@ -291,10 +291,10 @@ export function BotInboundMessage(props: {
   return (
     <View className="mb-2 gap-1">
       <BotCreditLine
-        lead={gt("Message from", { $context: "a message another bot sent" })}
+        lead={gt({ context: "a message another bot sent" })`Message from`}
         bot={sender}
         state="done"
-        accessibilityLabel={gt("Message from {name}", { name: sender.name })}
+        accessibilityLabel={gt`Message from ${{ name: sender.name }}`}
         onPress={() => scope.openSide({ kind: "received", senderBotId: sender.id })}
       />
       <View className="items-start">
@@ -318,12 +318,12 @@ export function BotInboundMessage(props: {
 export function BotWorkingMascot() {
   const gt = useGT();
   const scope = useBotChatScope();
-  return <BotMascot bot={faceOf(scope?.bot, gt("This bot"))} size={24} working />;
+  return <BotMascot bot={faceOf(scope?.bot, gt`This bot`)} size={24} working />;
 }
 
 export function BotThinkingRow(props: { readonly label?: string; readonly minHeight: number }) {
   const gt = useGT();
-  const label = props.label ?? gt("Thinking");
+  const label = props.label ?? gt`Thinking`;
   return (
     <View
       accessible

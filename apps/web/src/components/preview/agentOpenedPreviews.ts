@@ -350,6 +350,17 @@ export function shouldWatchEnvironmentDevices(
   );
 }
 
+export function shouldWatchEnvironmentDevices(
+  config: ServerConfig | undefined,
+  hasFloatingDevice: boolean,
+): boolean {
+  return (
+    hasFloatingDevice ||
+    (config?.settings.enableDeviceSupport === true &&
+      config.settings.enableAgentDeviceAccess === true)
+  );
+}
+
 function watchEnvironmentDevices(environmentId: EnvironmentId): () => void {
   return appAtomRegistry.subscribe(
     deviceEnvironment.state({ environmentId, input: {} }),

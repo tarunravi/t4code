@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Bot ids are random UUIDs, not a filesystem API.
 import * as NodeCrypto from "node:crypto";
 
+import type { BotConnector } from "@t3tools/bots/connectors";
 import { admitTokens } from "@t3tools/bots/policy";
 import { BOT_CHARACTER_IDS } from "@t3tools/bots/settings";
 import type { BotComputerControlState, BotComputerPendingTakeover } from "@t3tools/bots/computer";
@@ -39,7 +40,15 @@ export const StoredBot = Schema.Struct({
   rolePrompt: Schema.String,
   main: Schema.Boolean,
   character: Schema.Literals(BOT_CHARACTER_IDS),
-  preferredModel: Schema.NullOr(Schema.Struct({ instanceId: Schema.String, model: Schema.String })),
+  preferredModel: Schema.NullOr(
+    Schema.Struct({
+      instanceId: Schema.String,
+      model: Schema.String,
+      options: Schema.optional(
+        Schema.Array(Schema.Struct({ id: Schema.Literal("fastMode"), value: Schema.Boolean })),
+      ),
+    }),
+  ),
   mainThreadId: Schema.NullOr(Schema.String),
   projectId: Schema.NullOr(Schema.String),
   memoryRoot: Schema.String,
@@ -121,6 +130,8 @@ export interface StoredBotComputer {
   readonly pendingTakeover: BotComputerPendingTakeover | null;
   /** Thread the human drove from; recorded so a handback continuation can quote it. */
   readonly takeoverThreadId: string | null;
+  /** The one bot chat allowed to act or run a shell. Null when nobody is driving. */
+  readonly driverThreadId: string | null;
   readonly continuationQueued: boolean;
   readonly updatedAt: string;
 }
@@ -139,6 +150,7 @@ interface BotComputerRow {
   readonly takeover_url: string | null;
   readonly takeover_requested_at: string | null;
   readonly takeover_thread_id: string | null;
+  readonly driver_thread_id?: string | null;
   readonly continuation_queued: number;
   readonly updated_at: string;
 }
@@ -168,6 +180,7 @@ const computerFromRow = (row: BotComputerRow): StoredBotComputer => ({
           requestedAt: row.takeover_requested_at ?? row.updated_at,
         },
   takeoverThreadId: row.takeover_thread_id,
+  driverThreadId: row.driver_thread_id ?? null,
   continuationQueued: row.continuation_queued !== 0,
   updatedAt: row.updated_at,
 });
@@ -227,6 +240,12 @@ export class BotStore extends Context.Service<
     readonly list: () => Effect.Effect<ReadonlyArray<StoredBot>, BotStoreError>;
     readonly findByThread: (threadId: string) => Effect.Effect<StoredBot | null, BotStoreError>;
     readonly archive: (handle: string) => Effect.Effect<boolean, BotStoreError>;
+    /** Connector rows for one bot. Built-in defaults with no row are added when listing. */
+    readonly listConnectors: (
+      botId: BotId,
+    ) => Effect.Effect<ReadonlyArray<BotConnector>, BotStoreError>;
+    /** Insert or replace one connector. The row has no token column. */
+    readonly saveConnector: (botId: BotId, row: BotConnector) => Effect.Effect<void, BotStoreError>;
     readonly update: (
       id: BotId,
       patch: Partial<
@@ -312,6 +331,19 @@ export class BotStore extends Context.Service<
     readonly setComputerControlState: (
       botId: BotId,
       controlState: Exclude<BotComputerControlState, "detached">,
+    ) => Effect.Effect<void, BotStoreError>;
+    /**
+     * Claims `threadId` as the driver when nobody else holds it. False when
+     * another thread already does; the caller reads that thread and refuses.
+     */
+    readonly claimComputerDriver: (
+      botId: BotId,
+      threadId: string,
+    ) => Effect.Effect<boolean, BotStoreError>;
+    /** Sets or clears the driving thread. A rebind also clears it. */
+    readonly setComputerDriver: (
+      botId: BotId,
+      threadId: string | null,
     ) => Effect.Effect<void, BotStoreError>;
     /** Set or clear the pending help request (`null` clears every takeover_* column). */
     readonly setComputerTakeover: (
@@ -462,6 +494,7 @@ const make = Effect.gen(function* () {
       // An archived bot must not hold a computer: its Space frees up for a
       // live bot to reattach instead of answering OwnedElsewhere forever.
       yield* unbindComputer(bot.id);
+      yield* sql`DELETE FROM bot_connectors WHERE bot_id = ${bot.id}`;
       if (bot.main) {
         const remaining = yield* list();
         const next = remaining[0];
@@ -720,6 +753,7 @@ const make = Effect.gen(function* () {
           takeover_url = NULL,
           takeover_requested_at = NULL,
           takeover_thread_id = NULL,
+          driver_thread_id = NULL,
           continuation_queued = 0,
           updated_at = ${now}
       `.pipe(Effect.mapError(fail("bind a computer")));
@@ -740,6 +774,31 @@ const make = Effect.gen(function* () {
         UPDATE bot_computers SET control_state = ${controlState}, updated_at = ${now}
         WHERE bot_id = ${botId}
       `.pipe(Effect.mapError(fail("update computer state")));
+  });
+
+  const claimComputerDriver = Effect.fn("BotStore.claimComputerDriver")(function* (
+    botId: BotId,
+    threadId: string,
+  ) {
+    const now = yield* nowIso();
+    const rows = yield* sql<{ readonly bot_id: string }>`
+        UPDATE bot_computers SET driver_thread_id = ${threadId}, updated_at = ${now}
+        WHERE bot_id = ${botId}
+          AND (driver_thread_id IS NULL OR driver_thread_id = ${threadId})
+        RETURNING bot_id
+      `.pipe(Effect.mapError(fail("claim a computer driver")));
+    return rows.length > 0;
+  });
+
+  const setComputerDriver = Effect.fn("BotStore.setComputerDriver")(function* (
+    botId: BotId,
+    threadId: string | null,
+  ) {
+    const now = yield* nowIso();
+    yield* sql`
+        UPDATE bot_computers SET driver_thread_id = ${threadId}, updated_at = ${now}
+        WHERE bot_id = ${botId}
+      `.pipe(Effect.mapError(fail("set a computer driver")));
   });
 
   const setComputerTakeover = Effect.fn("BotStore.setComputerTakeover")(function* (
@@ -780,6 +839,49 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.mapError(fail("rearm a computer continuation")));
   });
 
+  const listConnectors = Effect.fn("BotStore.listConnectors")(function* (botId: BotId) {
+    const rows = yield* sql<{
+      readonly id: string;
+      readonly name: string;
+      readonly description: string;
+      readonly kind: string;
+      readonly connected: number;
+    }>`
+        SELECT id, name, description, kind, connected
+        FROM bot_connectors
+        WHERE bot_id = ${botId}
+        ORDER BY id
+      `.pipe(Effect.mapError(fail("list connectors")));
+    return rows.flatMap((row): BotConnector[] => {
+      if (row.kind !== "builtin" && row.kind !== "custom") return [];
+      return [
+        {
+          id: row.id,
+          name: row.name,
+          description: row.description,
+          kind: row.kind,
+          connected: Number(row.connected) !== 0,
+        },
+      ];
+    });
+  });
+
+  const saveConnector = Effect.fn("BotStore.saveConnector")(function* (
+    botId: BotId,
+    row: BotConnector,
+  ) {
+    const connected = row.connected ? 1 : 0;
+    yield* sql`
+        INSERT INTO bot_connectors (bot_id, id, name, description, kind, connected)
+        VALUES (${botId}, ${row.id}, ${row.name}, ${row.description}, ${row.kind}, ${connected})
+        ON CONFLICT(bot_id, id) DO UPDATE SET
+          name = ${row.name},
+          description = ${row.description},
+          kind = ${row.kind},
+          connected = ${connected}
+      `.pipe(Effect.mapError(fail("save a connector")));
+  });
+
   return BotStore.of({
     create,
     get,
@@ -809,9 +911,13 @@ const make = Effect.gen(function* () {
     bindComputer,
     unbindComputer,
     setComputerControlState,
+    claimComputerDriver,
+    setComputerDriver,
     setComputerTakeover,
     claimComputerContinuation,
     resetComputerContinuation,
+    listConnectors,
+    saveConnector,
   });
 });
 

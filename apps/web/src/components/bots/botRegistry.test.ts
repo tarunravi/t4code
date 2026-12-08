@@ -1,10 +1,14 @@
-import { BotId, ThreadId } from "@t3tools/contracts";
+import { BotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { botForThread, type BotCard } from "./botRegistry.ts";
+import { botsOnMachine, botCreateCall, resolveOpenBot } from "./botMachines.ts";
+import { botForThread, createBot, type BotCard } from "./botRegistry.ts";
+
+const env = EnvironmentId.make("env-1");
 
 const card = (id: string, threadId: string | null, main: boolean): BotCard => ({
   id,
+  environmentId: env,
   handle: id,
   name: id,
   main,
@@ -47,5 +51,101 @@ describe("botForThread", () => {
         },
       }),
     ).toBeNull();
+  });
+
+  it("does not treat a bot on another machine as this thread's bot", () => {
+    const mac = EnvironmentId.make("mac");
+    const spark = EnvironmentId.make("t1");
+    const bots = [
+      { ...card("grok", "thread-grok", true), environmentId: mac },
+      { ...card("grok", "thread-grok", false), id: "grok-t1", environmentId: spark },
+    ];
+    expect(
+      botForThread(bots, { ...thread("thread-grok", "grok-t1"), environmentId: spark })?.id,
+    ).toBe("grok-t1");
+    expect(botForThread(bots, { ...thread("thread-grok", "grok"), environmentId: mac })?.id).toBe(
+      "grok",
+    );
+  });
+});
+
+describe("bots on a machine", () => {
+  const mac = EnvironmentId.make("mac");
+  const spark = EnvironmentId.make("t1");
+  const bots = [
+    { handle: "grok", environmentId: mac, name: "Grok" },
+    { handle: "grok", environmentId: spark, name: "Grok" },
+    { handle: "dot", environmentId: spark, name: "Dot" },
+  ];
+
+  it("keeps a Mac bot and a T1 bot with the same name", () => {
+    expect(botsOnMachine(bots, null).map((bot) => bot.environmentId)).toEqual([mac, spark, spark]);
+  });
+
+  it("choosing T1 leaves the Mac bot out", () => {
+    expect(botsOnMachine(bots, spark).map((bot) => bot.handle)).toEqual(["grok", "dot"]);
+  });
+
+  it("opens the T1 bot when the link names that machine", () => {
+    expect(resolveOpenBot(bots, { bot: "grok", environment: spark })?.environmentId).toBe(spark);
+  });
+
+  it("does not guess the Mac bot when the name exists twice", () => {
+    expect(resolveOpenBot(bots, { bot: "grok" })).toBeNull();
+  });
+
+  it("still opens a handle that exists on only one machine", () => {
+    expect(resolveOpenBot(bots, { bot: "dot" })?.environmentId).toBe(spark);
+  });
+});
+
+describe("createBot", () => {
+  it("posts the name and look to the chosen machine", async () => {
+    const spark = EnvironmentId.make("t1");
+    const calls: unknown[] = [];
+    const result = await createBot(
+      {
+        name: "Grok",
+        shape: "hex",
+        color: "blue",
+        characterMode: false,
+        character: "custom",
+      },
+      spark,
+      async (call) => {
+        calls.push(call);
+        return {
+          ok: true,
+          error: null,
+          json: {
+            bot: {
+              id: "bot-grok",
+              handle: "grok",
+              name: "Grok",
+              main: false,
+              character: "custom",
+              threadId: "thread-grok",
+              characterState: "idle",
+              modelPath: null,
+              coreScriptUrl: null,
+              sealed: false,
+              dailyTokenCap: null,
+              shape: "hex",
+              color: "blue",
+            },
+          },
+        };
+      },
+    );
+    expect(calls).toEqual([
+      botCreateCall(spark, {
+        name: "Grok",
+        shape: "hex",
+        color: "blue",
+        characterMode: false,
+        character: "custom",
+      }),
+    ]);
+    expect(result).toMatchObject({ bot: { environmentId: spark, handle: "grok", shape: "hex" } });
   });
 });

@@ -13,6 +13,7 @@ import {
   type ServerSettings as ServerSettingsShape,
 } from "@t3tools/contracts";
 import { providerOffersModel } from "@t3tools/shared/accountPooling";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { exhaustedUsageWindow, resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
@@ -34,6 +35,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotDatabase from "./BotDatabase.ts";
+import * as BotComputerService from "./computer/BotComputerService.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { abandonInterruptedMessages } from "./BotMessaging.ts";
 import { BOT_T3_DELEGATION_TOOLS, CLAUDE_NATIVE_DELEGATION_TOOLS } from "./botToolPolicy.ts";
@@ -42,6 +44,7 @@ import * as BotTurnContext from "./BotTurnContext.ts";
 import { recordCompletedTurn } from "./BotUsage.ts";
 import type { TurnTokenCounts } from "@t3tools/bots/policy";
 import { normalizeColor, normalizeShape } from "@t3tools/bots/look";
+import { builtinConnectorRow } from "@t3tools/bots/connectors";
 import { handleFromName, type BotSettingsPatch, type NewBotInput } from "@t3tools/bots/settings";
 import { botMemory, LEGACY_SEEDED_BOT_MODEL, rolePromptForCharacter } from "./mainBot.ts";
 
@@ -229,6 +232,9 @@ export const resolveBotModelSelection = (input: {
           {
             instanceId: ProviderInstanceId.make(bot.preferredModel.instanceId),
             model: bot.preferredModel.model,
+            ...(bot.preferredModel.options === undefined
+              ? {}
+              : { options: bot.preferredModel.options }),
           },
         ]),
     ...(settings.bots.parentModelSelection === null ? [] : [settings.bots.parentModelSelection]),
@@ -436,6 +442,23 @@ export const createBotThread = Effect.fn("BotRuntime.createBotThread")(function*
 const MAX_HANDLE_SUFFIX = 99;
 
 /**
+ * Gives a new bot its one computer when the feature is on. A missing computer
+ * service, a disabled setting, or an unreachable desktop does not fail creation.
+ */
+const ensureBotComputer = Effect.fn("BotRuntime.ensureBotComputer")(function* (
+  bot: BotStore.StoredBot,
+) {
+  const computers = yield* Effect.serviceOption(BotComputerService.BotComputerService);
+  if (computers._tag === "None") return;
+  yield* computers.value.ensure(bot).pipe(
+    Effect.tapCause((cause) =>
+      Effect.logWarning(`${bot.name}'s computer was not attached.`, { cause }),
+    ),
+    Effect.ignore,
+  );
+});
+
+/**
  * Creates a bot from the sidebar or MCP: its character preset on the server's
  * default model, with its own memory directory and thread. The look is normalised
  * like a patch; a missing one stays unset so the bot keeps its seeded fallback.
@@ -467,6 +490,11 @@ export const createBot = Effect.fn("BotRuntime.createBot")(function* (input: New
       })
       .pipe(Effect.catchTags({ BotHandleTakenError: () => Effect.succeed(null) }));
   }
+  for (const id of input.connectors ?? []) {
+    // Email is Gmail or Outlook OAuth. Choosing it at create does not open a mailbox.
+    if (id === "email") continue;
+    yield* store.saveConnector(bot.id, builtinConnectorRow(id, true));
+  }
   yield* writeStarterMemory(bot);
   yield* ensureBotThread(bot).pipe(
     Effect.tapCause((cause) =>
@@ -474,6 +502,7 @@ export const createBot = Effect.fn("BotRuntime.createBot")(function* (input: New
     ),
     Effect.ignore,
   );
+  yield* ensureBotComputer(bot);
   return (yield* store.get(bot.id)) ?? bot;
 });
 
@@ -506,7 +535,8 @@ const syncBotThreadModels = Effect.fn("BotRuntime.syncBotThreadModels")(function
     const thread = yield* orchestrator.findThread(threadId);
     if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) continue;
     const current = thread.modelSelection;
-    if (current?.instanceId === next.instanceId && current.model === next.model) continue;
+    // Same id can still change speed: Grok 4.7 Fast is grok-4.7 with fastMode.
+    if (current !== undefined && modelSelectionsEqual(current, next)) continue;
     yield* orchestrator.dispatch({
       type: "thread.model-selection.set",
       commandId: CommandId.make(`bot-model:${threadId}:${stamp}`),
@@ -531,10 +561,18 @@ export const updateBotSettings = Effect.fn("BotRuntime.updateBotSettings")(funct
     ...(color === undefined ? {} : { color: color && normalizeColor(color, bot.handle).id }),
   });
   if (updated === null) return null;
+  const fastModeOf = (
+    model: {
+      readonly options?:
+        | ReadonlyArray<{ readonly id: string; readonly value: unknown }>
+        | undefined;
+    } | null,
+  ) => model?.options?.find((option) => option.id === "fastMode")?.value;
   const changedModel =
     patch.preferredModel !== undefined &&
     (patch.preferredModel?.instanceId !== bot.preferredModel?.instanceId ||
-      patch.preferredModel?.model !== bot.preferredModel?.model);
+      patch.preferredModel?.model !== bot.preferredModel?.model ||
+      fastModeOf(patch.preferredModel) !== fastModeOf(bot.preferredModel));
   if (changedModel) yield* store.writeJsonSetting(preferredModelEditedKey(bot.id), true);
   if (patch.preferredModel !== undefined) yield* syncBotThreadModels(updated);
   return updated;
@@ -617,6 +655,54 @@ export function billableTurnUsage(turn: ProviderTurnPayload): TurnTokenCounts | 
   };
 }
 
+const LIVE_THREAD_STATUSES: ReadonlySet<string> = new Set([
+  "queued",
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+  "rolled_back",
+]);
+
+/**
+ * Drops the driving thread once its run is no longer live. A help episode
+ * keeps the driver so handback resumes that chat. `finishedRunId` covers the
+ * moment a terminal run event arrives before the shell projection catches up.
+ */
+export const releaseComputerDriverIfIdle = Effect.fn("BotRuntime.releaseComputerDriverIfIdle")(
+  function* (threadId: ThreadId, finishedRunId?: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const store = yield* BotStore.BotStore;
+    const shell = yield* orchestrator
+      .getThreadShell(threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell === null || shell.managedByBotId === undefined) return false;
+    const staleFinishedRun = finishedRunId !== undefined && shell.activeRunId === finishedRunId;
+    const live = shell.activeRunId !== null || LIVE_THREAD_STATUSES.has(shell.status);
+    const gone = shell.deletedAt !== null && shell.deletedAt !== undefined;
+    if (!gone && live && !staleFinishedRun) return false;
+    const binding = yield* store
+      .computer(shell.managedByBotId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (
+      binding === null ||
+      binding.driverThreadId !== threadId ||
+      binding.controlState !== "ready"
+    ) {
+      return false;
+    }
+    yield* store.setComputerDriver(shell.managedByBotId, null);
+    return true;
+  },
+);
+
 const billTurn = Effect.fn("BotRuntime.billTurn")(function* (
   event: Extract<OrchestrationV2DomainEvent, { readonly type: "provider-turn.updated" }>,
 ) {
@@ -648,7 +734,14 @@ const observeCompletedTurns = Effect.fn("BotRuntime.observeCompletedTurns")(func
             ),
             Effect.ignore,
           )
-        : Effect.void,
+        : event.type === "run.updated" && TERMINAL_RUN_STATUSES.has(event.payload.status)
+          ? releaseComputerDriverIfIdle(event.payload.threadId, event.payload.id).pipe(
+              Effect.tapCause((cause) =>
+                Effect.logWarning("Could not release the bot computer driver.", { cause }),
+              ),
+              Effect.ignore,
+            )
+          : Effect.void,
     ).pipe(
       Effect.tapCause((cause) => Effect.logWarning("The bot token listener stopped.", { cause })),
       Effect.ignore,

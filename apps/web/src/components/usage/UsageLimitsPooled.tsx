@@ -685,7 +685,7 @@ function PoolHeading({
     distinctName ??
     (driver === "antigravity" && instanceId && !email
       ? instanceId === driver
-        ? gt("Primary account")
+        ? gt`Primary account`
         : instanceId
       : null);
   return (
@@ -701,10 +701,9 @@ function PoolHeading({
       {label}
       {summaryCount !== undefined ? (
         <span className="truncate font-normal text-muted-foreground">
-          {gt("All accounts · {count}", {
-            count: summaryCount,
-            $context: "limits summed over every account of a provider",
-          })}
+          {gt({
+            context: "limits summed over every account of a provider",
+          })`All accounts · ${{ count: summaryCount }}`}
         </span>
       ) : null}
       {accountName ? (
@@ -714,9 +713,9 @@ function PoolHeading({
       {email && hasIndividualLimitPools(driver) ? (
         <RedactedSensitiveText
           value={email}
-          ariaLabel={gt("Toggle account email visibility")}
-          revealTooltip={gt("Click to reveal email")}
-          hideTooltip={gt("Click to hide email")}
+          ariaLabel={gt`Toggle account email visibility`}
+          revealTooltip={gt`Click to reveal email`}
+          hideTooltip={gt`Click to hide email`}
           className="truncate font-normal"
         />
       ) : null}

@@ -218,11 +218,11 @@ export function BotStage(props: {
 
   if (!active) return null;
   const status = speaking
-    ? gt("Speaking")
+    ? gt`Speaking`
     : hearing
-      ? gt("Listening to you")
+      ? gt`Listening to you`
       : mic === "recording"
-        ? gt("Hearing you")
+        ? gt`Hearing you`
         : statusText(gt, pose, activity);
 
   const toggleHandsFree = async () => {
@@ -245,9 +245,7 @@ export function BotStage(props: {
       )}
       style={character ? { paddingBottom: props.bottomInset ?? 0 } : undefined}
       aria-label={
-        character
-          ? gt("{name}'s character", { name: bot.name })
-          : gt("{name} voice mode", { name: bot.name })
+        character ? gt`${{ name: bot.name }}'s character` : gt`${{ name: bot.name }} voice mode`
       }
       data-bot-stage={mode}
     >
@@ -260,7 +258,7 @@ export function BotStage(props: {
       </div>
       <div
         role="toolbar"
-        aria-label={gt("{name} voice controls", { name: bot.name })}
+        aria-label={gt`${{ name: bot.name }} voice controls`}
         className={cn(
           "absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-border/60 bg-background/70 p-1 shadow-sm backdrop-blur-md transition-opacity duration-200 motion-reduce:transition-none",
           micLive
@@ -276,10 +274,8 @@ export function BotStage(props: {
           variant={mic === "recording" ? "secondary" : "ghost-muted"}
           size="icon-sm"
           aria-pressed={mic === "recording"}
-          aria-label={
-            mic === "recording" && !handsFree ? gt("Release to send") : gt("Hold to talk")
-          }
-          title={gt("Hold to talk")}
+          aria-label={mic === "recording" && !handsFree ? gt`Release to send` : gt`Hold to talk`}
+          title={gt`Hold to talk`}
           data-bot-push-to-talk
           onPointerDown={(event) => {
             event.preventDefault();
@@ -296,8 +292,8 @@ export function BotStage(props: {
           variant={handsFree ? "secondary" : "ghost-muted"}
           size="icon-sm"
           aria-pressed={handsFree}
-          aria-label={gt("Hands-free")}
-          title={gt("Hands-free")}
+          aria-label={gt`Hands-free`}
+          title={gt`Hands-free`}
           data-bot-hands-free
           onClick={() => void toggleHandsFree()}
         >
@@ -308,15 +304,9 @@ export function BotStage(props: {
           size="icon-sm"
           aria-pressed={speakReplies}
           aria-label={
-            speakReplies
-              ? gt("Mute {name}", { name: bot.name })
-              : gt("Unmute {name}", { name: bot.name })
+            speakReplies ? gt`Mute ${{ name: bot.name }}` : gt`Unmute ${{ name: bot.name }}`
           }
-          title={
-            speakReplies
-              ? gt("Mute {name}", { name: bot.name })
-              : gt("Unmute {name}", { name: bot.name })
-          }
+          title={speakReplies ? gt`Mute ${{ name: bot.name }}` : gt`Unmute ${{ name: bot.name }}`}
           onClick={() => {
             unlockAudio();
             setSpeakReplies(!speakReplies);
@@ -330,8 +320,8 @@ export function BotStage(props: {
             variant="ghost-muted"
             size="icon-sm"
             aria-pressed={props.chatShown === true}
-            aria-label={props.chatShown === true ? gt("Hide chat") : gt("Show chat")}
-            title={props.chatShown === true ? gt("Hide chat") : gt("Show chat")}
+            aria-label={props.chatShown === true ? gt`Hide chat` : gt`Show chat`}
+            title={props.chatShown === true ? gt`Hide chat` : gt`Show chat`}
             data-bot-stage-chat-toggle
             onClick={() => setCharacterChat(props.chatShown !== true)}
           >
@@ -341,8 +331,8 @@ export function BotStage(props: {
           <Button
             variant="ghost-muted"
             size="icon-sm"
-            aria-label={gt("Show chat")}
-            title={gt("Show chat")}
+            aria-label={gt`Show chat`}
+            title={gt`Show chat`}
             onClick={() => setVoiceMode(false)}
           >
             <MessageSquareText />

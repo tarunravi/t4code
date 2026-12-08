@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Context from "effect/Context";
 
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as BotStore from "../BotStore.ts";
@@ -50,6 +51,12 @@ export class BotComputerService extends Context.Service<
     /** T3-managed Spaces only, for the attach/rejoin picker. */
     readonly spaces: Effect.Effect<ReadonlyArray<BotComputerSpaceSummary>, ServiceError>;
     readonly snapshot: (bot: Bot) => Effect.Effect<BotComputerSnapshot, ServiceError>;
+    /**
+     * One Space for a bot that does not have one yet. An existing binding is
+     * kept. When computers are disabled this does nothing. When cua is down
+     * the bot is left unbound and the snapshot says the computer is unavailable.
+     */
+    readonly ensure: (bot: Bot) => Effect.Effect<BotComputerSnapshot | null, ServiceError>;
     /** Idempotent: an existing binding returns the current snapshot. */
     readonly attach: (
       bot: Bot,
@@ -80,12 +87,13 @@ export class BotComputerService extends Context.Service<
     readonly act: (
       bot: Bot,
       actions: ReadonlyArray<BotComputerAction>,
-      safety?: { readonly description?: string },
+      safety?: { readonly description?: string; readonly threadId?: string },
     ) => Effect.Effect<ReadonlyArray<BotComputerActionResult>, ServiceError>;
     readonly shell: (
       bot: Bot,
       command: string,
       timeoutSeconds?: number,
+      threadId?: string,
     ) => Effect.Effect<{ readonly ok: boolean; readonly output?: string }, ServiceError>;
     /** Bot asks for human help; non-blocking, bot stops computer calls after. */
     readonly requestTakeover: (
@@ -378,6 +386,27 @@ const make = Effect.gen(function* () {
     return yield* snapshot(bot);
   });
 
+  /**
+   * Attaches the bot's one Space when computers are on and none is bound.
+   * Cua being unreachable is recorded on the snapshot and does not fail:
+   * creating a bot must not wait on the desktop.
+   */
+  const ensure = Effect.fn("BotComputerService.ensure")(function* (bot: Bot) {
+    const settings = yield* computerSettings;
+    if ((settings?.enabled ?? true) !== true) return null;
+    const existing = yield* store.computer(bot.id);
+    if (existing !== null) return yield* snapshot(bot);
+    const status = yield* adapter.isAvailable;
+    if (!status.ok) {
+      yield* Effect.logWarning("Bot computer was not attached because cua is unavailable.", {
+        botId: bot.id,
+        reason: status.reason ?? "cua unavailable",
+      });
+      return yield* snapshot(bot);
+    }
+    return yield* attach(bot);
+  });
+
   const detach = Effect.fn("BotComputerService.detach")(function* (bot: Bot) {
     yield* requireEnabled;
     const binding = yield* store.computer(bot.id);
@@ -463,6 +492,59 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const threadLabel = Effect.fn("BotComputerService.threadLabel")(function* (threadId: string) {
+    const shell = yield* threads
+      .getThreadShell(ThreadId.make(threadId))
+      .pipe(Effect.orElseSucceed(() => null));
+    const title = shell?.title?.trim();
+    if (title !== undefined && title.length > 0 && title !== threadId) {
+      return `${title} (${threadId})`;
+    }
+    return threadId;
+  });
+
+  /**
+   * The first act or shell claims the computer. A helper thread never claims
+   * it. A second chat of the same bot is refused with the busy thread's name.
+   * Callers with no thread do not claim a driver. Act and shell stay fenced
+   * on control state either way.
+   */
+  const requireDriver = Effect.fn("BotComputerService.requireDriver")(function* (
+    bot: Bot,
+    binding: BotStore.StoredBotComputer,
+    explicitThreadId: string | undefined,
+  ) {
+    const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+    const caller =
+      explicitThreadId !== undefined && explicitThreadId.length > 0
+        ? { threadId: explicitThreadId, subagent: false }
+        : scope._tag === "Some" && scope.value.thread !== undefined
+          ? {
+              threadId: scope.value.thread.threadId,
+              subagent: scope.value.thread.subagent === true,
+            }
+          : null;
+    if (caller === null) return;
+    if (caller.subagent) {
+      return yield* new BotComputerSpacePolicyError({
+        spaceId: binding.spaceId,
+        reason: "A helper thread cannot drive this computer.",
+      });
+    }
+    const lock = yield* (yield* controlFor(bot, binding)).snapshot;
+    if (lock.controlState !== "ready") {
+      return yield* new BotComputerNotReadyError({ controlState: lock.controlState });
+    }
+    const claimed = yield* store.claimComputerDriver(bot.id, caller.threadId);
+    if (claimed) return;
+    const holder = (yield* store.computer(bot.id))?.driverThreadId ?? "another thread";
+    const label = holder === "another thread" ? holder : yield* threadLabel(holder);
+    return yield* new BotComputerSpacePolicyError({
+      spaceId: binding.spaceId,
+      reason: `Your computer is in use in ${label}.`,
+    });
+  });
+
   const observe = Effect.fn("BotComputerService.observe")(function* (bot: Bot) {
     yield* requireEnabled;
     const { binding, control } = yield* fencedBinding(bot);
@@ -472,10 +554,11 @@ const make = Effect.gen(function* () {
   const act = Effect.fn("BotComputerService.act")(function* (
     bot: Bot,
     actions: ReadonlyArray<BotComputerAction>,
-    safety?: { readonly description?: string },
+    safety?: { readonly description?: string; readonly threadId?: string },
   ) {
     yield* requireEnabled;
     const { binding, control } = yield* fencedBinding(bot);
+    yield* requireDriver(bot, binding, safety?.threadId);
     const results: BotComputerActionResult[] = [];
     for (const action of actions) {
       results.push(
@@ -492,9 +575,11 @@ const make = Effect.gen(function* () {
     bot: Bot,
     command: string,
     timeoutSeconds?: number,
+    threadId?: string,
   ) {
     yield* requireEnabled;
     const { binding, control } = yield* fencedBinding(bot);
+    yield* requireDriver(bot, binding, threadId);
     return yield* withSpaceId(
       binding.spaceId,
       control.fenced(adapter.shell(binding.spaceId, command, timeoutSeconds)),
@@ -549,8 +634,9 @@ const make = Effect.gen(function* () {
     bot: Bot,
     note: string | undefined,
     pending: BotComputerPendingTakeover | null,
+    driverThreadId: string | null,
   ) {
-    const threadId = bot.mainThreadId;
+    const threadId = driverThreadId ?? bot.mainThreadId;
     if (threadId === null) {
       yield* Effect.logWarning("Bot has no thread; computer handback could not resume it.", {
         botId: bot.id,
@@ -635,8 +721,9 @@ const make = Effect.gen(function* () {
     yield* withSpaceId(binding.spaceId, control.handBack);
     yield* persistState(bot.id, binding)("ready");
     if (pending !== null || input?.note !== undefined) {
-      yield* enqueueContinuation(bot, input?.note, pending);
+      yield* enqueueContinuation(bot, input?.note, pending, before?.driverThreadId ?? null);
     }
+    yield* store.setComputerDriver(bot.id, null);
     yield* store.setComputerTakeover(bot.id, null);
     return yield* snapshot(bot);
   });
@@ -649,11 +736,13 @@ const make = Effect.gen(function* () {
     const { binding, control } = yield* fencedBinding(bot);
     yield* withSpaceId(binding.spaceId, control.cancelAwaitingHelp);
     yield* persistState(bot.id, binding)("ready");
-    const pending = (yield* store.computer(bot.id))?.pendingTakeover ?? null;
+    const current = yield* store.computer(bot.id);
+    const pending = current?.pendingTakeover ?? null;
     yield* store.setComputerTakeover(bot.id, null);
     if (input?.note !== undefined) {
-      yield* enqueueContinuation(bot, input.note, pending);
+      yield* enqueueContinuation(bot, input.note, pending, current?.driverThreadId ?? null);
     }
+    yield* store.setComputerDriver(bot.id, null);
     return yield* snapshot(bot);
   });
 
@@ -683,12 +772,22 @@ const make = Effect.gen(function* () {
       Effect.forEach(
         bindings,
         (binding) =>
-          binding.controlState === "human_control"
-            ? store.setComputerControlState(
-                binding.botId,
-                binding.pendingTakeover === null ? "ready" : "awaiting_help",
-              )
-            : Effect.void,
+          Effect.gen(function* () {
+            const next =
+              binding.controlState === "human_control"
+                ? binding.pendingTakeover === null
+                  ? "ready"
+                  : "awaiting_help"
+                : binding.controlState;
+            if (next !== binding.controlState) {
+              yield* store.setComputerControlState(binding.botId, next);
+            }
+            // A restart ends the run that was driving. A help episode keeps its
+            // driver so the later handback resumes that chat.
+            if (next === "ready" && binding.driverThreadId !== null) {
+              yield* store.setComputerDriver(binding.botId, null);
+            }
+          }),
         { concurrency: "unbounded", discard: true },
       ),
     ),
@@ -701,6 +800,7 @@ const make = Effect.gen(function* () {
     availability: adapter.isAvailable,
     spaces,
     snapshot,
+    ensure,
     attach,
     detach,
     power,

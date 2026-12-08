@@ -12,7 +12,17 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker.tsx";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME, SettingsRow } from "../settings/settingsLayout.tsx";
 import { BotLookPicker } from "./BotLookPicker.tsx";
 import { BotMascot } from "./BotMascot.tsx";
-import { sameBotModel, useBotModelChoices, type BotModelRef } from "./botModels.ts";
+import { BotModelSpeed } from "./BotModelSpeed.tsx";
+import {
+  botFastMode,
+  modelOffersFastMode,
+  sameBotModel,
+  sameBotModelSetting,
+  selectBotModel,
+  selectBotSpeed,
+  useBotModelChoices,
+  type BotModelRef,
+} from "./botModels.ts";
 import { saveBotSettings, type BotCard } from "./botRegistry.ts";
 
 const toggleRowClassName =
@@ -50,15 +60,18 @@ export function BotSettingsForm(props: {
 
   const defaultModel = bot.defaultModel ?? (bot.preferredModel ? null : bot.effectiveModel) ?? null;
   const defaultLabel = defaultModel
-    ? gt("Uses default ({model})", { model: choices.label(defaultModel) })
-    : gt("Uses default");
+    ? gt`Uses default (${{ model: choices.label(defaultModel) }})`
+    : gt`Uses default`;
   const shownModel = preferred ?? defaultModel ?? choices.pickerStart;
+  const offersFast =
+    shownModel !== null &&
+    modelOffersFastMode(choices.entryFor(shownModel)?.models ?? [], shownModel.model);
   const fallbackLabel =
     preferred !== null &&
     sameBotModel(preferred, bot.preferredModel ?? null) &&
     bot.effectiveModel !== undefined &&
     !sameBotModel(preferred, bot.effectiveModel)
-      ? gt("Effective model: {model}", { model: choices.label(bot.effectiveModel) })
+      ? gt`Effective model: ${{ model: choices.label(bot.effectiveModel) }}`
       : undefined;
   const fieldClassName = cn("w-full min-w-0", page && "@min-[32rem]/settings-row:w-56");
   const field = (title: string, control: ReactNode, description?: string) =>
@@ -71,28 +84,34 @@ export function BotSettingsForm(props: {
         {description === undefined ? null : <p className="text-muted-foreground">{description}</p>}
       </div>
     );
-  const capTitle = gt("Daily token cap");
-  const pathTitle = gt("Avatar model path");
-  const voiceTitle = gt("Voice");
+  const capTitle = gt`Daily token cap`;
+  const pathTitle = gt`Avatar model path`;
+  const voiceTitle = gt`Voice`;
 
   const save = async () => {
     const trimmedCap = cap.trim();
     const parsedCap = trimmedCap === "" ? null : Number(trimmedCap);
     if (parsedCap !== null && (!Number.isInteger(parsedCap) || parsedCap < 0)) {
-      setError(gt("The daily cap is a whole number of tokens."));
+      setError(gt`The daily cap is a whole number of tokens.`);
       return;
     }
     setSaving(true);
-    const failure = await saveBotSettings(bot.handle, {
-      ...(sameBotModel(preferred, bot.preferredModel ?? null) ? {} : { preferredModel: preferred }),
-      dailyTokenCap: parsedCap,
-      modelPath: modelPath.trim() === "" ? null : modelPath.trim(),
-      voice: voice.trim() === "" ? null : voice.trim().toLowerCase(),
-      ...(shape === bot.shape ? {} : { shape }),
-      ...(color === bot.color ? {} : { color }),
-      ...(characterMode === (bot.characterMode === true) ? {} : { characterMode }),
-      ...(pet === (bot.configuredPet ?? null) ? {} : { pet }),
-    });
+    const failure = await saveBotSettings(
+      bot.handle,
+      {
+        ...(sameBotModelSetting(preferred, bot.preferredModel ?? null)
+          ? {}
+          : { preferredModel: preferred }),
+        dailyTokenCap: parsedCap,
+        modelPath: modelPath.trim() === "" ? null : modelPath.trim(),
+        voice: voice.trim() === "" ? null : voice.trim().toLowerCase(),
+        ...(shape === bot.shape ? {} : { shape }),
+        ...(color === bot.color ? {} : { color }),
+        ...(characterMode === (bot.characterMode === true) ? {} : { characterMode }),
+        ...(pet === (bot.configuredPet ?? null) ? {} : { pet }),
+      },
+      bot.environmentId,
+    );
     setSaving(false);
     if (failure !== null) {
       setError(failure);
@@ -107,13 +126,13 @@ export function BotSettingsForm(props: {
         "min-w-0 divide-y divide-border/50 wrap-anywhere",
         page ? "text-sm" : "text-xs",
       )}
-      aria-label={gt("{name} settings", { name: bot.name })}
+      aria-label={gt`${{ name: bot.name }} settings`}
       onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}
     >
-      <SettingsRow title={gt("Appearance")} className={page ? "pb-3" : "px-4 pb-3 [&_h3]:text-xs"}>
+      <SettingsRow title={gt`Appearance`} className={page ? "pb-3" : "px-4 pb-3 [&_h3]:text-xs"}>
         <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
           <BotMascot shape={shape} color={color} size={36} working={props.working ?? false} />
           <BotLookPicker
@@ -125,10 +144,10 @@ export function BotSettingsForm(props: {
         </div>
       </SettingsRow>
       {field(
-        gt("Model"),
+        gt`Model`,
         <div className={cn(fieldClassName, "flex flex-col gap-1.5")}>
           {shownModel === null ? (
-            <span className="text-muted-foreground">{gt("No providers available")}</span>
+            <span className="text-muted-foreground">{gt`No providers available`}</span>
           ) : (
             <ProviderModelPicker
               environmentId={choices.environmentId}
@@ -144,9 +163,27 @@ export function BotSettingsForm(props: {
                 "h-7.5 w-full rounded-md px-2.5 text-start text-xs sm:max-w-none sm:text-xs",
               )}
               triggerSuffix={<ChevronDownIcon aria-hidden data-composer-control-chevron />}
-              triggerAriaLabel={gt("{name}'s model", { name: bot.name })}
+              triggerAriaLabel={gt`${{ name: bot.name }}'s model`}
               {...(preferred === null ? { triggerLabel: defaultLabel } : {})}
-              onInstanceModelChange={(instanceId, model) => setPreferred({ instanceId, model })}
+              onInstanceModelChange={(instanceId, model) =>
+                setPreferred(
+                  selectBotModel(
+                    preferred,
+                    shownModel,
+                    { instanceId, model },
+                    modelOffersFastMode(
+                      choices.entryFor({ instanceId, model })?.models ?? [],
+                      model,
+                    ),
+                  ),
+                )
+              }
+            />
+          )}
+          {shownModel === null || !offersFast ? null : (
+            <BotModelSpeed
+              fast={botFastMode(preferred ?? shownModel)}
+              onChange={(fast) => setPreferred(selectBotSpeed(preferred, shownModel, fast))}
             />
           )}
           {preferred === null ? null : (
@@ -157,7 +194,7 @@ export function BotSettingsForm(props: {
               className="self-end"
               onClick={() => setPreferred(null)}
             >
-              {gt("Use default")}
+              {gt`Use default`}
             </Button>
           )}
         </div>,
@@ -171,7 +208,7 @@ export function BotSettingsForm(props: {
           aria-label={capTitle}
           inputMode="numeric"
           value={cap}
-          placeholder={gt("No cap")}
+          placeholder={gt`No cap`}
           onChange={(event) => setCap(event.currentTarget.value)}
         />,
       )}
@@ -198,27 +235,23 @@ export function BotSettingsForm(props: {
         />,
       )}
       <SettingsRow
-        title={gt("Character Mode")}
-        description={gt("Opens {name} with the character in the middle and the chat beside it.", {
-          name: bot.name,
-        })}
+        title={gt`Character Mode`}
+        description={gt`Opens ${{ name: bot.name }} with the character in the middle and the chat beside it.`}
         className={page ? undefined : toggleRowClassName}
         control={
           <Switch
             size="sm"
             checked={characterMode}
             onCheckedChange={(checked) => setCharacterMode(Boolean(checked))}
-            aria-label={gt("Character Mode")}
+            aria-label={gt`Character Mode`}
             data-bot-character-mode
           />
         }
       />
       {desktop ? (
         <SettingsRow
-          title={gt("Desktop pet")}
-          description={gt("Shows {name} on your desktop while you are away from this chat.", {
-            name: bot.name,
-          })}
+          title={gt`Desktop pet`}
+          description={gt`Shows ${{ name: bot.name }} on your desktop while you are away from this chat.`}
           className={page ? undefined : toggleRowClassName}
           control={
             <Switch
@@ -228,7 +261,7 @@ export function BotSettingsForm(props: {
               onCheckedChange={(checked) =>
                 setPet(Boolean(checked) === characterMode ? null : Boolean(checked))
               }
-              aria-label={gt("Desktop pet")}
+              aria-label={gt`Desktop pet`}
               data-bot-pet
             />
           }
@@ -238,10 +271,10 @@ export function BotSettingsForm(props: {
         {error === null ? null : <p className="text-destructive">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button type="button" variant="ghost" size="compact" onClick={props.onDone}>
-            {gt("Cancel")}
+            {gt`Cancel`}
           </Button>
           <Button type="submit" size="compact" disabled={saving}>
-            {gt("Save")}
+            {gt`Save`}
           </Button>
         </div>
       </div>

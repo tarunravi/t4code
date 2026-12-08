@@ -33,6 +33,7 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
+import { BotConnectorsSection } from "./BotConnectorsSection";
 import { useSearchableSetting } from "./settingsSearch";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -92,7 +93,7 @@ function BotDefaultsSection() {
   }) => {
     const shown = props.selection ?? pickerStart;
     if (shown === null) {
-      return <span className="text-sm text-muted-foreground">{gt("No providers available")}</span>;
+      return <span className="text-sm text-muted-foreground">{gt`No providers available`}</span>;
     }
     return (
       <ProviderModelPicker
@@ -139,22 +140,20 @@ function BotDefaultsSection() {
     <SettingsSection {...setting("bot-defaults")}>
       <SettingsRow
         id="bot-parent-model"
-        title={gt("Parent model")}
-        description={gt(
-          "The model bots run on unless a bot picks its own. Empty follows the default model for new threads.",
-        )}
+        title={gt`Parent model`}
+        description={gt`The model bots run on unless a bot picks its own. Empty follows the default model for new threads.`}
         resetAction={
           parent !== null ? (
             <SettingResetButton
-              ariaLabel={gt("Reset bot parent model to default")}
+              ariaLabel={gt`Reset bot parent model to default`}
               onClick={() => save({ ...bots, parentModelSelection: null })}
             />
           ) : null
         }
         control={picker({
           selection: parentShown,
-          ariaLabel: gt("Bot parent model"),
-          ...(parent === null ? { label: gt("Same as new threads") } : {}),
+          ariaLabel: gt`Bot parent model`,
+          ...(parent === null ? { label: gt`Same as new threads` } : {}),
           onPick: (instanceId, model) =>
             save({
               ...bots,
@@ -164,13 +163,11 @@ function BotDefaultsSection() {
       />
       <SettingsRow
         {...setting("bot-fallback-models")}
-        description={gt(
-          "Tried in order when the parent model's provider is unusable or out of usage.",
-        )}
+        description={gt`Tried in order when the parent model's provider is unusable or out of usage.`}
         control={picker({
           selection: null,
-          ariaLabel: gt("Add a bot fallback model"),
-          label: gt("Add fallback"),
+          ariaLabel: gt`Add a bot fallback model`,
+          label: gt`Add fallback`,
           onPick: (instanceId, model) => {
             if (fallbacks.some((entry) => sameBotModel(entry, { instanceId, model }))) return;
             const added: ModelSelection = { instanceId, model };
@@ -182,17 +179,14 @@ function BotDefaultsSection() {
         <SettingsRow
           key={`${entry.instanceId}/${entry.model}`}
           className="ps-8"
-          title={gt("{position}. {model}", {
-            position: index + 1,
-            model: choices.label(entry),
-          })}
+          title={gt`${{ position: index + 1 }}. ${{ model: choices.label(entry) }}`}
           description={choices.entryFor(entry)?.displayName}
           control={
             <div className="flex items-center gap-0.5">
               <Button
                 size="icon-sm"
                 variant="ghost-muted"
-                aria-label={gt("Move {model} up", { model: choices.label(entry) })}
+                aria-label={gt`Move ${{ model: choices.label(entry) }} up`}
                 disabled={index === 0}
                 onClick={() => moveFallback(index, -1)}
               >
@@ -201,7 +195,7 @@ function BotDefaultsSection() {
               <Button
                 size="icon-sm"
                 variant="ghost-muted"
-                aria-label={gt("Move {model} down", { model: choices.label(entry) })}
+                aria-label={gt`Move ${{ model: choices.label(entry) }} down`}
                 disabled={index === fallbacks.length - 1}
                 onClick={() => moveFallback(index, 1)}
               >
@@ -210,7 +204,7 @@ function BotDefaultsSection() {
               <Button
                 size="icon-sm"
                 variant="ghost-muted"
-                aria-label={gt("Remove {model}", { model: choices.label(entry) })}
+                aria-label={gt`Remove ${{ model: choices.label(entry) }}`}
                 onClick={() =>
                   save({
                     ...bots,
@@ -228,10 +222,8 @@ function BotDefaultsSection() {
         {...setting("bot-subagent-models")}
         description={
           allowed === null
-            ? gt("Bots may hand work to any model.")
-            : gt(
-                "Bots may hand work only to these models. Shift-click in the picker to add or remove several.",
-              )
+            ? gt`Bots may hand work to any model.`
+            : gt`Bots may hand work only to these models. Shift-click in the picker to add or remove several.`
         }
         control={
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
@@ -239,8 +231,8 @@ function BotDefaultsSection() {
               ? null
               : picker({
                   selection: allowed[0] ?? null,
-                  ariaLabel: gt("Bot subagent models"),
-                  ...(allowed.length === 0 ? { label: gt("Choose models") } : {}),
+                  ariaLabel: gt`Bot subagent models`,
+                  ...(allowed.length === 0 ? { label: gt`Choose models` } : {}),
                   selectedModels: allowed.map((entry) => ({
                     instanceId: entry.instanceId,
                     model: entry.model,
@@ -251,7 +243,7 @@ function BotDefaultsSection() {
             <Switch
               checked={allowed !== null}
               disabled={!available}
-              aria-label={gt("Restrict bot subagent models")}
+              aria-label={gt`Restrict bot subagent models`}
               onCheckedChange={(restrict) =>
                 save({ ...bots, subagentModels: restrict ? (allowed ?? []) : null })
               }
@@ -271,10 +263,10 @@ function BotListSection({ bots }: { readonly bots: readonly BotCard[] }) {
   const threads = useQuietBotThreadShells();
   return (
     <SettingsSection {...setting("bots")}>
-      {bots.length === 0 ? <SettingsRow title={gt("No bots yet")} /> : null}
+      {bots.length === 0 ? <SettingsRow title={gt`No bots yet`} /> : null}
       {mainFirst(bots).map((bot) => (
         <SettingsRow
-          key={bot.id}
+          key={`${bot.environmentId}:${bot.id}`}
           className="cursor-pointer hover:bg-accent/40"
           onClick={() => void navigate({ to: "/settings/bots", search: { bot: bot.handle } })}
           title={
@@ -288,7 +280,7 @@ function BotListSection({ bots }: { readonly bots: readonly BotCard[] }) {
               {bot.name}
               {bot.main ? (
                 <span className="text-xs font-normal text-muted-foreground">
-                  {gt("Main", { $context: "the main bot" })}
+                  {gt({ context: "the main bot" })`Main`}
                 </span>
               ) : null}
             </span>
@@ -298,7 +290,7 @@ function BotListSection({ bots }: { readonly bots: readonly BotCard[] }) {
             <Button
               size="sm"
               variant="ghost-muted"
-              aria-label={gt("{name} settings", { name: bot.name })}
+              aria-label={gt`${{ name: bot.name }} settings`}
               onClick={(event) => {
                 event.stopPropagation();
                 void navigate({ to: "/settings/bots", search: { bot: bot.handle } });
@@ -319,9 +311,9 @@ function botModelSummary(
   bot: BotCard,
   label: (selection: BotModelRef) => string,
 ): string {
-  if (bot.preferredModel) return gt("Own model: {model}", { model: label(bot.preferredModel) });
+  if (bot.preferredModel) return gt`Own model: ${{ model: label(bot.preferredModel) }}`;
   const fallback = bot.defaultModel ?? bot.effectiveModel;
-  return fallback ? gt("Uses default ({model})", { model: label(fallback) }) : gt("Uses default");
+  return fallback ? gt`Uses default (${{ model: label(fallback) }})` : gt`Uses default`;
 }
 
 function BotDetail({ bot }: { readonly bot: BotCard }) {
@@ -344,7 +336,7 @@ function BotDetail({ bot }: { readonly bot: BotCard }) {
               size="icon-sm"
               variant="ghost-muted"
               className="-ms-2"
-              aria-label={gt("Back to bots")}
+              aria-label={gt`Back to bots`}
               onClick={back}
             >
               <ArrowLeftIcon />
@@ -366,6 +358,12 @@ function BotDetail({ bot }: { readonly bot: BotCard }) {
           onDone={back}
         />
       </SettingsSection>
+      <BotConnectorsSection
+        key={`${bot.environmentId}:${bot.handle}`}
+        handle={bot.handle}
+        botName={bot.name}
+        environmentId={bot.environmentId}
+      />
       <BotDeleteSection key={bot.id} bot={bot} onDeleted={back} />
     </>
   );
@@ -388,7 +386,7 @@ function BotDeleteSection({
     if (!canWrite || pending) return;
     setPending(true);
     setFailed(false);
-    const deleted = await archiveBot(bot.handle);
+    const deleted = await archiveBot(bot.handle, bot.environmentId);
     if (deleted) {
       onDeleted();
       return;
@@ -398,10 +396,10 @@ function BotDeleteSection({
   };
 
   return (
-    <SettingsSection title={gt("Delete bot")} hideTitle>
+    <SettingsSection title={gt`Delete bot`} hideTitle>
       <SettingsRow
-        title={gt("Delete bot")}
-        description={gt("This removes the bot from your list. Its chats and memory are kept.")}
+        title={gt`Delete bot`}
+        description={gt`This removes the bot from your list. Its chats and memory are kept.`}
         control={
           <>
             <Button
@@ -410,7 +408,7 @@ function BotDeleteSection({
               disabled={!canWrite}
               onClick={() => setOpen(true)}
             >
-              {gt("Delete bot")}
+              {gt`Delete bot`}
             </Button>
             <AlertDialog
               open={open}
@@ -422,26 +420,26 @@ function BotDeleteSection({
             >
               <AlertDialogPopup>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>{gt("Delete {name}?", { name: bot.name })}</AlertDialogTitle>
+                  <AlertDialogTitle>{gt`Delete ${{ name: bot.name }}?`}</AlertDialogTitle>
                   <AlertDialogDescription>
-                    {gt("This removes the bot from your list. Its chats and memory are kept.")}
+                    {gt`This removes the bot from your list. Its chats and memory are kept.`}
                   </AlertDialogDescription>
                   {failed ? (
                     <p role="alert" className="text-sm text-destructive">
-                      {gt("Could not delete bot")}
+                      {gt`Could not delete bot`}
                     </p>
                   ) : null}
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogClose render={<Button variant="outline" disabled={pending} />}>
-                    {gt("Cancel")}
+                    {gt`Cancel`}
                   </AlertDialogClose>
                   <Button
                     variant="destructive"
                     disabled={!canWrite || pending}
                     onClick={() => void confirmDelete()}
                   >
-                    {gt("Delete bot")}
+                    {gt`Delete bot`}
                   </Button>
                 </AlertDialogFooter>
               </AlertDialogPopup>

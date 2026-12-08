@@ -148,11 +148,10 @@ describe("applyProviderInstanceSettings", () => {
   });
 });
 
-describe("resolveSelectableProviderInstance", () => {
-  it("falls back to the first enabled and available instance", () => {
-    const disabled = ProviderInstanceId.make("codex");
-    const fallback = ProviderInstanceId.make("claudeAgent");
-    const providers = [
+describe("deriveLogicalProviderInstanceEntries", () => {
+  it("collapses same-driver accounts and unions their catalogs without duplicate slugs", () => {
+    const cursor = ProviderDriverKind.make("cursor");
+    const concrete = deriveProviderInstanceEntries([
       provider({
         provider: ProviderDriverKind.make("codex"),
         instanceId: disabled,

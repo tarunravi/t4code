@@ -28,10 +28,10 @@ export function statusText(
   pose: AvatarPose,
   activity: ThreadActivity,
 ): string {
-  if (activity.lastErrorClass === "usage_limit") return gt("Resting: usage limit reached");
-  if (pose.character === "error") return gt("Last turn failed");
-  if (pose.character === "thinking") return gt("Thinking");
-  if (pose.character === "speaking") return gt("Replied");
-  if (pose.expression === "sleepy") return gt("Resting");
-  return gt("Idle");
+  if (activity.lastErrorClass === "usage_limit") return gt`Resting: usage limit reached`;
+  if (pose.character === "error") return gt`Last turn failed`;
+  if (pose.character === "thinking") return gt`Thinking`;
+  if (pose.character === "speaking") return gt`Replied`;
+  if (pose.expression === "sleepy") return gt`Resting`;
+  return gt`Idle`;
 }

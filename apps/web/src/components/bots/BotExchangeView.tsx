@@ -51,7 +51,7 @@ export function MessagedLine(props: {
       <button
         type="button"
         className="flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
-        aria-label={gt("Open the conversation with {name}", { name: props.target.name })}
+        aria-label={gt`Open the conversation with ${{ name: props.target.name }}`}
         onClick={props.onOpen}
       >
         {state === "running" ? (
@@ -59,7 +59,7 @@ export function MessagedLine(props: {
         ) : state === "failed" ? (
           <XIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />
         ) : null}
-        <span className="shrink-0">{gt("Messaged")}</span>
+        <span className="shrink-0">{gt`Messaged`}</span>
         <BotMascot shape={props.target.shape} color={props.target.color} size={16} />
         <span className="min-w-0 truncate text-foreground">{props.target.name}</span>
       </button>
@@ -80,10 +80,10 @@ export function InboundMessage(props: {
       <button
         type="button"
         className="flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
-        aria-label={gt("Open the conversation with {name}", { name: props.sender.name })}
+        aria-label={gt`Open the conversation with ${{ name: props.sender.name }}`}
         onClick={props.onOpen}
       >
-        <span className="shrink-0">{gt("Message from")}</span>
+        <span className="shrink-0">{gt`Message from`}</span>
         <BotMascot shape={props.sender.shape} color={props.sender.color} size={16} />
         <BotName bot={props.sender} />
       </button>
@@ -108,13 +108,13 @@ function SideBubble(props: {
     body = (
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
-        {gt("{name} is replying…", { name: props.bot.name })}
+        {gt`${{ name: props.bot.name }} is replying…`}
       </p>
     );
   } else {
     body = (
       <p className="text-xs text-muted-foreground">
-        {message.note ?? gt("{name} didn't reply.", { name: props.bot.name })}
+        {message.note ?? gt`${{ name: props.bot.name }} didn't reply.`}
       </p>
     );
   }
@@ -156,10 +156,7 @@ export function BotSideConversation(props: {
   return (
     <div
       role="dialog"
-      aria-label={gt("Conversation between {first} and {second}", {
-        first: props.first.name,
-        second: props.second.name,
-      })}
+      aria-label={gt`Conversation between ${{ first: props.first.name }} and ${{ second: props.second.name }}`}
       className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background"
       data-bot-side-conversation
     >
@@ -194,7 +191,7 @@ export function BotSideConversation(props: {
           onClick={onClose}
           data-bot-side-close
         >
-          {gt("Close chat")}
+          {gt`Close chat`}
         </button>
       </div>
     </div>

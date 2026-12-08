@@ -3,8 +3,9 @@ import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
 import { indexBotActivity, type ActiveBotHelper } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT } from "gt-react-native";
 import { useMemo, useRef, useState } from "react";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -17,7 +18,6 @@ import { botListAtom, createBotThread } from "../../state/bots";
 import { useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { BotMascot } from "./BotMascot";
 import { botRowIndicator, botRowTimestamp, botThreadPreview } from "./botPresentation";
@@ -28,15 +28,30 @@ const VISIBLE_HELPER_LIMIT = 2;
 const ROW_MASCOT_SIZE = 52;
 
 /** A Home section title, shared by the Bots and Threads sections so they line up. */
-export function HomeSectionHeader(props: { readonly title: string }) {
-  return (
+export function HomeSectionHeader(props: {
+  readonly title: string;
+  readonly onPress?: () => void;
+}) {
+  const title = (
     <AppText
-      accessibilityRole="header"
+      accessibilityRole={props.onPress ? undefined : "header"}
       className="px-3 py-1.5 font-semibold text-foreground-muted"
       textRole="label"
     >
       {props.title}
     </AppText>
+  );
+  if (!props.onPress) return title;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.title}
+      className="min-h-[44px] flex-row items-center"
+      onPress={props.onPress}
+    >
+      {title}
+      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-subtle" />
+    </Pressable>
   );
 }
 
@@ -53,7 +68,7 @@ function BotRow(props: {
 }) {
   const gt = useGT();
   const formatTime = useMessageTimeFormatter();
-  const selectDetail = useSelectWorkspaceDetail();
+  const navigation = useNavigation();
   const { bot } = props;
   const { environmentId } = bot;
   const canCreate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -62,7 +77,9 @@ function BotRow(props: {
   const creating = useRef(false);
   const [pending, setPending] = useState(false);
   const openThread = (threadId: NonNullable<ScopedBot["threadId"]>) =>
-    selectDetail({ name: "Thread", params: { environmentId, threadId } });
+    navigation.dispatch(
+      StackActions.push("BotChat", { environmentId, handle: bot.handle, threadId }),
+    );
   // A bot without a chat yet gets one on its first tap, so the row is the only control.
   const startChat = async () => {
     if (creating.current) return;
@@ -76,7 +93,7 @@ function BotRow(props: {
     );
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        Dialog.alert(gt("Could not start a chat with {name}", { name: bot.name }));
+        Dialog.alert(gt`Could not start a chat with ${{ name: bot.name }}`);
       }
       return;
     }
@@ -86,18 +103,18 @@ function BotRow(props: {
   const disabled = pending || (bot.threadId === null && !(canCreate && props.connected));
   const subtitle =
     props.preview ??
-    (bot.threadId === null && !disabled ? gt("Tap to start a chat") : gt("No messages yet"));
+    (bot.threadId === null && !disabled ? gt`Tap to start a chat` : gt`No messages yet`);
   const time = props.timestamp === null ? null : formatTime(props.timestamp);
   const status =
     props.indicator === "attention"
-      ? gt("Needs attention")
+      ? gt`Needs attention`
       : props.indicator === "unread"
-        ? gt("Unread")
+        ? gt`Unread`
         : props.working
-          ? gt("Working", { $context: "thread status" })
+          ? gt({ context: "thread status" })`Working`
           : null;
   const label = [
-    bot.main ? gt("{name}, main bot", { name: bot.name }) : bot.name,
+    bot.main ? gt`${{ name: bot.name }}, main bot` : bot.name,
     props.environmentLabel,
     status,
     props.helperCountLabel,
@@ -168,16 +185,21 @@ function BotRow(props: {
   );
 }
 
-function BotHelperRow(props: { readonly helper: ActiveBotHelper; readonly selected: boolean }) {
+function BotHelperRow(props: {
+  readonly helper: ActiveBotHelper;
+  readonly selected: boolean;
+  readonly environmentId: ScopedBot["environmentId"];
+  readonly handle: string;
+}) {
   const gt = useGT();
-  const selectDetail = useSelectWorkspaceDetail();
+  const navigation = useNavigation();
   const { helper } = props;
   const ref = helper.threadRef;
-  const title = helper.title ?? gt("Helper");
+  const title = helper.title ?? gt`Helper`;
   const status = helper.needsAttention
-    ? gt("Needs attention")
-    : gt("Working", { $context: "thread status" });
-  const label = gt("{title}. {status}.", { title, status });
+    ? gt`Needs attention`
+    : gt({ context: "thread status" })`Working`;
+  const label = gt`${{ title }}. ${{ status }}.`;
   const className = "min-h-[44px] flex-row items-center gap-2 rounded-lg px-2 android:min-h-[48px]";
   const content = (
     <>
@@ -202,7 +224,14 @@ function BotHelperRow(props: { readonly helper: ActiveBotHelper; readonly select
       accessibilityRole="button"
       accessibilityState={{ selected: props.selected }}
       className={cn(className, "active:bg-subtle", props.selected && "bg-subtle")}
-      onPress={() => selectDetail({ name: "Thread", params: ref })}
+      onPress={() =>
+        navigation.dispatch(
+          StackActions.push("BotChat", {
+            environmentId: props.environmentId,
+            handle: props.handle,
+          }),
+        )
+      }
     >
       {content}
     </Pressable>
@@ -219,12 +248,13 @@ export function HomeBotsSection(props: {
   readonly selectedThreadKey: string | null;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
   const threads = useQuietThreadShells();
   const activity = useMemo(() => indexBotActivity(threads), [threads]);
   const environmentById = new Map(props.environments.map((env) => [env.environmentId, env]));
   return (
     <View className="gap-0.5 px-3 pt-1 pb-4">
-      <HomeSectionHeader title={gt("Bots")} />
+      <HomeSectionHeader title={gt`Bots`} onPress={() => navigation.navigate("Bots")} />
       {props.bots.map((bot) => {
         const environment = environmentById.get(bot.environmentId);
         const threadKey =
@@ -236,9 +266,13 @@ export function HomeBotsSection(props: {
         const helperCountLabel =
           helpers.length === 0
             ? null
-            : gt("{count, plural, one {{count} active helper} other {{count} active helpers}}", {
-                count: helpers.length,
-              });
+            : gt`${plural(
+                { count: helpers.length },
+                {
+                  one: part`${{ count: helpers.length }} active helper`,
+                  other: part`${{ count: helpers.length }} active helpers`,
+                },
+              )}`;
         return (
           <View key={JSON.stringify([bot.environmentId, bot.id])}>
             <BotRow
@@ -265,6 +299,8 @@ export function HomeBotsSection(props: {
                   return (
                     <BotHelperRow
                       key={helper.key}
+                      environmentId={bot.environmentId}
+                      handle={bot.handle}
                       helper={helper}
                       selected={
                         ref !== null &&
@@ -275,7 +311,7 @@ export function HomeBotsSection(props: {
                 })}
                 {helpers.length > VISIBLE_HELPER_LIMIT ? (
                   <AppText className="px-2 py-1 text-foreground-muted" textRole="caption">
-                    {gt("+{count} more", { count: helpers.length - VISIBLE_HELPER_LIMIT })}
+                    {gt`+${{ count: helpers.length - VISIBLE_HELPER_LIMIT }} more`}
                   </AppText>
                 ) : null}
               </View>

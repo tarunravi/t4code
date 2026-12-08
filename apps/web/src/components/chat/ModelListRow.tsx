@@ -29,6 +29,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
   isSelected: boolean;
   /** Marks this instance apart from another of the same provider. */
   showInstanceBadge: boolean;
+  /** Account initials beside the name. Empty when the accounts stay in the pool. */
+  accountChipLabels?: readonly string[];
   showNewBadge?: boolean;
   unavailable?: boolean;
   jumpLabel?: string | null;
@@ -84,6 +86,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
           <span className="sr-only">, {props.providerDisplayName}</span>
         </div>
         {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+        {props.accountChipLabels?.map((label) => (
+          <span key={label} className="shrink-0 text-xs text-muted-foreground/70">
+            {label}
+          </span>
+        ))}
         {props.subProvider ? (
           <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
             {props.subProvider}

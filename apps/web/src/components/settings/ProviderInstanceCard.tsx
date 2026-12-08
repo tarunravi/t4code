@@ -1246,7 +1246,11 @@ export function ProviderInstanceCard({
     <ManagedControl reason={enabled ? undefined : managedDriverReason}>
       <Switch
         checked={enabled}
-        disabled={readOnly || (projectOverride !== undefined && !canWriteSettings)}
+        disabled={
+          instance.driver === "grok" ||
+          readOnly ||
+          (projectOverride !== undefined && !canWriteSettings)
+        }
         onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
         aria-label={gt("Enable {provider}", { provider: displayName })}
       />

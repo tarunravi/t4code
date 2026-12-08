@@ -37,12 +37,18 @@ export function BotMascot({
   color,
   size,
   working = false,
+  thinking = false,
+  disc = false,
   className,
 }: {
   readonly shape: string;
   readonly color: string;
   readonly size: number;
   readonly working?: boolean;
+  /** Three dots in place of the eyes while the bot is working. */
+  readonly thinking?: boolean;
+  /** A circle, for a rail where every control is a disc whatever shape the bot picked. */
+  readonly disc?: boolean;
   readonly className?: string;
 }) {
   const { path, fill, eye: eyeColor, id } = look(shape, color);
@@ -57,21 +63,37 @@ export function BotMascot({
       className={cn("shrink-0 overflow-visible", className)}
       data-bot-mascot
       data-color={id}
-      data-working={working}
+      data-working={working && !thinking}
+      data-thinking={thinking}
+      data-disc={disc || undefined}
     >
-      <g key={`${shape}-${color}`} data-bot-mascot-pop>
-        <path data-bot-mascot-shape d={path} fill={fill} />
-        <g fill={eyeColor}>
-          {[-30, 30].map((dx) => (
-            <ellipse
-              key={dx}
-              cx={BOT_AVATAR_CENTER + dx}
-              cy={BOT_AVATAR_CENTER - 12}
-              rx={12 * eye}
-              ry={20 * eye}
-              transform={`rotate(-14 ${BOT_AVATAR_CENTER + dx} ${BOT_AVATAR_CENTER - 12})`}
-            />
-          ))}
+      <g key={`${disc ? "disc" : shape}-${color}`} data-bot-mascot-pop>
+        {disc ? (
+          <circle
+            data-bot-mascot-shape
+            cx={BOT_AVATAR_CENTER}
+            cy={BOT_AVATAR_CENTER}
+            r={114}
+            fill={fill}
+          />
+        ) : (
+          <path data-bot-mascot-shape d={path} fill={fill} />
+        )}
+        <g fill={eyeColor} data-bot-mascot-eyes>
+          {thinking
+            ? [-36, 0, 36].map((dx) => (
+                <circle key={dx} cx={BOT_AVATAR_CENTER + dx} cy={BOT_AVATAR_CENTER} r={11} />
+              ))
+            : [-30, 30].map((dx) => (
+                <ellipse
+                  key={dx}
+                  cx={BOT_AVATAR_CENTER + dx}
+                  cy={BOT_AVATAR_CENTER - 12}
+                  rx={12 * eye}
+                  ry={20 * eye}
+                  transform={`rotate(-14 ${BOT_AVATAR_CENTER + dx} ${BOT_AVATAR_CENTER - 12})`}
+                />
+              ))}
         </g>
       </g>
     </svg>

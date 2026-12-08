@@ -632,4 +632,40 @@ it.layer(NodeServices.layer)("bot computer service", (it) => {
       }),
     ),
   );
+
+  it.effect(
+    "the first thread drives; a second thread is refused; handback resumes the driver",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const w = yield* world;
+          const service = yield* w.buildService;
+          const bot = yield* w.newBot("kai", "kai-main");
+          yield* service.attach(bot);
+
+          yield* service.act(bot, [{ type: "click", x: 1, y: 2 }], { threadId: "chat-a" });
+          yield* service.shell(bot, "pwd", undefined, "chat-a");
+          assert.strictEqual((yield* w.store.computer(bot.id))?.driverThreadId, "chat-a");
+
+          const refused = yield* service
+            .act(bot, [{ type: "click", x: 3, y: 4 }], { threadId: "chat-b" })
+            .pipe(Effect.flip);
+          assert.isTrue(isSpacePolicy(refused));
+          if (isSpacePolicy(refused)) {
+            assert.include(refused.reason, "chat-a");
+          }
+          const shellRefused = yield* service
+            .shell(bot, "ls", undefined, "chat-b")
+            .pipe(Effect.flip);
+          assert.isTrue(isSpacePolicy(shellRefused));
+
+          yield* service.takeControl(bot);
+          yield* service.handBack(bot, { note: "signed in" });
+          assert.strictEqual(w.sends.length, 1);
+          assert.strictEqual(String(w.sends[0]?.threadId), "chat-a");
+          assert.include(w.sends[0]?.text ?? "", "signed in");
+          assert.strictEqual((yield* w.store.computer(bot.id))?.driverThreadId, null);
+        }),
+      ),
+  );
 });

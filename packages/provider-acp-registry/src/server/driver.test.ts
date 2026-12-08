@@ -724,7 +724,9 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       expect(weeklyUsage(yield* instance.snapshot.getSnapshot)).toEqual([["weekly", 14]]);
 
       weeklyPercentage = 40;
-      yield* instance.snapshot.refreshUsage ?? Effect.die("Devin must refresh usage on its own");
+      yield* (
+        instance.snapshot.refreshUsage?.() ?? Effect.die("Devin must refresh usage on its own")
+      );
       expect(weeklyUsage(yield* instance.snapshot.getSnapshot)).toEqual([["weekly", 40]]);
     }),
   );

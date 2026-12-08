@@ -1752,6 +1752,7 @@ const layerWsSocketTestServices = (session: EnvironmentAuth.AuthenticatedSession
     Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
     Layer.mock(DirectEndpoints.DirectEndpoints)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(VcsProcess.VcsProcess)({
       run: (input) =>
         Effect.fail(

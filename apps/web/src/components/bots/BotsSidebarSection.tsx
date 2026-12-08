@@ -1,44 +1,35 @@
 import { BOT_COLORS } from "@t3tools/bots/look";
-import { BOT_CHARACTER_IDS, MAX_BOT_NAME, type BotCharacterId } from "@t3tools/bots/settings";
-import {
-  effectiveBotModel,
-  indexBotActivity,
-  isBotHelperThread,
-} from "@t3tools/client-runtime/state/models";
-import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
-import {
-  AuthSettingsWriteScope,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { useGT } from "gt-react";
-import { PlusIcon, StarIcon } from "lucide-react";
+import { MAX_BOT_NAME } from "@t3tools/bots/settings";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { indexBotActivity, isBotHelperThread } from "@t3tools/client-runtime/state/models";
+import { type EnvironmentId, type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
+import { part, plural, useGT } from "gt-react";
+import { useNavigate } from "@tanstack/react-router";
+import { BotIcon, PlusIcon, StarIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { CollapsibleSectionHeader } from "~/components/ui/collapsible-section-header";
 import { Input } from "~/components/ui/input";
-import { Radio, RadioGroup } from "~/components/ui/radio-group";
-import { Switch } from "~/components/ui/switch";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
-import type { ProviderInstanceEntry } from "~/providerInstances";
 import { useQuietThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
-import { useEnvironmentScope } from "~/state/session";
 
 import { BotLookPicker } from "./BotLookPicker.tsx";
+import { BotMachineSelect, machineLabel } from "./BotMachineSelect.tsx";
 import { BotMascot } from "./BotMascot.tsx";
-import { sameBotModel } from "./botModels.ts";
 import {
+  botsOnMachine,
   createBot,
   loadBotRegistry,
   saveBotSettings,
+  useBotMachines,
   useBotRegistry,
   type BotCard,
+  type BotMachineChoice,
 } from "./botRegistry.ts";
 import { botPreview, mainFirst } from "./botSidebar.logic.ts";
 
@@ -64,7 +55,7 @@ export function SidebarThreadsHeader(props: {
         data-testid="sidebar-threads-toggle"
         accessory={<span className="font-normal tabular-nums">{props.count}</span>}
       >
-        {gt("Threads", { $context: "sidebar section" })}
+        {gt({ context: "sidebar section" })`Threads`}
       </CollapsibleSectionHeader>
     </div>
   );
@@ -76,7 +67,7 @@ function MainBotStar() {
   return (
     <span
       role="img"
-      aria-label={gt("Parent bot: its avatar is the main VTuber")}
+      aria-label={gt`Parent bot: its avatar is the main VTuber`}
       className="absolute -top-1 -right-1 flex size-3.5 items-center justify-center rounded-full border-2 border-sidebar bg-warning text-4xs leading-none text-white shadow-sm"
     >
       ★
@@ -84,60 +75,75 @@ function MainBotStar() {
   );
 }
 
-function NewBotForm(props: { readonly onDone: (bot: BotCard | null) => void }) {
+function NewBotForm(props: {
+  readonly machines: readonly BotMachineChoice[];
+  readonly onDone: (bot: BotCard | null) => void;
+}) {
   const gt = useGT();
+  const primaryId = usePrimaryEnvironmentId();
+  const initial =
+    primaryId !== null && props.machines.some((machine) => machine.environmentId === primaryId)
+      ? primaryId
+      : props.machines[0]?.environmentId;
+  const [environmentId, setEnvironmentId] = useState<EnvironmentId | undefined>(initial);
   const [name, setName] = useState("");
   const [shape, setShape] = useState("hex");
   const [color, setColor] = useState<string>(
     () => BOT_COLORS[Math.floor(Math.random() * BOT_COLORS.length)]!.id,
   );
-  const [characterMode, setCharacterMode] = useState(false);
-  const [character, setCharacter] = useState<BotCharacterId>("custom");
-  const [nameWasAuto, setNameWasAuto] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const chosen =
+    props.machines.find((machine) => machine.environmentId === environmentId)?.environmentId ??
+    props.machines[0]?.environmentId;
 
   const create = async () => {
-    if (name.trim() === "" || saving) return;
+    if (name.trim() === "" || saving || chosen === undefined) return;
     setSaving(true);
-    const result = await createBot({
-      name: name.trim(),
-      shape,
-      color,
-      characterMode,
-      character: characterMode ? character : "custom",
-    });
-    setSaving(false);
+    const result = await createBot(
+      {
+        name: name.trim(),
+        shape,
+        color,
+        characterMode: false,
+        character: "custom",
+      },
+      chosen,
+    );
     if ("error" in result) {
+      setSaving(false);
       setError(result.error);
       return;
     }
+    // Unmount before any later render from the refreshed bot list can keep the form up.
     props.onDone(result.bot);
   };
 
   return (
     <form
-      className="mx-1 mb-1 flex flex-col gap-2 rounded-lg border border-border bg-card p-2"
-      aria-label={gt("New bot")}
+      className="mx-1 mb-1 flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-card p-2"
+      aria-label={gt`New bot`}
       data-new-bot-form
       onSubmit={(event) => {
         event.preventDefault();
         void create();
       }}
     >
+      <BotMachineSelect
+        machines={props.machines}
+        value={chosen ?? ""}
+        onChange={(value) => setEnvironmentId(value as EnvironmentId)}
+      />
       <div className="flex items-center gap-2">
         <BotMascot shape={shape} color={color} size={32} />
         <Input
           size="compact"
           autoFocus
           maxLength={MAX_BOT_NAME}
-          aria-label={gt("Bot name")}
-          placeholder={gt("Name your bot")}
+          aria-label={gt`Bot name`}
+          placeholder={gt`Name your bot`}
           value={name}
-          onChange={(event) => {
-            setName(event.currentTarget.value);
-            setNameWasAuto(false);
-          }}
+          onChange={(event) => setName(event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") props.onDone(null);
           }}
@@ -149,56 +155,17 @@ function NewBotForm(props: { readonly onDone: (bot: BotCard | null) => void }) {
         onShapeChange={setShape}
         onColorChange={setColor}
       />
-      <label className="flex items-center justify-between gap-2 text-xs">
-        <span className="text-muted-foreground">{gt("Character Mode")}</span>
-        <Switch
-          size="sm"
-          checked={characterMode}
-          onCheckedChange={setCharacterMode}
-          aria-label={gt("Character Mode")}
-        />
-      </label>
-      {characterMode ? (
-        <div className="flex flex-col gap-1">
-          <span id="new-bot-character-label" className="text-xs text-muted-foreground">
-            {gt("Character")}
-          </span>
-          <RadioGroup
-            aria-labelledby="new-bot-character-label"
-            value={character}
-            onValueChange={(value) => {
-              const next = value as BotCharacterId;
-              setCharacter(next);
-              const presetName = next === "lumi" ? "Lumi" : next === "kai" ? "Kai" : null;
-              if (presetName !== null && (name.trim() === "" || nameWasAuto)) {
-                setName(presetName);
-                setNameWasAuto(true);
-              } else if (presetName === null && nameWasAuto) {
-                setName("");
-                setNameWasAuto(false);
-              }
-            }}
-            className="grid grid-cols-3"
-          >
-            {BOT_CHARACTER_IDS.map((option) => (
-              <label
-                key={option}
-                className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-1.5 py-1 text-xs has-data-checked:border-ring/60 has-data-checked:bg-accent/40"
-              >
-                <Radio value={option} className="size-3.5" />
-                {option === "custom" ? gt("Custom") : option === "lumi" ? gt("Lumi") : gt("Kai")}
-              </label>
-            ))}
-          </RadioGroup>
-        </div>
-      ) : null}
       {error === null ? null : <p className="text-xs text-destructive">{error}</p>}
       <div className="flex justify-end gap-1">
         <Button type="button" size="compact" variant="ghost" onClick={() => props.onDone(null)}>
-          {gt("Cancel")}
+          {gt`Cancel`}
         </Button>
-        <Button type="submit" size="compact" disabled={name.trim() === "" || saving}>
-          {gt("Create bot")}
+        <Button
+          type="submit"
+          size="compact"
+          disabled={name.trim() === "" || saving || chosen === undefined}
+        >
+          {gt`Create bot`}
         </Button>
       </div>
     </form>
@@ -213,30 +180,30 @@ function NewBotForm(props: { readonly onDone: (bot: BotCard | null) => void }) {
  */
 export function BotsSidebarSection(props: {
   readonly activeThread: ScopedThreadRef | null;
-  readonly providersByEnvironment: ReadonlyMap<
-    string,
-    ReadonlyMap<string, Pick<ProviderInstanceEntry, "driverKind" | "models">>
-  >;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const bots = useBotRegistry();
-  const threads = useQuietThreadShells(true);
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const canCreate = useEnvironmentScope(primaryEnvironmentId, AuthSettingsWriteScope);
+  const { connected, writable } = useBotMachines();
+  const threads = useQuietThreadShells(false, true);
+  const canCreate = writable.length > 0;
   const [open, setOpen] = useLocalStorage(BOTS_SECTION_EXPANDED_KEY, true, Schema.Boolean);
   const [creating, setCreating] = useState(false);
+  const [machineId, setMachineId] = useState("");
+  const machineFilter = connected.some((machine) => machine.environmentId === machineId)
+    ? machineId
+    : "";
+  const listed = mainFirst(botsOnMachine(bots, machineFilter === "" ? null : machineFilter));
   const activityIndex = indexBotActivity(threads);
-  const listedBotIds = new Set(bots.map((bot) => bot.id));
+  const listedBotIds = new Set(bots.map((bot) => `${bot.environmentId}:${bot.id}`));
   const unlistedBotIds = [
     ...new Set(
       threads.flatMap((thread) => {
         const id = thread.source.managedByBotId;
-        return thread.environmentId === primaryEnvironmentId &&
-          id !== undefined &&
-          !isBotHelperThread(thread) &&
-          !listedBotIds.has(id)
-          ? [id]
+        const key = `${thread.environmentId}:${id ?? ""}`;
+        return id !== undefined && !isBotHelperThread(thread) && !listedBotIds.has(key)
+          ? [key]
           : [];
       }),
     ),
@@ -249,28 +216,15 @@ export function BotsSidebarSection(props: {
   }, [unlistedBotIds]);
 
   const openBot = (bot: BotCard) => {
-    if (bot.threadId === null || primaryEnvironmentId === null) return;
-    props.onOpenThread({ environmentId: primaryEnvironmentId, threadId: bot.threadId as ThreadId });
-  };
-  const modelLabel = (
-    selection: { readonly instanceId: string; readonly model: string },
-    environmentId: EnvironmentId | null,
-  ) => {
-    const entry =
-      environmentId === null
-        ? undefined
-        : props.providersByEnvironment.get(environmentId)?.get(selection.instanceId);
-    return resolveSubagentMetadata({
-      model: selection.model,
-      provider: entry && { driver: entry.driverKind, models: entry.models },
-    }).modelLabel;
+    if (bot.threadId === null) return;
+    props.onOpenThread(scopeThreadRef(bot.environmentId, bot.threadId as ThreadId));
   };
 
   return (
     <section
       // Cancels the fixed header's bottom inset so "Threads" stacks right under the bots.
       className="-mb-[var(--sidebar-content-inset)] flex flex-col"
-      aria-label={gt("Bots")}
+      aria-label={gt`Bots`}
       data-bots-section
     >
       {/* Same box as the Settled header, so the count and chevron line up with it. */}
@@ -279,26 +233,41 @@ export function BotsSidebarSection(props: {
           expanded={open}
           onClick={() => setOpen(!open)}
           data-testid="sidebar-bots-toggle"
-          accessory={<span className="font-normal tabular-nums">{bots.length}</span>}
+          accessory={<span className="font-normal tabular-nums">{listed.length}</span>}
         >
-          {gt("Bots", { $context: "sidebar section" })}
+          {gt({ context: "sidebar section" })`Bots`}
         </CollapsibleSectionHeader>
         {/* Over the header's empty middle, so the header keeps the Settled layout. */}
+        <div className="absolute inset-y-0 end-12 flex items-center">
+          <SharedTooltipTrigger
+            label={gt`Open the bots page`}
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt`Open the bots page`}
+                onClick={() => void navigate({ to: "/bots" })}
+              />
+            }
+          >
+            <BotIcon />
+          </SharedTooltipTrigger>
+        </div>
         {canCreate ? (
           <div
             className={cn(
-              "absolute inset-y-0 end-12 flex items-center",
+              "absolute inset-y-0 end-20 flex items-center",
               bots.length > 0 &&
                 "opacity-0 group-hover/bots-header:opacity-100 group-focus-within/bots-header:opacity-100 has-[[aria-expanded=true]]:opacity-100 max-sm:opacity-100",
             )}
           >
             <SharedTooltipTrigger
-              label={gt("New bot")}
+              label={gt`New bot`}
               render={
                 <Button
                   size="icon-xs"
                   variant="ghost-muted"
-                  aria-label={gt("New bot")}
+                  aria-label={gt`New bot`}
                   aria-expanded={creating}
                   onClick={() => setCreating(!creating)}
                 />
@@ -309,59 +278,56 @@ export function BotsSidebarSection(props: {
           </div>
         ) : null}
       </div>
+      <BotMachineSelect
+        className="mx-1 mb-1"
+        machines={connected}
+        value={machineFilter}
+        allowAll
+        onChange={setMachineId}
+      />
       {canCreate && creating ? (
         <NewBotForm
+          machines={writable}
           onDone={(bot) => {
             setCreating(false);
             if (bot === null) return;
             setOpen(true);
-            openBot(bot);
+            void navigate({
+              to: "/bots",
+              search: { bot: bot.handle, environment: bot.environmentId },
+            });
           }}
         />
       ) : null}
       {open ? (
-        <ul className="flex flex-col gap-px" aria-label={gt("Bots")}>
-          {bots.length === 0 ? (
-            <li className="px-2 py-1.5 text-xs text-sidebar-muted-foreground">
-              {gt("No bots yet")}
-            </li>
+        <ul className="flex flex-col gap-px" aria-label={gt`Bots`}>
+          {listed.length === 0 ? (
+            <li className="px-2 py-1.5 text-xs text-sidebar-muted-foreground">{gt`No bots yet`}</li>
           ) : null}
-          {mainFirst(bots).map((bot) => {
+          {listed.map((bot) => {
+            const where = machineLabel(connected, bot.environmentId);
             const active =
-              props.activeThread?.environmentId === primaryEnvironmentId &&
+              props.activeThread?.environmentId === bot.environmentId &&
               props.activeThread?.threadId === bot.threadId;
-            const activity =
-              primaryEnvironmentId === null
-                ? null
-                : activityIndex.forBot(primaryEnvironmentId, bot.id, bot.threadId);
+            const activity = activityIndex.forBot(bot.environmentId, bot.id, bot.threadId);
             const helpers = activity?.helpers ?? [];
-            const model = effectiveBotModel(bot);
-            const label = model === null ? null : modelLabel(model, primaryEnvironmentId);
-            const modelDescription =
-              label === null
-                ? null
-                : bot.preferredModel == null
-                  ? gt("Uses default ({model})", { model: label })
-                  : sameBotModel(bot.preferredModel, model)
-                    ? gt("Own model: {model}", { model: label })
-                    : gt("Effective model: {model}", { model: label });
             const helperCount =
               helpers.length === 0
                 ? null
-                : gt(
-                    "{count, plural, one {{count} active helper} other {{count} active helpers}}",
+                : gt`${plural(
+                    { count: helpers.length },
                     {
-                      count: helpers.length,
+                      one: part`${{ count: helpers.length }} active helper`,
+                      other: part`${{ count: helpers.length }} active helpers`,
                     },
-                  );
-            const description =
-              modelDescription === null
-                ? helperCount
-                : helperCount === null
-                  ? modelDescription
-                  : gt("{model}. {helpers}.", { model: modelDescription, helpers: helperCount });
+                  )}`;
+            const description = helperCount;
             return (
-              <li key={bot.id} data-bot-row={bot.handle}>
+              <li
+                key={`${bot.environmentId}:${bot.id}`}
+                data-bot-row={bot.handle}
+                data-bot-environment={bot.environmentId}
+              >
                 <div
                   className={cn(
                     "group/bot relative flex items-center rounded-lg",
@@ -371,11 +337,7 @@ export function BotsSidebarSection(props: {
                   )}
                 >
                   <SharedTooltipTrigger
-                    label={
-                      modelDescription === null
-                        ? bot.name
-                        : gt("{name}. {model}.", { name: bot.name, model: modelDescription })
-                    }
+                    label={bot.name}
                     render={
                       <button
                         type="button"
@@ -385,7 +347,11 @@ export function BotsSidebarSection(props: {
                             "group-hover/bot:pe-8 group-focus-within/bot:pe-8 max-sm:pe-8",
                         )}
                         aria-current={active ? "page" : undefined}
-                        aria-label={gt("Chat with {name}", { name: bot.name })}
+                        aria-label={
+                          where === null
+                            ? gt`Chat with ${{ name: bot.name }}`
+                            : gt`Chat with ${{ name: bot.name }} on ${{ machine: where }}`
+                        }
                         aria-description={description ?? undefined}
                         onClick={() => openBot(bot)}
                       />
@@ -403,27 +369,29 @@ export function BotsSidebarSection(props: {
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="flex min-w-0 items-baseline gap-2">
                         <span className="min-w-0 truncate text-sm font-medium">{bot.name}</span>
-                        {label === null ? null : (
-                          <span className="min-w-0 max-w-[50%] shrink-[4] truncate text-xs text-sidebar-muted-foreground">
-                            {label}
+                        {where === null ? null : (
+                          <span className="shrink-0 truncate text-xs font-normal text-sidebar-muted-foreground">
+                            {where}
                           </span>
                         )}
                       </span>
                       <span className="truncate text-xs text-sidebar-muted-foreground">
-                        {botPreview(activity?.ownedThreads ?? [], bot.id) ?? gt("Say hi")}
+                        {botPreview(activity?.ownedThreads ?? [], bot.id) ?? gt`Say hi`}
                       </span>
                     </span>
                   </SharedTooltipTrigger>
                   {bot.main ? null : (
                     <div className="pointer-events-none absolute inset-y-0 end-1 flex items-center opacity-0 group-hover/bot:pointer-events-auto group-hover/bot:opacity-100 group-focus-within/bot:pointer-events-auto group-focus-within/bot:opacity-100 max-sm:pointer-events-auto max-sm:opacity-100">
                       <SharedTooltipTrigger
-                        label={gt("Make {name} the parent bot", { name: bot.name })}
+                        label={gt`Make ${{ name: bot.name }} the parent bot`}
                         render={
                           <Button
                             size="icon-xs"
                             variant="ghost-muted"
-                            aria-label={gt("Make {name} the parent bot", { name: bot.name })}
-                            onClick={() => void saveBotSettings(bot.handle, { main: true })}
+                            aria-label={gt`Make ${{ name: bot.name }} the parent bot`}
+                            onClick={() =>
+                              void saveBotSettings(bot.handle, { main: true }, bot.environmentId)
+                            }
                           />
                         }
                       >
@@ -443,10 +411,10 @@ export function BotsSidebarSection(props: {
                           props.activeThread?.environmentId === ref.environmentId &&
                           props.activeThread.threadId === ref.threadId;
                         const status = helper.needsAttention
-                          ? gt("Needs attention")
-                          : gt("Working", { $context: "thread status" });
-                        const title = helper.title ?? gt("Helper");
-                        const label = gt("{title}. {status}.", { title, status });
+                          ? gt`Needs attention`
+                          : gt({ context: "thread status" })`Working`;
+                        const title = helper.title ?? gt`Helper`;
+                        const label = gt`${{ title }}. ${{ status }}.`;
                         const className =
                           "flex min-h-7 w-full items-center gap-2 rounded-md px-2 py-1 text-left";
                         return (
@@ -488,7 +456,7 @@ export function BotsSidebarSection(props: {
                       })}
                       {helpers.length > VISIBLE_HELPER_LIMIT ? (
                         <li className="px-2 py-1 text-sidebar-muted-foreground">
-                          {gt("+{count} more", { count: helpers.length - VISIBLE_HELPER_LIMIT })}
+                          {gt`+${{ count: helpers.length - VISIBLE_HELPER_LIMIT }} more`}
                         </li>
                       ) : null}
                     </ul>
