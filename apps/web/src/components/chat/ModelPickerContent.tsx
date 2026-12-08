@@ -178,20 +178,14 @@ function ModelAccountSelect({
         const unavailable = choice.selectable
           ? (getAccountDisabledReason?.(choice.entry.instanceId, model) ?? null)
           : choice.compatible
-            ? gt("{account} is unavailable for {model}", { account: label, model })
-            : gt("{account} does not offer {model}", { account: label, model });
+            ? gt`${{ account: label }} is unavailable for ${{ model }}`
+            : gt`${{ account: label }} does not offer ${{ model }}`;
         return (
           <InlineButton
             key={choice.entry.instanceId}
             tone={choice.entry.instanceId === currentAccountInstanceId ? "default" : "muted"}
             disabled={unavailable !== null}
-            aria-label={
-              unavailable ??
-              gt("Use {account} for {model}", {
-                account: label,
-                model,
-              })
-            }
+            aria-label={unavailable ?? gt`Use ${{ account: label }} for ${{ model }}`}
             title={unavailable ?? label}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -213,8 +207,8 @@ function pooledModelDisabledLabel(
   gt: ReturnType<typeof useGT>,
 ): string {
   return reason === "exhausted"
-    ? gt("Every account is out of usage for this model")
-    : gt("No signed-in account can run this model");
+    ? gt`Every account is out of usage for this model`
+    : gt`No signed-in account can run this model`;
 }
 
 function adjacentModelPickerProvider(input: {
