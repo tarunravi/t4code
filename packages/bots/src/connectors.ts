@@ -322,9 +322,10 @@ const EMAIL_AUTHORIZE = {
   gmail: {
     endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
     scope: "https://www.googleapis.com/auth/gmail.readonly",
-    missing: "This connection needs a Google app. The mailbox stays disconnected.",
   },
 } as const;
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 export function emailProviderOf(
   body: unknown,
@@ -345,39 +346,67 @@ export function emailProviderOf(
   return { ok: true, provider };
 }
 
-/** A configured client is an id plus an https redirect. Anything else is not configured. */
+/**
+ * A Desktop app client redirects to loopback over http, so that is accepted next to https.
+ * Errors name the secret, never its value.
+ */
 export function emailOAuthClientFromPair(
+  provider: EmailProviderId,
   clientId: string | null,
   redirectUri: string | null,
-): EmailOAuthClient | null {
+): { readonly ok: true; readonly client: EmailOAuthClient } | EmailConnectFailure {
+  const names = EMAIL_OAUTH_CLIENT_SECRETS[provider];
   const id = clientId?.trim() ?? "";
   const redirect = redirectUri?.trim() ?? "";
-  if (id.length === 0 || id.length > 200 || /[\u0000-\u001f\u007f\s]/u.test(id)) return null;
-  let url: URL;
+  const missing = [
+    ...(id.length === 0 ? [names.clientId] : []),
+    ...(redirect.length === 0 ? [names.redirectUri] : []),
+  ];
+  const fail = (error: string): EmailConnectFailure => ({ ok: false, connected: false, error });
+  if (missing.length > 0) {
+    return fail(
+      `Missing from the secret store: ${missing.join(", ")}. The mailbox stays disconnected.`,
+    );
+  }
+  if (id.length > 200 || /[\u0000-\u001f\u007f\s]/u.test(id)) {
+    return fail(`${names.clientId} is not an OAuth client id. The mailbox stays disconnected.`);
+  }
+  let url: URL | null = null;
   try {
     url = new URL(redirect);
-  } catch {
-    return null;
+  } catch {}
+  const allowed =
+    url !== null &&
+    url.username === "" &&
+    url.password === "" &&
+    (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname)));
+  if (!allowed || url === null) {
+    return fail(
+      `${names.redirectUri} must be http://127.0.0.1 or an https address. The mailbox stays disconnected.`,
+    );
   }
-  if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return null;
-  return { clientId: id, redirectUri: url.toString() };
+  return { ok: true, client: { clientId: id, redirectUri: redirect } };
 }
 
 /**
  * Starts Gmail sign-in. A missing client is an error and `connected` stays false.
  * Returning an authorization URL is not a completed grant, so that stays false too.
+ * Offline access with forced consent is what makes Google return a refresh token.
  */
 export function startEmailConnect(
   provider: EmailProviderId,
-  client: EmailOAuthClient | null,
+  clientId: string | null,
+  redirectUri: string | null,
 ): EmailConnectResponse {
   const known = EMAIL_AUTHORIZE[provider];
-  const ready = emailOAuthClientFromPair(client?.clientId ?? null, client?.redirectUri ?? null);
-  if (ready === null) return { ok: false, connected: false, error: known.missing };
+  const ready = emailOAuthClientFromPair(provider, clientId, redirectUri);
+  if (!ready.ok) return ready;
   const url = new URL(known.endpoint);
-  url.searchParams.set("client_id", ready.clientId);
-  url.searchParams.set("redirect_uri", ready.redirectUri);
+  url.searchParams.set("client_id", ready.client.clientId);
+  url.searchParams.set("redirect_uri", ready.client.redirectUri);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", known.scope);
+  url.searchParams.set("access_type", "offline");
+  url.searchParams.set("prompt", "consent");
   return { ok: true, connected: false, authorizationUrl: url.toString() };
 }

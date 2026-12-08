@@ -70,7 +70,7 @@ export function BotConnectorsPanel(props: {
             padded={false}
           />
           <p className="text-xs text-muted-foreground">
-            {gt`In Google Auth platform, set the user type to Personal and create a Desktop app client. Store bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret, bot-gmail-oauth-redirect-uri, and bot-gmail-oauth-refresh-token in the secret store.`}
+            {gt`Connect opens Google's consent screen. It needs a Desktop app client from Google Auth platform: its id in the secret store as bot-gmail-oauth-client-id, and http://127.0.0.1 as bot-gmail-oauth-redirect-uri. If one is missing, Connect names it.`}
           </p>
         </>
       ) : (

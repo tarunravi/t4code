@@ -6,7 +6,6 @@ import {
   EMAIL_OAUTH_CLIENT_SECRETS,
   EMAIL_SWITCH_ERROR,
   builtinConnectorRow,
-  emailOAuthClientFromPair,
   parseConnectorWrite,
   presentConnectors,
   startEmailConnect,
@@ -44,37 +43,46 @@ describe("bot connectors", () => {
     assert.strictEqual(JSON.stringify(listed).includes("token"), false);
   });
 
-  it("does not report a mailbox connected when no OAuth client is configured", () => {
-    const gmail = startEmailConnect("gmail", emailOAuthClientFromPair(null, null));
-    assert.deepStrictEqual(gmail, {
+  it("names the missing secret and does not report a mailbox connected", () => {
+    assert.deepStrictEqual(startEmailConnect("gmail", null, null), {
       ok: false,
       connected: false,
-      error: "This connection needs a Google app. The mailbox stays disconnected.",
+      error:
+        "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-redirect-uri. The mailbox stays disconnected.",
     });
-    const outlook = startEmailConnect(
-      "gmail",
-      emailOAuthClientFromPair("  ", "http://example.test/callback"),
-    );
-    assert.strictEqual(outlook.ok, false);
-    assert.strictEqual(outlook.connected, false);
-    if (outlook.ok) return;
-    assert.match(outlook.error, /Google app/);
-    assert.strictEqual("authorizationUrl" in outlook, false);
+    const noRedirect = startEmailConnect("gmail", "google-client", "  ");
+    assert.strictEqual(noRedirect.ok, false);
+    if (noRedirect.ok) return;
+    assert.match(noRedirect.error, /: bot-gmail-oauth-redirect-uri\./);
+    assert.strictEqual("authorizationUrl" in noRedirect, false);
 
+    const remote = startEmailConnect("gmail", "google-client", "http://example.test/callback");
+    assert.strictEqual(remote.ok, false);
+    if (remote.ok) return;
+    assert.match(remote.error, /^bot-gmail-oauth-redirect-uri must be/);
+    assert.strictEqual(remote.error.includes("example.test"), false);
+  });
+
+  it("starts Google consent for a Desktop client's loopback redirect", () => {
     const names = EMAIL_OAUTH_CLIENT_SECRETS.gmail;
-    const ready = startEmailConnect(
-      "gmail",
-      emailOAuthClientFromPair("google-client", "https://example.test/callback"),
-    );
-    assert.strictEqual(ready.connected, false);
-    assert.strictEqual(ready.ok, true);
-    if (!ready.ok) return;
-    const url = new URL(ready.authorizationUrl);
-    assert.strictEqual(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
-    assert.strictEqual(url.searchParams.get("client_id"), "google-client");
-    assert.strictEqual(url.searchParams.get("response_type"), "code");
     assert.strictEqual(names.clientId, "bot-gmail-oauth-client-id");
-    assert.strictEqual(ready.authorizationUrl.includes("refresh"), false);
+    for (const redirect of [
+      "http://127.0.0.1",
+      "http://localhost:8765",
+      "https://example.test/cb",
+    ]) {
+      const ready = startEmailConnect("gmail", " google-client ", redirect);
+      assert.strictEqual(ready.connected, false);
+      assert.strictEqual(ready.ok, true);
+      if (!ready.ok) return;
+      const url = new URL(ready.authorizationUrl);
+      assert.strictEqual(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
+      assert.strictEqual(url.searchParams.get("client_id"), "google-client");
+      assert.strictEqual(url.searchParams.get("redirect_uri"), redirect);
+      assert.strictEqual(url.searchParams.get("response_type"), "code");
+      assert.strictEqual(url.searchParams.get("access_type"), "offline");
+      assert.strictEqual(url.searchParams.get("prompt"), "consent");
+    }
   });
 
   it("connects a default by id or name and adds a custom connector by name", () => {

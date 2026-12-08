@@ -95,9 +95,28 @@ const racingStore = Layer.effect(
 const serveBots = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   store: Layer.Layer<BotStore.BotStore, never, BotDatabase.BotDatabase> = BotStore.layer,
+  secrets: Readonly<Record<string, string>> = {},
 ) =>
   Effect.gen(function* () {
     const cua = yield* FakeCuaSpaceAdapter.make;
+    const seededSecrets = Layer.effect(
+      ServerSecretStore.ServerSecretStore,
+      Effect.gen(function* () {
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        for (const [name, value] of Object.entries(secrets)) {
+          yield* secretStore.set(name, new TextEncoder().encode(value)).pipe(Effect.orDie);
+        }
+        return secretStore;
+      }),
+    ).pipe(
+      Layer.provide(
+        ServerSecretStore.layer.pipe(
+          Layer.provide(ServerConfig.layerTest("/tmp", { prefix: "t3-bot-email-secrets-" })),
+          Layer.provide(SecureRandom.layerWebCrypto),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
     const deps = Layer.mergeAll(
       store.pipe(Layer.provide(BotDatabase.layerAt(":memory:"))),
       BotMemory.layer,
@@ -110,11 +129,7 @@ const serveBots = (
       Layer.mock(ServerSettings.ServerSettingsService)({
         getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
       }),
-      ServerSecretStore.layer.pipe(
-        Layer.provide(ServerConfig.layerTest("/tmp", { prefix: "t3-bot-email-secrets-" })),
-        Layer.provide(SecureRandom.layerWebCrypto),
-        Layer.provide(NodeServices.layer),
-      ),
+      seededSecrets,
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({
         authenticateHttpRequest: () =>
           Effect.succeed({ scopes } as unknown as EnvironmentAuth.AuthenticatedSession),
@@ -272,7 +287,7 @@ it.live("does not connect Gmail when no OAuth client is configured", () =>
     assert.strictEqual(connect.body?.authorizationUrl, undefined);
     assert.strictEqual(
       connect.body?.error,
-      "This connection needs a Google app. The mailbox stays disconnected.",
+      "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-redirect-uri. The mailbox stays disconnected.",
     );
     const toggled = yield* request(
       "/api/bots/wren/connectors",
@@ -284,6 +299,30 @@ it.live("does not connect Gmail when no OAuth client is configured", () =>
       connectors.body?.connectors?.find((connector) => connector.id === "email")?.connected,
       false,
     );
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("returns Google's consent URL for a Desktop client in the secret store", () =>
+  Effect.gen(function* () {
+    const request = yield* serveBots(
+      [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+      BotStore.layer,
+      {
+        "bot-gmail-oauth-client-id": "desktop-client.apps.googleusercontent.com",
+        "bot-gmail-oauth-redirect-uri": "http://127.0.0.1",
+      },
+    );
+    assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
+    const connect = yield* request("/api/bots/wren/connectors/email", post({ provider: "gmail" }));
+    assert.strictEqual(connect.status, 200);
+    assert.strictEqual(connect.body?.connected, false);
+    const url = new URL(connect.body?.authorizationUrl ?? "");
+    assert.strictEqual(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
+    assert.strictEqual(
+      url.searchParams.get("client_id"),
+      "desktop-client.apps.googleusercontent.com",
+    );
+    assert.strictEqual(url.searchParams.get("redirect_uri"), "http://127.0.0.1");
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 

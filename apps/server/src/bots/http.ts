@@ -12,7 +12,6 @@ import {
 } from "@t3tools/bots/computer";
 import {
   EMAIL_OAUTH_CLIENT_SECRETS,
-  emailOAuthClientFromPair,
   emailProviderOf,
   parseConnectorWrite,
   presentConnectors,
@@ -636,11 +635,11 @@ const createThread = Effect.gen(function* () {
         ),
         Effect.orElseSucceed(() => null),
       );
-    const client = emailOAuthClientFromPair(
+    const started = startEmailConnect(
+      requested.provider,
       yield* readSecret(names.clientId),
       yield* readSecret(names.redirectUri),
     );
-    const started = startEmailConnect(requested.provider, client);
     // The authorization URL is not a grant. The connector row stays untouched.
     return yield* HttpServerResponse.json(started, {
       status: started.ok ? 200 : 400,
