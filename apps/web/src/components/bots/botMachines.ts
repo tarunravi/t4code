@@ -7,11 +7,20 @@ export interface BotMachineChoice {
   readonly label: string;
 }
 
+export type BotComputerAction =
+  | "status"
+  | "attach"
+  | "takeover"
+  | "handback"
+  | "cancel-takeover"
+  | "viewer-ticket";
+
 export type BotEndpoint =
   | { readonly kind: "collection" }
   | { readonly kind: "bot"; readonly handle: string }
   | { readonly kind: "connectors"; readonly handle: string }
-  | { readonly kind: "email"; readonly handle: string };
+  | { readonly kind: "email"; readonly handle: string }
+  | { readonly kind: "computer"; readonly handle: string; readonly action: BotComputerAction };
 
 /** A bots HTTP call for one environment. `POST` collection is `POST /api/bots`. */
 export interface BotHttpCall {
@@ -19,6 +28,8 @@ export interface BotHttpCall {
   readonly method: "GET" | "POST" | "PATCH" | "DELETE";
   readonly endpoint: BotEndpoint;
   readonly body?: unknown;
+  /** Attach can spend a while creating the bot's Space. */
+  readonly timeoutMs?: number;
 }
 
 export interface BotSearch {

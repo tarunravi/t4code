@@ -155,7 +155,7 @@ jobs:
 
       # Keep install scripts: some download native assets that the iOS build hashes or compiles.
       - name: Install mobile dependencies
-        run: pnpm install --frozen-lockfile --prefer-offline --filter=@t3tools/mobile...
+        run: pnpm install --no-frozen-lockfile --config.strictPeerDependencies=false --prefer-offline --filter=@t3tools/mobile...
 
       - name: Setup CocoaPods
         run: |

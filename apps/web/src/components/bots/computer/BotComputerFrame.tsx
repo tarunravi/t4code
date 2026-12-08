@@ -1,19 +1,24 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { Minimize2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { cn } from "~/lib/utils";
+import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 
 import { loadBotRegistry } from "../botRegistry.ts";
 import { BotComputerPill } from "./BotComputerPill.tsx";
 import {
+  attachComputer,
   computerViewerSrc,
   handBackComputer,
   mintComputerViewer,
   readComputerStatus,
   skipComputerHelp,
   takeComputerControl,
+  type ComputerResult,
 } from "./botComputerClient.ts";
+import type { BotComputerViewerTicket as BotComputerViewerTicketType } from "@t3tools/bots/computer";
 
 type FramePhase = "loading" | "asleep" | "watch" | "control" | "error";
 type ViewerKind = "pending" | "desktop" | "shell";
@@ -50,9 +55,11 @@ function EmptyDesktop() {
 export function BotComputerFrame(props: {
   readonly handle: string;
   readonly threadId: string | null;
+  readonly environmentId: EnvironmentId;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(props.environmentId);
   const [phase, setPhase] = useState<FramePhase>("loading");
   const [helpReason, setHelpReason] = useState<string | null>(null);
   const [src, setSrc] = useState<string | null>(null);
@@ -68,10 +75,30 @@ export function BotComputerFrame(props: {
       setError(message);
       setPhase("error");
     };
+    const openViewer = (
+      ticket: ComputerResult<BotComputerViewerTicketType>,
+      mode: "watch" | "control",
+    ) => {
+      if (cancelled) return;
+      if (!ticket.ok) return fail(ticket.error);
+      if (httpBaseUrl === null) return fail("offline");
+      const viewer = computerViewerSrc(ticket.value, httpBaseUrl);
+      if (viewer === null) return fail("address");
+      setViewerKind("pending");
+      setSrc(viewer);
+      setPhase(mode);
+    };
     void (async () => {
-      const status = await readComputerStatus(props.handle);
+      if (httpBaseUrl === null) return fail("offline");
+      let status = await readComputerStatus(props.environmentId, props.handle);
       if (cancelled) return;
       if (!status.ok) return fail(status.error);
+      if (status.value.controlState === "detached") {
+        const attached = await attachComputer(props.environmentId, props.handle);
+        if (cancelled) return;
+        if (!attached.ok) return fail(attached.error);
+        status = attached;
+      }
       if (status.value.controlState === "detached") {
         setPhase("asleep");
         return;
@@ -82,32 +109,26 @@ export function BotComputerFrame(props: {
           : null,
       );
       const mode = status.value.controlState === "human_control" ? "control" : "watch";
-      const ticket = await mintComputerViewer(props.handle, mode);
-      if (cancelled) return;
-      if (!ticket.ok) return fail(ticket.error);
-      const viewer = computerViewerSrc(ticket.value);
-      if (viewer === null) return fail("address");
-      setViewerKind("pending");
-      setSrc(viewer);
-      setPhase(mode);
+      openViewer(await mintComputerViewer(props.environmentId, props.handle, mode), mode);
     })();
     return () => {
       cancelled = true;
     };
-  }, [props.handle]);
+  }, [httpBaseUrl, props.environmentId, props.handle]);
 
   const takeControl = () => {
     if (busy) return;
     setBusy(true);
     void (async () => {
-      const taken = await takeComputerControl(props.handle, props.threadId);
+      const taken = await takeComputerControl(props.environmentId, props.handle, props.threadId);
       setBusy(false);
       if (!taken.ok) {
         setError(taken.error);
         setPhase("error");
         return;
       }
-      const viewer = computerViewerSrc(taken.value.viewer);
+      const viewer =
+        httpBaseUrl === null ? null : computerViewerSrc(taken.value.viewer, httpBaseUrl);
       if (viewer === null) {
         setError("address");
         setPhase("error");
@@ -126,21 +147,21 @@ export function BotComputerFrame(props: {
     if (busy) return;
     setBusy(true);
     void (async () => {
-      const handed = await handBackComputer(props.handle);
+      const handed = await handBackComputer(props.environmentId, props.handle);
       if (!handed.ok) {
         setBusy(false);
         setError(handed.error);
         setPhase("error");
         return;
       }
-      const ticket = await mintComputerViewer(props.handle, "watch");
+      const ticket = await mintComputerViewer(props.environmentId, props.handle, "watch");
       setBusy(false);
       if (!ticket.ok) {
         setError(ticket.error);
         setPhase("error");
         return;
       }
-      const viewer = computerViewerSrc(ticket.value);
+      const viewer = httpBaseUrl === null ? null : computerViewerSrc(ticket.value, httpBaseUrl);
       if (viewer === null) {
         setError("address");
         setPhase("error");
@@ -159,7 +180,7 @@ export function BotComputerFrame(props: {
     if (busy) return;
     setBusy(true);
     void (async () => {
-      const skipped = await skipComputerHelp(props.handle);
+      const skipped = await skipComputerHelp(props.environmentId, props.handle);
       setBusy(false);
       if (!skipped.ok) {
         setError(skipped.error);
@@ -210,7 +231,9 @@ export function BotComputerFrame(props: {
             {phase === "asleep" ? <T>This computer is asleep.</T> : null}
             {phase === "error" ? (
               <p role="alert">
-                {error === "address" || error === null ? (
+                {error === "offline" ? (
+                  <T>That machine is not connected.</T>
+                ) : error === "address" || error === null ? (
                   <T>The computer viewer address was refused.</T>
                 ) : (
                   error

@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import {
   BotComputerSnapshot,
   BotComputerViewerTicket,
@@ -7,9 +8,10 @@ import {
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 
-import { fetchPrimaryEnvironment } from "~/environments/primary/primaryFetch";
-import { resolvePrimaryEnvironmentHttpUrl } from "~/environments/primary/target";
 import { m } from "~/i18n/messages";
+
+import { connectedBotHttp } from "../botRegistry.ts";
+import type { BotComputerAction } from "../botMachines.ts";
 
 export type ComputerResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -20,35 +22,48 @@ export function computerAwake(
   return computer != null && computer.controlState !== "detached";
 }
 
-/** Same-origin proxy `url#hash`. Anything else is not a ticket the client may load. */
-export function computerViewerSrc(ticket: {
-  readonly url: string;
-  readonly hash: string;
-}): string | null {
+/**
+ * The viewer lives on the machine the bot runs on. The path is the ticketed
+ * proxy; joining it to any other machine is a 404.
+ */
+export function computerViewerSrc(
+  ticket: {
+    readonly url: string;
+    readonly hash: string;
+  },
+  httpBaseUrl: string,
+): string | null {
   if (!ticket.url.startsWith("/api/bots/") || ticket.url.includes("..")) return null;
   const hash = ticket.hash.replace(/^#/u, "");
   if (hash.length === 0 || /[\s#]/u.test(hash)) return null;
-  return `${resolvePrimaryEnvironmentHttpUrl(ticket.url)}#${hash}`;
-}
-
-async function readError(response: Response): Promise<string> {
-  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
-  return typeof body?.error === "string" && body.error !== ""
-    ? body.error
-    : `${response.status} ${response.statusText}`;
+  const base = httpBaseUrl.replace(/\/$/u, "");
+  if (!base.startsWith("http://") && !base.startsWith("https://")) return null;
+  return `${base}${ticket.url}#${hash}`;
 }
 
 async function request(
-  path: string,
-  init?: RequestInit,
+  environmentId: EnvironmentId,
+  handle: string,
+  action: BotComputerAction,
+  body?: unknown,
 ): Promise<{ ok: true; body: unknown } | { ok: false; error: string }> {
-  try {
-    const response = await fetchPrimaryEnvironment(resolvePrimaryEnvironmentHttpUrl(path), init);
-    if (!response.ok) return { ok: false, error: await readError(response) };
-    return { ok: true, body: await response.json() };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  const result = await connectedBotHttp({
+    environmentId,
+    method: action === "status" ? "GET" : "POST",
+    endpoint: { kind: "computer", handle, action },
+    ...(body === undefined ? {} : { body }),
+    timeoutMs: action === "attach" ? 120_000 : 20_000,
+  });
+  if (!result.ok) {
+    return {
+      ok: false,
+      error:
+        result.error === "404 Not Found"
+          ? m(msg`This machine's T3 does not have the computer yet.`)
+          : result.error,
+    };
   }
+  return { ok: true, body: result.json };
 }
 
 function decode<S extends Schema.Decoder<unknown>>(schema: S, value: unknown, label: string) {
@@ -61,14 +76,11 @@ function decode<S extends Schema.Decoder<unknown>>(schema: S, value: unknown, la
       } as const);
 }
 
-function botPath(handle: string, suffix = "") {
-  return `/api/bots/${encodeURIComponent(handle)}/computer${suffix}`;
-}
-
 export async function readComputerStatus(
+  environmentId: EnvironmentId,
   handle: string,
 ): Promise<ComputerResult<BotComputerSnapshotType>> {
-  const response = await request(botPath(handle));
+  const response = await request(environmentId, handle, "status");
   if (!response.ok) return response;
   const body = decode(
     Schema.Struct({ snapshot: BotComputerSnapshot }),
@@ -78,17 +90,30 @@ export async function readComputerStatus(
   return body.ok ? { ok: true, value: body.value.snapshot } : body;
 }
 
+/** Creates this bot's own Cua Space on its machine when it does not have one yet. */
+export async function attachComputer(
+  environmentId: EnvironmentId,
+  handle: string,
+): Promise<ComputerResult<BotComputerSnapshotType>> {
+  const response = await request(environmentId, handle, "attach", {});
+  if (!response.ok) return response;
+  const body = decode(Schema.Struct({ snapshot: BotComputerSnapshot }), response.body, "Attach");
+  return body.ok ? { ok: true, value: body.value.snapshot } : body;
+}
+
 export async function takeComputerControl(
+  environmentId: EnvironmentId,
   handle: string,
   threadId: string | null,
 ): Promise<
   ComputerResult<{ snapshot: BotComputerSnapshotType; viewer: BotComputerViewerTicketType }>
 > {
-  const response = await request(botPath(handle, "/takeover"), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(threadId === null ? {} : { threadId }),
-  });
+  const response = await request(
+    environmentId,
+    handle,
+    "takeover",
+    threadId === null ? {} : { threadId },
+  );
   if (!response.ok) return response;
   return decode(
     Schema.Struct({ snapshot: BotComputerSnapshot, viewer: BotComputerViewerTicket }),
@@ -98,40 +123,31 @@ export async function takeComputerControl(
 }
 
 export async function skipComputerHelp(
+  environmentId: EnvironmentId,
   handle: string,
 ): Promise<ComputerResult<BotComputerSnapshotType>> {
-  const response = await request(botPath(handle, "/cancel-takeover"), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({}),
-  });
+  const response = await request(environmentId, handle, "cancel-takeover", {});
   if (!response.ok) return response;
   const body = decode(Schema.Struct({ snapshot: BotComputerSnapshot }), response.body, "Skip");
   return body.ok ? { ok: true, value: body.value.snapshot } : body;
 }
 
 export async function handBackComputer(
+  environmentId: EnvironmentId,
   handle: string,
 ): Promise<ComputerResult<BotComputerSnapshotType>> {
-  const response = await request(botPath(handle, "/handback"), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({}),
-  });
+  const response = await request(environmentId, handle, "handback", {});
   if (!response.ok) return response;
   const body = decode(Schema.Struct({ snapshot: BotComputerSnapshot }), response.body, "Hand back");
   return body.ok ? { ok: true, value: body.value.snapshot } : body;
 }
 
 export async function mintComputerViewer(
+  environmentId: EnvironmentId,
   handle: string,
   mode: "watch" | "control",
 ): Promise<ComputerResult<BotComputerViewerTicketType>> {
-  const response = await request(botPath(handle, "/viewer-ticket"), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode }),
-  });
+  const response = await request(environmentId, handle, "viewer-ticket", { mode });
   if (!response.ok) return response;
   const body = decode(
     Schema.Struct({ viewer: BotComputerViewerTicket }),

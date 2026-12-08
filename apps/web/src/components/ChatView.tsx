@@ -4013,6 +4013,7 @@ export default function ChatView(props: ChatViewProps) {
         <BotComputerFrame
           handle={botChat.handle}
           threadId={botChat.threadId}
+          environmentId={botChat.environmentId}
           onClose={closeBotComputer}
         />
       ) : null}

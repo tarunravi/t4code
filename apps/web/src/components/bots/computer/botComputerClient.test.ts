@@ -1,9 +1,9 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
 import * as Schema from "effect/Schema";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { fetchPrimaryEnvironment } from "~/environments/primary/primaryFetch";
-
+import { connectedBotHttp } from "../botRegistry.ts";
 import {
   computerAwake,
   computerViewerSrc,
@@ -13,15 +13,12 @@ import {
   takeComputerControl,
 } from "./botComputerClient.ts";
 
-vi.mock("~/environments/primary/primaryFetch", () => ({
-  fetchPrimaryEnvironment: vi.fn(),
+vi.mock("../botRegistry.ts", () => ({
+  connectedBotHttp: vi.fn(),
 }));
 
-vi.mock("~/environments/primary/target", () => ({
-  resolvePrimaryEnvironmentHttpUrl: (pathname: string) => `http://env.test${pathname}`,
-}));
-
-const fetchMock = vi.mocked(fetchPrimaryEnvironment);
+const http = vi.mocked(connectedBotHttp);
+const environmentId = EnvironmentId.make("env-t1");
 
 const snapshot = {
   botHandle: "wren",
@@ -43,20 +40,11 @@ const viewer = {
   expiresAtUnix: 1,
 };
 
-function json(body: unknown, ok = true): Response {
-  return {
-    ok,
-    status: ok ? 200 : 409,
-    statusText: ok ? "OK" : "Conflict",
-    json: async () => body,
-  } as Response;
-}
-
 const decodeBotSummary = Schema.decodeSync(EnvironmentBotSummary);
 
 describe("computer endpoints", () => {
   beforeEach(() => {
-    fetchMock.mockReset();
+    http.mockReset();
   });
 
   it("decodes the computer summary onto a bot card", () => {
@@ -78,52 +66,65 @@ describe("computer endpoints", () => {
     expect(computerAwake({ controlState: "detached" })).toBe(false);
   });
 
-  it("reads status and posts takeover, handback, and a viewer ticket", async () => {
-    fetchMock.mockResolvedValueOnce(json({ snapshot }));
-    await expect(readComputerStatus("wren")).resolves.toMatchObject({
+  it("asks the bot's own machine, not whichever machine is primary", async () => {
+    http.mockResolvedValueOnce({ ok: true, json: { snapshot }, error: null });
+    await expect(readComputerStatus(environmentId, "wren")).resolves.toMatchObject({
       ok: true,
       value: { controlState: "ready" },
     });
-    expect(fetchMock).toHaveBeenCalledWith("http://env.test/api/bots/wren/computer", undefined);
-
-    fetchMock.mockResolvedValueOnce(
-      json({
-        snapshot: { ...snapshot, controlState: "human_control" },
-        viewer: { ...viewer, mode: "control" },
+    expect(http).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId,
+        method: "GET",
+        endpoint: { kind: "computer", handle: "wren", action: "status" },
       }),
     );
-    const taken = await takeComputerControl("wren", "thread-1");
-    expect(taken.ok).toBe(true);
-    expect(fetchMock).toHaveBeenLastCalledWith("http://env.test/api/bots/wren/computer/takeover", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ threadId: "thread-1" }),
-    });
 
-    fetchMock.mockResolvedValueOnce(json({ snapshot }));
-    await handBackComputer("wren");
-    expect(fetchMock).toHaveBeenLastCalledWith("http://env.test/api/bots/wren/computer/handback", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "{}",
-    });
-
-    fetchMock.mockResolvedValueOnce(json({ viewer }));
-    const ticket = await mintComputerViewer("wren", "watch");
-    expect(ticket.ok && computerViewerSrc(ticket.value)).toBe(
-      "http://env.test/api/bots/wren/computer/viewer/s/sid/#opaque",
-    );
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      "http://env.test/api/bots/wren/computer/viewer-ticket",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mode: "watch" }),
+    http.mockResolvedValueOnce({
+      ok: true,
+      json: {
+        snapshot: { ...snapshot, controlState: "human_control" },
+        viewer: { ...viewer, mode: "control" },
       },
+      error: null,
+    });
+    const taken = await takeComputerControl(environmentId, "wren", "thread-1");
+    expect(taken.ok).toBe(true);
+    expect(http).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        environmentId,
+        method: "POST",
+        endpoint: { kind: "computer", handle: "wren", action: "takeover" },
+        body: { threadId: "thread-1" },
+      }),
+    );
+
+    http.mockResolvedValueOnce({ ok: true, json: { snapshot }, error: null });
+    await handBackComputer(environmentId, "wren");
+    expect(http).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        endpoint: { kind: "computer", handle: "wren", action: "handback" },
+      }),
+    );
+
+    http.mockResolvedValueOnce({ ok: true, json: { viewer }, error: null });
+    const ticket = await mintComputerViewer(environmentId, "wren", "watch");
+    expect(ticket.ok && computerViewerSrc(ticket.value, "https://t1.example/")).toBe(
+      "https://t1.example/api/bots/wren/computer/viewer/s/sid/#opaque",
     );
   });
 
+  it("says when that machine's server has no computer route", async () => {
+    http.mockResolvedValueOnce({ ok: false, json: null, error: "404 Not Found" });
+    await expect(readComputerStatus(environmentId, "wren")).resolves.toEqual({
+      ok: false,
+      error: "This machine's T3 does not have the computer yet.",
+    });
+  });
+
   it("refuses a viewer address that is not the computer proxy", () => {
-    expect(computerViewerSrc({ url: "https://cua.example/view", hash: "x" })).toBeNull();
+    expect(
+      computerViewerSrc({ url: "https://cua.example/view", hash: "x" }, "https://t1.example"),
+    ).toBeNull();
   });
 });

@@ -132,10 +132,32 @@ const botHttpCommand = createEnvironmentCommand(connectionAtomRuntime, {
             signed.url =
               call.method === "DELETE" ? urls.archive({ params }) : urls.updateSettings({ params });
             break;
+          case "computer":
+            switch (call.endpoint.action) {
+              case "status":
+                signed.url = urls.computerStatus({ params });
+                break;
+              case "attach":
+                signed.url = urls.computerAttach({ params });
+                break;
+              case "takeover":
+                signed.url = urls.computerTakeover({ params });
+                break;
+              case "handback":
+                signed.url = urls.computerHandback({ params });
+                break;
+              case "cancel-takeover":
+                signed.url = urls.computerCancelTakeover({ params });
+                break;
+              case "viewer-ticket":
+                signed.url = urls.computerViewerTicket({ params });
+                break;
+            }
+            break;
         }
         return signed.url;
       },
-      timeoutMs: 8_000,
+      timeoutMs: call.timeoutMs ?? 8_000,
       request: ({ headers }) =>
         Effect.promise(async (): Promise<BotHttpResult> => {
           try {
@@ -175,7 +197,7 @@ const botHttpCommand = createEnvironmentCommand(connectionAtomRuntime, {
   },
 });
 
-async function connectedBotHttp(call: BotHttpCall): Promise<BotHttpResult> {
+export async function connectedBotHttp(call: BotHttpCall): Promise<BotHttpResult> {
   try {
     const result = await runAtomCommand(
       appAtomRegistry,

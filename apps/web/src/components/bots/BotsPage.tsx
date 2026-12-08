@@ -193,6 +193,7 @@ export function BotsPage() {
           key={`${selected.environmentId}:${selected.handle}`}
           handle={selected.handle}
           threadId={selected.threadId}
+          environmentId={selected.environmentId}
           onClose={() => setComputer(false)}
         />
       ) : null}
