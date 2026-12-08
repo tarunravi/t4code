@@ -35,6 +35,11 @@ header:hover > [data-bot-mascot],
   animation: bot-mascot-working-bob 1400ms ease-in-out infinite;
 }
 
+/* The chat's working line: a squash, a hop, and a tilt, the way a Grok bot dances. */
+[data-bot-mascot][data-dancing="true"] {
+  animation: bot-mascot-dance 900ms ease-in-out infinite;
+}
+
 /* Thinking replaces the eyes with three dots. They take turns rising so the mark stays alive. */
 [data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle {
   transform-box: fill-box;
@@ -66,6 +71,25 @@ header:hover > [data-bot-mascot],
   }
   84% {
     transform: translateY(-2px) scale(0.98, 1.02);
+  }
+}
+
+@keyframes bot-mascot-dance {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1, 1);
+  }
+  18% {
+    transform: translateY(0) rotate(-8deg) scale(1.16, 0.84);
+  }
+  42% {
+    transform: translateY(-8px) rotate(8deg) scale(0.9, 1.14);
+  }
+  64% {
+    transform: translateY(0) rotate(-6deg) scale(1.1, 0.9);
+  }
+  82% {
+    transform: translateY(-3px) rotate(4deg) scale(0.96, 1.06);
   }
 }
 
@@ -115,6 +139,7 @@ header:hover > [data-bot-mascot],
   header:hover > [data-bot-mascot],
   [data-bot-row]:hover [data-bot-mascot],
   [data-bot-mascot][data-working="true"],
+  [data-bot-mascot][data-dancing="true"],
   [data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle {
     animation: none;
   }

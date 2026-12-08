@@ -223,14 +223,8 @@ it("keeps live tool details folded and shows bot approvals and questions", async
   await expect.element(approvalRow.getByText("publish drafts")).toBeVisible();
   await expect.element(approvalRow.getByRole("button", { name: "Approve" })).toBeEnabled();
   await expect.element(approvalRow.getByRole("button", { name: "Decline" })).toBeEnabled();
-  const activity = chat.getByRole("button", { name: /Working….*1 step/ });
-  await expect.element(activity).toHaveAttribute("aria-expanded", "false");
-  expect(chat.getByText("ls queued-drafts", { exact: true }).query()).toBeNull();
-  await activity.click();
-  const tools = chat.getByRole("list", { name: "Tool activity" });
-  await expect.element(tools.getByText("ls queued-drafts", { exact: true })).toBeVisible();
-  await tools.getByRole("button", { name: /Shell/ }).click();
-  await expect.element(tools.getByText(/draft-1\.txt/)).toBeVisible();
+  await expect.element(chat.getByText("Running ls queued-drafts")).toBeVisible();
+  expect(chat.getByText("draft-1.txt", { exact: true }).query()).toBeNull();
 
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${question.id}` as never });
   await expect.element(page.getByText("Which draft should I publish?")).toBeVisible();

@@ -1,4 +1,5 @@
 import type { OrchestrationV2ThreadShell, ScopedThreadRef } from "@t3tools/contracts";
+import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
 import { useGT } from "gt-react";
 import { CheckIcon, ChevronRightIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import {
@@ -129,7 +130,13 @@ export function BotChatHeader(props: {
       data-bot-chat-header
       onClick={openInspector}
     >
-      <BotMascot shape={bot.shape} color={bot.color} size={22} thinking={working} />
+      <BotMascot
+        shape={bot.shape}
+        color={bot.color}
+        size={22}
+        thinking={working}
+        dancing={working}
+      />
       <span className="truncate text-sm font-medium text-foreground">{bot.name}</span>
     </Button>
   );
@@ -225,7 +232,7 @@ function QuietWorkLine(props: {
     if (running.kind === "tool" && botComputerTool(running.name) !== null) return null;
     return (
       <div className="flex items-center gap-2 px-1" data-bot-working-line>
-        <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} working />
+        <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} dancing />
         <p className="min-w-0 truncate text-sm text-muted-foreground">{workText(running, gt)}</p>
       </div>
     );
@@ -242,6 +249,78 @@ function QuietWorkLine(props: {
  * A run of tool calls as one quiet status line that opens to the steps.
  * The bots page never opens it: the step list is the normal thread's work log.
  */
+function entriesHaveRunningTool(entries: readonly BotChatEntry[]): boolean {
+  return entries.some(
+    (entry) => entry.kind === "tools" && entry.tools.some((tool) => tool.state === "running"),
+  );
+}
+
+function HandlingLine(props: { readonly bot: BotCard }) {
+  const gt = useGT();
+  return (
+    <div className="flex items-center gap-2 px-1" data-bot-working-line>
+      <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} dancing />
+      <p className="text-sm text-muted-foreground">{gt`Handling it`}</p>
+    </div>
+  );
+}
+
+const OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+function BotQuestionCard(props: {
+  readonly prompt: ThreadPendingUserInput;
+  readonly disabled: boolean;
+  readonly onAnswer: (questionId: string, optionValue: string) => boolean;
+  readonly onAdvance: () => void;
+}) {
+  const gt = useGT();
+  const [index, setIndex] = useState(0);
+  const question = props.prompt.questions[index] ?? props.prompt.questions[0];
+  if (question === undefined) return null;
+  const choose = (value: string) => {
+    if (props.disabled) return;
+    if (!props.onAnswer(question.id, value)) return;
+    if (question.multiSelect) return;
+    window.setTimeout(() => props.onAdvance(), 0);
+    if (index + 1 < props.prompt.questions.length) setIndex(index + 1);
+  };
+  return (
+    <div
+      className="w-full max-w-md rounded-2xl border border-border bg-card px-4 py-3 shadow-sm"
+      data-bot-question={props.prompt.requestId}
+    >
+      <p className="text-sm font-medium text-foreground">{question.question}</p>
+      <div className="mt-3 flex flex-col gap-1" role="listbox" aria-label={question.question}>
+        {question.options.map((option, optionIndex) => (
+          <button
+            key={option.value ?? option.label}
+            type="button"
+            role="option"
+            disabled={props.disabled}
+            className="flex items-center gap-3 rounded-xl px-2 py-2 text-left text-sm hover:bg-accent disabled:opacity-50"
+            onClick={() => choose(option.value ?? option.label)}
+          >
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
+              {OPTION_LETTERS[optionIndex] ?? optionIndex + 1}
+            </span>
+            <span className="min-w-0">
+              <span className="block">{option.label}</span>
+              {option.description === "" ? null : (
+                <span className="block text-xs text-muted-foreground">{option.description}</span>
+              )}
+            </span>
+          </button>
+        ))}
+      </div>
+      {props.prompt.questions.length > 1 ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {gt`${{ current: index + 1 }} of ${{ total: props.prompt.questions.length }}`}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function ToolsBlock(props: {
   readonly entry: Extract<BotChatEntry, { kind: "tools" }>;
   readonly bot: BotCard;
@@ -506,6 +585,9 @@ export function BotChatTimeline(
     readonly bottomInset: number;
     readonly pendingApprovals: ReadonlyArray<PendingApproval>;
     readonly heldApprovalRequestIds: ReadonlySet<string>;
+    readonly pendingQuestion: ThreadPendingUserInput | null;
+    readonly onAnswerQuestion: (questionId: string, optionValue: string) => boolean;
+    readonly onAdvanceQuestion: () => void;
   } & Pick<
     TimelineRowSharedState,
     "respondingRequestIds" | "canOperateThread" | "onRespondToApproval"
@@ -591,6 +673,18 @@ export function BotChatTimeline(
             ))
           )}
           <ComputerSteps items={items} />
+          {props.pendingQuestion === null ? null : (
+            <BotQuestionCard
+              key={props.pendingQuestion.requestId}
+              prompt={props.pendingQuestion}
+              disabled={!props.canOperateThread}
+              onAnswer={props.onAnswerQuestion}
+              onAdvance={props.onAdvanceQuestion}
+            />
+          )}
+          {working && !entriesHaveRunningTool(entries) && props.pendingQuestion === null ? (
+            <HandlingLine bot={props.bot} />
+          ) : null}
           {props.pendingApprovals
             .filter((approval) => !props.heldApprovalRequestIds.has(approval.requestId))
             .map((approval) => (

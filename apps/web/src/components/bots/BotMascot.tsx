@@ -38,6 +38,7 @@ export function BotMascot({
   size,
   working = false,
   thinking = false,
+  dancing = false,
   disc = false,
   className,
 }: {
@@ -47,6 +48,8 @@ export function BotMascot({
   readonly working?: boolean;
   /** Three dots in place of the eyes while the bot is working. */
   readonly thinking?: boolean;
+  /** A squash-and-hop loop, for the line that says the bot is working. */
+  readonly dancing?: boolean;
   /** A circle, for a rail where every control is a disc whatever shape the bot picked. */
   readonly disc?: boolean;
   readonly className?: string;
@@ -63,8 +66,9 @@ export function BotMascot({
       className={cn("shrink-0 overflow-visible", className)}
       data-bot-mascot
       data-color={id}
-      data-working={working && !thinking}
-      data-thinking={thinking}
+      data-working={working && !thinking && !dancing}
+      data-dancing={dancing || undefined}
+      data-thinking={thinking || dancing}
       data-disc={disc || undefined}
     >
       <g key={`${disc ? "disc" : shape}-${color}`} data-bot-mascot-pop>

@@ -154,7 +154,7 @@ export function BotChatScreen(props: {
             ))}
             {props.working ? (
               <View
-                accessibilityLabel={props.activity ?? gt`Working`}
+                accessibilityLabel={props.activity ?? gt`Handling it`}
                 accessibilityRole="text"
                 style={{
                   alignItems: "center",
@@ -166,7 +166,7 @@ export function BotChatScreen(props: {
               >
                 <BotMascot bot={props.look} size={22} working />
                 <AppText numberOfLines={1} style={{ color: muted, flexShrink: 1, fontSize: 15 }}>
-                  {props.activity ?? gt`Working`}
+                  {props.activity ?? gt`Handling it`}
                 </AppText>
               </View>
             ) : null}
