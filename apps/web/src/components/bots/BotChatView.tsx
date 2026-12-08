@@ -84,7 +84,7 @@ function computerStepLabel(tool: BotComputerTool, gt: ReturnType<typeof useGT>):
 }
 
 const headerPillClassName =
-  "group absolute top-1/2 left-1/2 z-10 max-w-[min(20rem,50%)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]";
+  "absolute top-1/2 left-1/2 z-10 w-fit max-w-[min(20rem,50%)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]";
 
 /**
  * The chat header: the bot's mascot and name in a pill centred over the view.
@@ -130,7 +130,6 @@ export function BotChatHeader(props: {
     >
       <BotMascot shape={bot.shape} color={bot.color} size={22} thinking={working} />
       <span className="truncate text-sm font-medium text-foreground">{bot.name}</span>
-      <ChevronRightIcon aria-hidden className="size-3.5 opacity-0 group-hover:opacity-100" />
     </Button>
   );
 }
