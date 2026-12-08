@@ -1,5 +1,5 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { isLoopbackHost } from "@t3tools/shared/preview";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -27,6 +27,22 @@ const isLocalEnvironment = (environmentId: EnvironmentId) =>
  */
 export function readProviderAuthCallbackMode(environmentId: EnvironmentId): "server" | "client" {
   return isLocalEnvironment(environmentId) ? "server" : "client";
+}
+
+/** The sign-in the account row and the authentication section both start for one instance. */
+export function providerAuthStartTarget(
+  environmentId: EnvironmentId,
+  instanceId: ProviderInstanceId,
+  methodId?: string,
+) {
+  return {
+    environmentId,
+    input: {
+      instanceId,
+      callbackMode: readProviderAuthCallbackMode(environmentId),
+      ...(methodId ? { methodId } : {}),
+    },
+  };
 }
 
 // A loopback server can receive the provider's callback itself, unless the

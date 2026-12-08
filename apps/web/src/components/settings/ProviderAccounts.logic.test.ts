@@ -77,6 +77,7 @@ describe("providerAccounts", () => {
         label: "Antigravity",
         email: "me@gmail.com",
         authStatus: "authenticated",
+        checking: false,
         enabled: true,
         isDefault: true,
       },
@@ -85,6 +86,7 @@ describe("providerAccounts", () => {
         label: "Work",
         email: "me@work.example",
         authStatus: "authenticated",
+        checking: false,
         enabled: true,
         isDefault: false,
       },
@@ -203,6 +205,29 @@ describe("newProviderAccount", () => {
     expect(newProviderAccount(antigravity, "Antigravity", "日本", new Set()).instanceId).toBe(
       "antigravity_account",
     );
+  });
+
+  it("keeps Checking only while the first availability check is still running", () => {
+    const pending = provider({
+      instanceId: ProviderInstanceId.make("antigravity_new"),
+      displayName: "New",
+      installed: false,
+      status: "warning",
+      auth: { status: "unknown" },
+    });
+    const finished = provider({
+      instanceId: ProviderInstanceId.make("antigravity_work"),
+      displayName: "Work",
+      status: "warning",
+      auth: { status: "unknown", email: "dummy13223233@gmail.com" },
+    });
+    const { accounts } = providerAccounts(antigravity, [pending, finished], {}, new Set());
+    expect(
+      accounts.map((account) => [account.label, account.checking, account.authStatus]),
+    ).toEqual([
+      ["New", true, "unknown"],
+      ["Work", false, "unknown"],
+    ]);
   });
 });
 

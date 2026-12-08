@@ -18,6 +18,11 @@ export interface ProviderAccount {
   readonly label: string;
   readonly email: string | null;
   readonly authStatus: ServerProviderAuthStatus | "expired";
+  /**
+   * Auth is still unknown and the provider has not finished its first availability check.
+   * A finished check can leave auth unknown, which is not still checking.
+   */
+  readonly checking: boolean;
   readonly enabled: boolean;
   /** The driver's default instance resets to its defaults instead of going away. */
   readonly isDefault: boolean;
@@ -63,6 +68,7 @@ export function providerAccounts(
       label: nameCounts.get(name) === 1 ? name : `${name} (${provider.instanceId})`,
       email: provider.auth.email?.trim() || null,
       authStatus: providerNeedsSignIn(provider) ? "expired" : provider.auth.status,
+      checking: accountCheckPending(provider),
       enabled: provider.enabled,
       isDefault: provider.instanceId === defaultInstanceIdForDriver(driver),
     };
@@ -100,6 +106,20 @@ export function providerAccounts(
     };
   });
   return { accounts, billable, models, hasReportedModels: catalog.size > 0 };
+}
+
+/**
+ * The first availability check is still running. Antigravity starts at auth "unknown" and a
+ * finished health check does not move that to signed-out, so unknown alone is not this state.
+ * The pending probe is the same one the registry keeps: enabled, not installed, and a warning.
+ */
+function accountCheckPending(provider: ServerProvider): boolean {
+  return (
+    provider.enabled &&
+    provider.auth.status === "unknown" &&
+    !provider.installed &&
+    provider.status === "warning"
+  );
 }
 
 /** A modelAccounts patch that returns every model pinned to a removed account to all accounts. */

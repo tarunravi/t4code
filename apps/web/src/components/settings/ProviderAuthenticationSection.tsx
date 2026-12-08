@@ -31,7 +31,7 @@ import { SettingsRow } from "./settingsLayout";
 import { DistributeSignInDialog } from "./DistributeSignInDialog";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { readProviderAuthCallbackMode } from "./providerSignInRouting";
+import { providerAuthStartTarget } from "./providerSignInRouting";
 
 const ProviderAuthTerminal = lazy(() => import("./ProviderAuthTerminal"));
 
@@ -498,9 +498,9 @@ export function ProviderAuthenticationSection({
                   disabled={disabled || !provider.enabled || !provider.installed || !auth}
                   onClick={() =>
                     void run(() =>
-                      start({
-                        environmentId,
-                        input: {
+                      start(
+                        providerAuthStartTarget(
+                          environmentId,
                           instanceId,
                           callbackMode: readProviderAuthCallbackMode(environmentId),
                           ...(methodId && auth?.methods?.some((method) => method.id === methodId)

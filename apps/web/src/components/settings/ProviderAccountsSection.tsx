@@ -1,3 +1,9 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   ProviderDriverKind,
@@ -6,9 +12,13 @@ import type {
 } from "@t3tools/contracts";
 import { accountPoolDescriptor } from "@t3tools/shared/accountPooling";
 import { PlusIcon, Trash2Icon } from "lucide-react";
-import { T, useGT } from "gt-react";
-import { useState } from "react";
+import { T, useGT, useMessages } from "gt-react";
+import { useRef, useState } from "react";
 
+import { m } from "~/i18n/messages";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -17,6 +27,7 @@ import { AddProviderAccountDialog } from "./AddProviderAccountDialog";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
 import { providerAccounts, type ProviderAccount } from "./ProviderAccounts.logic";
 import { providerClients } from "./providerDriverMeta";
+import { providerAuthStartTarget } from "./providerSignInRouting";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -28,6 +39,9 @@ function AccountStatus({ account }: { readonly account: ProviderAccount }) {
   if (!account.enabled) {
     return <Badge variant="outline">{gt({ context: "provider account status" })`Off`}</Badge>;
   }
+  if (account.checking) {
+    return <Badge variant="secondary">{gt`Checking`}</Badge>;
+  }
   switch (account.authStatus) {
     case "expired":
       return <Badge variant="warning">{gt`Sign in again`}</Badge>;
@@ -36,8 +50,115 @@ function AccountStatus({ account }: { readonly account: ProviderAccount }) {
     case "unauthenticated":
       return <Badge variant="warning">{gt`Signed out`}</Badge>;
     default:
-      return <Badge variant="secondary">{gt`Checking`}</Badge>;
+      // A finished check can leave auth unknown. The row's Sign in button is the status.
+      return null;
   }
+}
+
+function accountOffersSignIn(account: ProviderAccount, provider: ServerProvider | undefined) {
+  return (
+    provider !== undefined &&
+    account.enabled &&
+    !account.checking &&
+    account.authStatus !== "authenticated" &&
+    provider.setup?.canAuthenticate !== false
+  );
+}
+
+function AccountSignInButton({
+  environmentId,
+  provider,
+  account,
+  readOnly,
+  onSelect,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly provider: ServerProvider;
+  readonly account: ProviderAccount;
+  readonly readOnly: boolean;
+  readonly onSelect: (instanceId: ProviderInstanceId) => void;
+}) {
+  const gt = useGT();
+  const target = { environmentId, input: { instanceId: provider.instanceId } };
+  const query = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
+  const start = useAtomCommand(serverEnvironment.startProviderAuth, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pendingRef = useRef(false);
+  const auth = query.data;
+  const active =
+    auth?.phase === "starting" || auth?.phase === "waiting" || auth?.phase === "verifying";
+  const usesCredentials =
+    provider.driver === "antigravity" &&
+    (provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform");
+  const needsExternalSetup =
+    provider.setup?.canAuthenticate === false ||
+    (provider.driver === "acpRegistry" && auth?.methods?.length === 0);
+  if (active || needsExternalSetup) return null;
+
+  const label =
+    account.authStatus === "expired"
+      ? gt`Sign in again`
+      : auth?.phase === "failed" || auth?.phase === "cancelled"
+        ? usesCredentials
+          ? gt`Retry connection`
+          : gt`Retry sign-in`
+        : usesCredentials
+          ? gt`Connect`
+          : gt`Sign in`;
+
+  async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    setError(null);
+    onSelect(provider.instanceId);
+    try {
+      const result = await command();
+      if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
+        const failure = squashAtomCommandFailure(result);
+        setError(
+          failure instanceof Error
+            ? (thrownErrorMessage(failure, m) ?? failure.message)
+            : gt`Provider sign-in failed. Try again.`,
+        );
+      }
+    } catch {
+      setError(gt`Provider sign-in failed. Try again.`);
+    }
+    pendingRef.current = false;
+    setPending(false);
+  }
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={
+          readOnly ||
+          pending ||
+          query.error !== null ||
+          !provider.enabled ||
+          !provider.installed ||
+          !auth
+        }
+        onClick={() =>
+          void run(() => start(providerAuthStartTarget(environmentId, provider.instanceId)))
+        }
+      >
+        {label}
+      </Button>
+      {error ? (
+        <p role="alert" className="max-w-48 text-end text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -90,6 +211,11 @@ export function ProviderAccountsSection({
     new Set(hiddenModels),
   );
   const labels = new Map(accounts.map((account) => [account.instanceId, account.label]));
+  const providerById = new Map(
+    providers
+      .filter((provider) => provider.driver === driver)
+      .map((provider) => [provider.instanceId, provider]),
+  );
   const driverLabel = providerClients.get(driver)?.label ?? driver;
   const allAccounts = gt({ context: "a model bills from any account" })`All accounts`;
   const failsOver = accountPoolDescriptor(driver)?.automaticFailover === true;
@@ -115,6 +241,8 @@ export function ProviderAccountsSection({
       >
         {accounts.map((account) => {
           const selected = account.instanceId === selectedInstanceId;
+          const provider = providerById.get(account.instanceId);
+          const offerSignIn = accountOffersSignIn(account, provider);
           return (
             <SettingsRow
               key={account.instanceId}
@@ -139,6 +267,15 @@ export function ProviderAccountsSection({
               }
               control={
                 <div className="flex items-center gap-1">
+                  {offerSignIn && provider ? (
+                    <AccountSignInButton
+                      environmentId={environmentId}
+                      provider={provider}
+                      account={account}
+                      readOnly={readOnly}
+                      onSelect={onSelect}
+                    />
+                  ) : null}
                   <Switch
                     checked={account.enabled}
                     disabled={readOnly}

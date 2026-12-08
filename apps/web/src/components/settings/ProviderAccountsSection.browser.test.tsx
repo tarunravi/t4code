@@ -14,6 +14,7 @@ import { render } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 
 const persist = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" as const })));
+const startAuth = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" as const })));
 const providersAtom = vi.hoisted(() => ({ current: null as unknown }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -23,6 +24,7 @@ vi.mock(import("../../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       providersValueAtom: (() => providersAtom.current) as never,
+      startProviderAuth: startAuth as never,
     },
   };
 });
@@ -30,6 +32,25 @@ vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: () => true,
   readEnvironmentScope: () => true,
+}));
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: (command: unknown) => command,
+}));
+vi.mock(import("../../state/query"), async (original) => ({
+  ...(await original()),
+  useEnvironmentQuery: (() => ({
+    data: {
+      instanceId: "antigravity",
+      phase: "idle",
+      flowId: null,
+      authorizationUrl: null,
+      expiresAt: null,
+      message: null,
+    },
+    error: null,
+    isPending: false,
+    refresh: () => undefined,
+  })) as never,
 }));
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
@@ -210,16 +231,79 @@ describe("ProviderAccountsSection", () => {
     });
     await using _screen = await rendered;
 
-    const renewal = page.getByText("Sign in again", { exact: true });
-    await expect.element(renewal).toBeVisible();
     await expect.element(page.getByText("Signed in", { exact: true })).toBeVisible();
     const expiredRow = page
       .getByText("Antigravity Account 2", { exact: true })
       .element()
       .closest("[data-slot='settings-row']");
+    const renewal = page.getByRole("button", { name: "Sign in again", exact: true });
+    await expect.element(renewal).toBeVisible();
     expect(renewal.element().closest("[data-slot='settings-row']")).toBe(expiredRow);
+    expect(expiredRow?.textContent).toContain("Sign in again");
     await userEvent.click(page.getByRole("button", { name: "Select account" }));
     expect(onSelect).toHaveBeenCalledWith(work);
+  });
+
+  it("offers sign-in once a check finishes, and keeps Checking while that check is running", async () => {
+    const pendingId = ProviderInstanceId.make("antigravity_new");
+    const expiredId = ProviderInstanceId.make("antigravity_old");
+    const pending = {
+      ...account(pendingId, "Antigravity - New", { status: "unknown" }),
+      installed: false,
+      status: "warning" as const,
+      models: [],
+    };
+    const finished = {
+      ...account(work, "Antigravity - Account 2", {
+        status: "unknown",
+        email: "dummy13223233@gmail.com",
+      }),
+      status: "warning" as const,
+    };
+    const expired = {
+      ...account(expiredId, "Antigravity - Old", { status: "authenticated" }),
+      usageLimits: {
+        checkedAt: "2026-11-30T00:00:00.000Z",
+        windows: [],
+        unavailable: {
+          reason: "probeFailed" as const,
+          message:
+            "Antigravity's saved sign-in has expired. Start an Antigravity turn to renew it, then refresh limits.",
+        },
+      },
+    };
+    startAuth.mockClear();
+    const { onSelect, rendered } = renderSection({
+      providers: [pending, finished, expired],
+    });
+    await using _screen = await rendered;
+
+    const row = (name: string) =>
+      page.getByText(name, { exact: true }).element().closest("[data-slot='settings-row']");
+    const pendingRow = row("Antigravity - New");
+    const finishedRow = row("Antigravity - Account 2");
+    expect(pendingRow?.textContent).toContain("Checking");
+    expect(
+      [...(pendingRow?.querySelectorAll("button") ?? [])].some((button) =>
+        button.textContent?.includes("Sign in"),
+      ),
+    ).toBe(false);
+    expect(finishedRow?.textContent).not.toContain("Checking");
+
+    const signIn = page.getByRole("button", { name: "Sign in", exact: true });
+    await expect.element(signIn).toBeVisible();
+    expect(signIn.element().closest("[data-slot='settings-row']")).toBe(finishedRow);
+    const again = page.getByRole("button", { name: "Sign in again", exact: true });
+    await expect.element(again).toBeVisible();
+    expect(again.element().closest("[data-slot='settings-row']")).toBe(row("Antigravity - Old"));
+
+    await userEvent.click(signIn);
+    await vi.waitFor(() => expect(startAuth).toHaveBeenCalledOnce());
+    expect(onSelect).toHaveBeenCalledWith(work);
+    expect(startAuth).toHaveBeenCalledWith({
+      environmentId,
+      input: { instanceId: work, callbackMode: "client" },
+    });
   });
 
   it("turns one concrete account off without selecting it", async () => {
