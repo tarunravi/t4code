@@ -87,9 +87,7 @@ export function ProviderWizardAuthenticationStep({
                   ? gt`Discovering sign-in methods…`
                   : (query.error ??
                     (discoveryTimedOut
-                      ? gt(
-                          "Could not load this account's sign-in options. Close this dialog and sign in from the account's settings, or try again later.",
-                        )
+                      ? gt`Could not load this account's sign-in options. Close this dialog and sign in from the account's settings, or try again later.`
                       : null) ??
                     auth?.message ??
                     gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`)

@@ -251,7 +251,6 @@ function ManagedCodexSetup({
   const canDistributeSignIn =
     provider !== undefined &&
     environmentLabel !== undefined &&
-    presentation !== "onboarding" &&
     readOnly !== true &&
     authenticated &&
     !authActive &&

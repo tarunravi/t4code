@@ -26,17 +26,17 @@ const ALL_ACCOUNTS = "";
 function AccountStatus({ account }: { readonly account: ProviderAccount }) {
   const gt = useGT();
   if (!account.enabled) {
-    return <Badge variant="outline">{gt("Off", { $context: "provider account status" })}</Badge>;
+    return <Badge variant="outline">{gt({ context: "provider account status" })`Off`}</Badge>;
   }
   switch (account.authStatus) {
     case "expired":
-      return <Badge variant="warning">{gt("Sign in again")}</Badge>;
+      return <Badge variant="warning">{gt`Sign in again`}</Badge>;
     case "authenticated":
-      return <Badge variant="success">{gt("Signed in")}</Badge>;
+      return <Badge variant="success">{gt`Signed in`}</Badge>;
     case "unauthenticated":
-      return <Badge variant="warning">{gt("Signed out")}</Badge>;
+      return <Badge variant="warning">{gt`Signed out`}</Badge>;
     default:
-      return <Badge variant="secondary">{gt("Checking")}</Badge>;
+      return <Badge variant="secondary">{gt`Checking`}</Badge>;
   }
 }
 
@@ -91,7 +91,7 @@ export function ProviderAccountsSection({
   );
   const labels = new Map(accounts.map((account) => [account.instanceId, account.label]));
   const driverLabel = providerClients.get(driver)?.label ?? driver;
-  const allAccounts = gt("All accounts", { $context: "a model bills from any account" });
+  const allAccounts = gt({ context: "a model bills from any account" })`All accounts`;
   const failsOver = accountPoolDescriptor(driver)?.automaticFailover === true;
   const pooled = pool?.enabled ?? true;
   // Opening the new account remounts this section, so it waits until the dialog closes.
@@ -103,7 +103,7 @@ export function ProviderAccountsSection({
   return (
     <>
       <SettingsSection
-        title={gt("Accounts")}
+        title={gt`Accounts`}
         headerAction={
           readOnly ? null : (
             <Button size="xs" variant="outline" onClick={() => setAdding(true)}>
@@ -128,13 +128,13 @@ export function ProviderAccountsSection({
                 account.email ? (
                   <RedactedSensitiveText
                     value={account.email}
-                    ariaLabel={gt("Toggle account email visibility")}
-                    revealTooltip={gt("Click to reveal email")}
-                    hideTooltip={gt("Click to hide email")}
+                    ariaLabel={gt`Toggle account email visibility`}
+                    revealTooltip={gt`Click to reveal email`}
+                    hideTooltip={gt`Click to hide email`}
                     className="max-w-full truncate"
                   />
                 ) : account.authStatus === "unauthenticated" ? (
-                  gt("Open the account and sign in.")
+                  gt`Open the account and sign in.`
                 ) : undefined
               }
               control={
@@ -144,8 +144,8 @@ export function ProviderAccountsSection({
                     disabled={readOnly}
                     aria-label={
                       account.enabled
-                        ? gt("Disable {account} account", { account: account.label })
-                        : gt("Enable {account} account", { account: account.label })
+                        ? gt`Disable ${{ account: account.label }} account`
+                        : gt`Enable ${{ account: account.label }} account`
                     }
                     onCheckedChange={(enabled) => void onToggleEnabled(account, enabled)}
                   />
@@ -155,13 +155,13 @@ export function ProviderAccountsSection({
                     disabled={selected}
                     onClick={() => onSelect(account.instanceId)}
                   >
-                    {selected ? gt("Selected") : gt("Select account")}
+                    {selected ? gt`Selected` : gt`Select account`}
                   </Button>
                   {readOnly ? null : (
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label={gt("Remove {account}", { account: account.label })}
+                      aria-label={gt`Remove ${{ account: account.label }}`}
                       onClick={() => onRemove(account)}
                     >
                       <Trash2Icon />
@@ -175,54 +175,45 @@ export function ProviderAccountsSection({
       </SettingsSection>
 
       {supportsBilling ? (
-        <SettingsSection title={gt("Billed from")}>
+        <SettingsSection title={gt`Billed from`}>
           {pool ? (
             <SettingsRow
-              title={gt("Pool accounts")}
+              title={gt`Pool accounts`}
               description={
                 failsOver
-                  ? gt(
-                      "Start each new thread on the account with the most measured headroom, and move a thread to another account when its account hits a usage limit. Models set to a specific account still run there.",
-                    )
-                  : gt(
-                      "Start each new thread on the account with the most measured headroom. Only accounts that report their usage take part, so managed ChatGPT accounts are left out. {provider} threads stay on their account when it hits a usage limit, because {provider} cannot continue a thread on another account. Models set to a specific account still run there.",
-                      { provider: driverLabel },
-                    )
+                  ? gt`Start each new thread on the account with the most measured headroom, and move a thread to another account when its account hits a usage limit. Models set to a specific account still run there.`
+                  : gt`Start each new thread on the account with the most measured headroom. Only accounts that report their usage take part, so managed ChatGPT accounts are left out. ${{ provider: driverLabel }} threads stay on their account when it hits a usage limit, because ${{ provider: driverLabel }} cannot continue a thread on another account. Models set to a specific account still run there.`
               }
               control={
                 <Switch
                   checked={pool.enabled}
                   disabled={readOnly}
                   onCheckedChange={(checked) => pool.onChange(Boolean(checked))}
-                  aria-label={gt("Pool {provider} accounts", { provider: driverLabel })}
+                  aria-label={gt`Pool ${{ provider: driverLabel }} accounts`}
                 />
               }
             />
           ) : null}
           {billable.length < 2 ? (
             <SettingsRow
-              title={gt("One {provider} account", { provider: driverLabel })}
+              title={gt`One ${{ provider: driverLabel }} account`}
               description={
                 pooled && failsOver
-                  ? gt(
-                      "Add another account to spread models across accounts. Each thread stays on one account, and moves to another when its account hits a usage limit.",
-                    )
-                  : gt(
-                      "Add another account to spread models across accounts. Each thread stays on one account.",
-                    )
+                  ? gt`Add another account to spread models across accounts. Each thread stays on one account, and moves to another when its account hits a usage limit.`
+                  : gt`Add another account to spread models across accounts. Each thread stays on one account.`
               }
             />
           ) : models.length === 0 ? (
             <SettingsRow
               title={
                 hasReportedModels
-                  ? gt("No models are available for this provider.")
-                  : gt("No models yet")
+                  ? gt`No models are available for this provider.`
+                  : gt`No models yet`
               }
               description={
                 hasReportedModels
                   ? undefined
-                  : gt("Sign in and refresh the accounts to list their models here.")
+                  : gt`Sign in and refresh the accounts to list their models here.`
               }
             />
           ) : (
@@ -269,7 +260,7 @@ export function ProviderAccountsSection({
                     >
                       <SelectTrigger
                         size="sm"
-                        aria-label={gt("Billed from for {model}", { model: model.name })}
+                        aria-label={gt`Billed from for ${{ model: model.name }}`}
                       >
                         <SelectValue>
                           {(value: string | null) =>
@@ -291,9 +282,7 @@ export function ProviderAccountsSection({
                               <span className="min-w-0 truncate">{account.label}</span>
                               {account.compatible === false ? (
                                 <Badge variant="outline" size="sm">
-                                  {gt("Unavailable", {
-                                    $context: "account cannot run this model",
-                                  })}
+                                  {gt({ context: "account cannot run this model" })`Unavailable`}
                                 </Badge>
                               ) : null}
                             </span>

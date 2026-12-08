@@ -1242,6 +1242,7 @@ export function ProviderInstanceCard({
   ) : null;
 
   // The policy refuses switching it on; switching it off stays the user's call.
+  // The policy refuses switching it on; switching it off stays the user's call.
   const enableControlNode = (
     <ManagedControl reason={enabled ? undefined : managedDriverReason}>
       <Switch
@@ -1252,7 +1253,7 @@ export function ProviderInstanceCard({
           (projectOverride !== undefined && !canWriteSettings)
         }
         onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
-        aria-label={gt("Enable {provider}", { provider: displayName })}
+        aria-label={gt`Enable ${{ provider: displayName }}`}
       />
     </ManagedControl>
   );
@@ -1513,7 +1514,7 @@ export function ProviderInstanceCard({
       </SettingsSection>
 
       {driverOption !== undefined ? (
-        <SettingsSection title={gt("Models")}>
+        <SettingsSection title={gt`Models`}>
           <div className="px-3 py-3 sm:px-4">
             <p className="mb-3 text-xs text-muted-foreground">
               <T>

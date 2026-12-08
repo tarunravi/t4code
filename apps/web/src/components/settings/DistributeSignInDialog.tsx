@@ -80,11 +80,11 @@ export function DistributeSignInDialog({
         if (outcome._tag === "Success") {
           setPlan(outcome.value);
         } else if (!isAtomCommandInterrupted(outcome)) {
-          setError(errorText(outcome, gt("Could not check the linked environments.")));
+          setError(errorText(outcome, gt`Could not check the linked environments.`));
         }
       }
     } catch {
-      if (runRef.current === run) setError(gt("Could not check the linked environments."));
+      if (runRef.current === run) setError(gt`Could not check the linked environments.`);
     }
     if (runRef.current === run) setBusy(false);
   });
@@ -113,7 +113,7 @@ export function DistributeSignInDialog({
       return;
     }
     if (!isAtomCommandInterrupted(outcome)) {
-      setError(errorText(outcome, gt("Could not distribute the sign-in.")));
+      setError(errorText(outcome, gt`Could not distribute the sign-in.`));
     }
   };
 
@@ -131,10 +131,7 @@ export function DistributeSignInDialog({
         <DialogPanel>
           <div className="grid gap-4 text-sm">
             <p className="text-muted-foreground">
-              {gt(
-                "Copy the {provider} sign-in from {environment} to selected linked environments. This is a dry run first; nothing is copied until you choose Distribute.",
-                { provider: providerName, environment: environmentLabel },
-              )}
+              {gt`Copy the ${{ provider: providerName }} sign-in from ${{ environment: environmentLabel }} to selected linked environments. This is a dry run first; nothing is copied until you choose Distribute.`}
             </p>
             <p
               role="note"
@@ -160,7 +157,7 @@ export function DistributeSignInDialog({
               <>
                 {plan.support !== "ready" ? (
                   <p role="status" className="text-destructive">
-                    {plan.supportDetail ?? gt("This sign-in cannot be distributed.")}
+                    {plan.supportDetail ?? gt`This sign-in cannot be distributed.`}
                   </p>
                 ) : null}
                 {plan.targets.length === 0 ? (
@@ -195,7 +192,7 @@ export function DistributeSignInDialog({
                                 (target.status === "eligible" ? (
                                   <T>Ready to receive this sign-in.</T>
                                 ) : (
-                                  gt("Status: {status}", { status: target.status })
+                                  gt`Status: ${{ status: target.status }}`
                                 ))}
                             </span>
                           </span>
@@ -215,7 +212,7 @@ export function DistributeSignInDialog({
                   <div key={target.environmentId} className="rounded-md border p-3">
                     <div className="font-medium">{target.label}</div>
                     <div className="text-xs text-muted-foreground">
-                      {target.detail ?? gt("Status: {status}", { status: target.status })}
+                      {target.detail ?? gt`Status: ${{ status: target.status }}`}
                     </div>
                   </div>
                 ))}
@@ -242,7 +239,7 @@ export function DistributeSignInDialog({
               }
               onClick={() => void distribute()}
             >
-              {busy && plan ? gt("Distributing…") : gt("Distribute sign-in")}
+              {busy && plan ? gt`Distributing…` : gt`Distribute sign-in`}
             </Button>
           ) : null}
         </DialogFooter>

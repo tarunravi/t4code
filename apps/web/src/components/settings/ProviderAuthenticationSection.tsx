@@ -375,9 +375,9 @@ export function ProviderAuthenticationSection({
                 <RedactedSensitiveText
                   key={provider.auth.email}
                   value={provider.auth.email}
-                  ariaLabel={gt("Toggle account email visibility")}
-                  revealTooltip={gt("Click to reveal email")}
-                  hideTooltip={gt("Click to hide email")}
+                  ariaLabel={gt`Toggle account email visibility`}
+                  revealTooltip={gt`Click to reveal email`}
+                  hideTooltip={gt`Click to hide email`}
                   className="max-w-full truncate"
                 />
               </T>
@@ -401,10 +401,10 @@ export function ProviderAuthenticationSection({
                 disabled={disabled}
                 onValueChange={(value) => setMethodId(value ?? "")}
               >
-                <SelectTrigger size="sm" aria-label={gt("Sign-in method")} className="w-44">
+                <SelectTrigger size="sm" aria-label={gt`Sign-in method`} className="w-44">
                   <SelectValue>
                     {auth?.methods?.find((method) => method.id === methodId)?.name ??
-                      gt("Provider default")}
+                      gt`Provider default`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -432,7 +432,7 @@ export function ProviderAuthenticationSection({
                 <SharedTooltipTrigger
                   render={
                     <Button
-                      aria-label={gt("Copy sign-in link")}
+                      aria-label={gt`Copy sign-in link`}
                       size="icon-sm"
                       variant="ghost-muted"
                       disabled={disabled}
@@ -452,7 +452,7 @@ export function ProviderAuthenticationSection({
                           await copied;
                           if (interaction?.type === "browser" && interaction.requiresConsent)
                             await send({ type: "browser", action: "accept" });
-                        })().catch(() => setError(gt("Could not copy the sign-in link.")));
+                        })().catch(() => setError(gt`Could not copy the sign-in link.`));
                       }}
                     >
                       <CopyIcon />
@@ -481,7 +481,7 @@ export function ProviderAuthenticationSection({
                 <Button
                   size="sm"
                   variant="ghost-muted"
-                  aria-label={gt("Cancel sign-in")}
+                  aria-label={gt`Cancel sign-in`}
                   disabled={disabled}
                   onClick={() =>
                     void run(() =>

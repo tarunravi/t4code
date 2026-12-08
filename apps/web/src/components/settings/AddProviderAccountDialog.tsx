@@ -53,11 +53,11 @@ export function AddProviderAccountDialog({
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const driverLabel = providerClients.get(driver)?.label ?? driver;
-  const [name, setName] = useState(() =>
-    gt("Account {count}", {
-      count: accountCount + 1,
-      $context: "default name for another account of a provider",
-    }),
+  const [name, setName] = useState(
+    () =>
+      gt({
+        context: "default name for another account of a provider",
+      })`Account ${{ count: accountCount + 1 }}`,
   );
   const [created, setCreated] = useState<{
     readonly instanceId: ProviderInstanceId;
@@ -87,11 +87,11 @@ export function AddProviderAccountDialog({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not add the account"),
+        title: gt`Could not add the account`,
         description:
           error instanceof Error
             ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-            : gt("The settings update failed."),
+            : gt`The settings update failed.`,
       });
       return;
     }
@@ -108,13 +108,8 @@ export function AddProviderAccountDialog({
     >
       <WizardPopup size="wide">
         <WizardHeader
-          title={
-            created ? created.displayName : gt("Add {provider} account", { provider: driverLabel })
-          }
-          description={gt(
-            "Each account is its own {provider} instance with its own sign-in. Sign in to the other account on the next step.",
-            { provider: driverLabel },
-          )}
+          title={created ? created.displayName : gt`Add ${{ provider: driverLabel }} account`}
+          description={gt`Each account is its own ${{ provider: driverLabel }} instance with its own sign-in. Sign in to the other account on the next step.`}
         />
         {created ? (
           <ProviderWizardAuthenticationStep
@@ -134,15 +129,15 @@ export function AddProviderAccountDialog({
                 }}
               >
                 <SettingsRow
-                  title={gt("Account name")}
-                  description={gt("Shown in the provider list, the model picker, and Billed from.")}
+                  title={gt`Account name`}
+                  description={gt`Shown in the provider list, the model picker, and Billed from.`}
                   control={
                     <Input
-                      aria-label={gt("Account name")}
+                      aria-label={gt`Account name`}
                       value={name}
                       disabled={pending}
                       onChange={(event) => setName(event.target.value)}
-                      placeholder={gt("e.g. Personal or Work")}
+                      placeholder={gt`e.g. Personal or Work`}
                     />
                   }
                 />
@@ -157,7 +152,7 @@ export function AddProviderAccountDialog({
                 form="add-provider-account"
                 disabled={pending || !name.trim() || !canManageProviders}
               >
-                {pending ? gt("Adding account…") : gt("Continue")}
+                {pending ? gt`Adding account…` : gt`Continue`}
               </Button>
             </WizardFooter>
           </>
