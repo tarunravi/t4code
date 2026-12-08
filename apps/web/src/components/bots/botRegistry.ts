@@ -1,9 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { BotComputerSummary } from "@t3tools/bots/computer";
 import {
-  presentConnectors,
+  presentServerConnectors,
   type BotConnector,
   type BotConnectorWrite,
+  type EmailCallbackResponse,
   type EmailConnectResponse,
   type EmailProviderId,
 } from "@t3tools/bots/connectors";
@@ -381,7 +382,7 @@ export async function loadBotConnectors(
   });
   if (!result.ok) return null;
   const connectors = (result.json as { readonly connectors?: BotConnector[] } | null)?.connectors;
-  return presentConnectors(connectors ?? []);
+  return presentServerConnectors(connectors ?? []);
 }
 
 /** `POST /api/bots/<handle>/connectors` on the bot's machine. The same row the settings page reads back. */
@@ -401,7 +402,7 @@ export async function writeBotConnector(
   if (!result.ok) return { error: result.error ?? m(msg`The connectors were not saved.`) };
   const connectors = (result.json as { readonly connectors?: BotConnector[] } | null)?.connectors;
   if (connectors === undefined) return { error: m(msg`The connectors were not saved.`) };
-  return { connectors: presentConnectors(connectors) };
+  return { connectors: presentServerConnectors(connectors) };
 }
 
 function emailConnectFallback(): EmailConnectResponse {
@@ -441,6 +442,43 @@ export async function startBotEmailConnect(
     return emailConnectFallback();
   } catch {
     return emailConnectFallback();
+  }
+}
+
+/**
+ * Sends Google's redirect URL, which the desktop received on 127.0.0.1, to the bot's machine.
+ * That machine exchanges the code and stores the refresh token; only `connected` comes back.
+ */
+export async function finishBotEmailConnect(
+  handle: string,
+  provider: EmailProviderId,
+  callbackUrl: string,
+  environmentId?: EnvironmentId,
+): Promise<EmailCallbackResponse> {
+  const failed: EmailCallbackResponse = {
+    ok: false,
+    connected: false,
+    error: m(
+      msg`The bot's machine did not finish the Gmail sign-in. The mailbox stays disconnected.`,
+    ),
+  };
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return failed;
+  try {
+    const result = await connectedBotHttp({
+      environmentId: target,
+      method: "POST",
+      endpoint: { kind: "email", handle },
+      body: { provider, callbackUrl },
+    });
+    const body = result.json as Partial<{ ok: boolean; connected: boolean; error: string }> | null;
+    if (body?.ok === true && body.connected === true) return { ok: true, connected: true };
+    if (body?.ok === false && typeof body.error === "string") {
+      return { ok: false, connected: false, error: body.error };
+    }
+    return failed;
+  } catch {
+    return failed;
   }
 }
 

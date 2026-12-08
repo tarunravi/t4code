@@ -38,7 +38,7 @@ import * as BotComputerViewerProxy from "./computer/BotComputerViewerProxy.ts";
 import * as CuaSpaceAdapter from "./computer/CuaSpaceAdapter.ts";
 import * as FakeCuaSpaceAdapter from "./computer/FakeCuaSpaceAdapter.ts";
 import * as BotHttp from "./http.ts";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 interface PresentedBot {
   readonly handle: string;
@@ -96,6 +96,10 @@ const serveBots = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   store: Layer.Layer<BotStore.BotStore, never, BotDatabase.BotDatabase> = BotStore.layer,
   secrets: Readonly<Record<string, string>> = {},
+  google: {
+    readonly token?: (form: URLSearchParams) => Response;
+    readonly secretWrites?: Array<string>;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const cua = yield* FakeCuaSpaceAdapter.make;
@@ -106,7 +110,13 @@ const serveBots = (
         for (const [name, value] of Object.entries(secrets)) {
           yield* secretStore.set(name, new TextEncoder().encode(value)).pipe(Effect.orDie);
         }
-        return secretStore;
+        return {
+          ...secretStore,
+          set: (name: string, value: Uint8Array) => {
+            google.secretWrites?.push(name);
+            return secretStore.set(name, value);
+          },
+        };
       }),
     ).pipe(
       Layer.provide(
@@ -130,6 +140,20 @@ const serveBots = (
         getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
       }),
       seededSecrets,
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            const body =
+              request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+            const response =
+              request.url === "https://oauth2.googleapis.com/token" && google.token
+                ? google.token(new URLSearchParams(body))
+                : new Response(null, { status: 599 });
+            return HttpClientResponse.fromWeb(request, response);
+          }),
+        ),
+      ),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({
         authenticateHttpRequest: () =>
           Effect.succeed({ scopes } as unknown as EnvironmentAuth.AuthenticatedSession),
@@ -287,7 +311,7 @@ it.live("does not connect Gmail when no OAuth client is configured", () =>
     assert.strictEqual(connect.body?.authorizationUrl, undefined);
     assert.strictEqual(
       connect.body?.error,
-      "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-redirect-uri. The mailbox stays disconnected.",
+      "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret, bot-gmail-oauth-redirect-uri. The mailbox stays disconnected.",
     );
     const toggled = yield* request(
       "/api/bots/wren/connectors",
@@ -302,15 +326,22 @@ it.live("does not connect Gmail when no OAuth client is configured", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.live("returns Google's consent URL for a Desktop client in the secret store", () =>
+const desktopClient = {
+  "bot-gmail-oauth-client-id": "desktop-client.apps.googleusercontent.com",
+  "bot-gmail-oauth-client-secret": "fake-client-secret",
+  "bot-gmail-oauth-redirect-uri": "http://127.0.0.1",
+};
+
+const emailConnected = (
+  body: { readonly connectors?: ReadonlyArray<{ id: string; connected: boolean }> } | null,
+) => body?.connectors?.find((connector) => connector.id === "email")?.connected;
+
+it.live("returns Google's PKCE consent URL for a Desktop client in the secret store", () =>
   Effect.gen(function* () {
     const request = yield* serveBots(
       [AuthOrchestrationReadScope, AuthSettingsWriteScope],
       BotStore.layer,
-      {
-        "bot-gmail-oauth-client-id": "desktop-client.apps.googleusercontent.com",
-        "bot-gmail-oauth-redirect-uri": "http://127.0.0.1",
-      },
+      desktopClient,
     );
     assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
     const connect = yield* request("/api/bots/wren/connectors/email", post({ provider: "gmail" }));
@@ -323,6 +354,119 @@ it.live("returns Google's consent URL for a Desktop client in the secret store",
       "desktop-client.apps.googleusercontent.com",
     );
     assert.strictEqual(url.searchParams.get("redirect_uri"), "http://127.0.0.1");
+    assert.strictEqual(url.searchParams.get("access_type"), "offline");
+    assert.strictEqual(url.searchParams.get("code_challenge_method"), "S256");
+    assert.match(url.searchParams.get("code_challenge") ?? "", /^[\w-]{43}$/u);
+    assert.match(url.searchParams.get("state") ?? "", /^[\w-]{43}$/u);
+    assert.strictEqual(url.toString().includes("fake-client-secret"), false);
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("keeps Gmail disconnected when Google's callback has no code", () =>
+  Effect.gen(function* () {
+    const secretWrites: Array<string> = [];
+    const request = yield* serveBots(
+      [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+      BotStore.layer,
+      desktopClient,
+      { secretWrites },
+    );
+    assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
+    const connect = yield* request("/api/bots/wren/connectors/email", post({ provider: "gmail" }));
+    const state = new URL(connect.body?.authorizationUrl ?? "").searchParams.get("state");
+    const finish = yield* request(
+      "/api/bots/wren/connectors/email",
+      post({ provider: "gmail", callbackUrl: `http://127.0.0.1/?state=${state}` }),
+    );
+    assert.strictEqual(finish.status, 400);
+    assert.deepStrictEqual(finish.body, {
+      ok: false,
+      connected: false,
+      error: "Google sent no code. The mailbox stays disconnected.",
+    });
+    const replay = yield* request(
+      "/api/bots/wren/connectors/email",
+      post({ provider: "gmail", callbackUrl: `http://127.0.0.1/?state=${state}&code=late` }),
+    );
+    assert.match(replay.body?.error ?? "", /expired or was already used/u);
+    assert.deepStrictEqual(secretWrites, []);
+    assert.strictEqual(emailConnected((yield* request("/api/bots/wren/connectors")).body), false);
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("stores Google's refresh token and shows Gmail connected", () =>
+  Effect.gen(function* () {
+    const secretWrites: Array<string> = [];
+    const forms: Array<URLSearchParams> = [];
+    const request = yield* serveBots(
+      [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+      BotStore.layer,
+      desktopClient,
+      {
+        secretWrites,
+        token: (form) => {
+          forms.push(form);
+          return Response.json({ access_token: "ya29.fake", refresh_token: "1//fake-refresh" });
+        },
+      },
+    );
+    assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
+    const connect = yield* request("/api/bots/wren/connectors/email", post({ provider: "gmail" }));
+    const consent = new URL(connect.body?.authorizationUrl ?? "");
+    const state = consent.searchParams.get("state");
+    const finish = yield* request(
+      "/api/bots/wren/connectors/email",
+      post({ provider: "gmail", callbackUrl: `http://127.0.0.1/?state=${state}&code=4/fake-code` }),
+    );
+    assert.strictEqual(finish.status, 200);
+    assert.deepStrictEqual(finish.body, { ok: true, connected: true });
+    assert.deepStrictEqual(secretWrites, ["bot-gmail-oauth-refresh-token"]);
+    const form = forms[0];
+    assert.strictEqual(form?.get("grant_type"), "authorization_code");
+    assert.strictEqual(form?.get("code"), "4/fake-code");
+    assert.strictEqual(form?.get("client_secret"), "fake-client-secret");
+    assert.strictEqual(form?.get("redirect_uri"), "http://127.0.0.1");
+    const verifier = form?.get("code_verifier") ?? "";
+    const challenge = Buffer.from(
+      yield* Effect.promise(() =>
+        crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
+      ),
+    ).toString("base64url");
+    assert.strictEqual(challenge, consent.searchParams.get("code_challenge"));
+    assert.strictEqual(emailConnected((yield* request("/api/bots/wren/connectors")).body), true);
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("names Google's refusal without the code or the client secret", () =>
+  Effect.gen(function* () {
+    const secretWrites: Array<string> = [];
+    const request = yield* serveBots(
+      [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+      BotStore.layer,
+      desktopClient,
+      {
+        secretWrites,
+        token: () =>
+          Response.json(
+            { error: "invalid_client", error_description: "fake-client-secret is wrong" },
+            { status: 401 },
+          ),
+      },
+    );
+    assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
+    const connect = yield* request("/api/bots/wren/connectors/email", post({ provider: "gmail" }));
+    const state = new URL(connect.body?.authorizationUrl ?? "").searchParams.get("state");
+    const finish = yield* request(
+      "/api/bots/wren/connectors/email",
+      post({ provider: "gmail", callbackUrl: `http://127.0.0.1/?state=${state}&code=4/fake-code` }),
+    );
+    assert.strictEqual(finish.status, 400);
+    assert.strictEqual(
+      finish.body?.error,
+      "Google refused the code (invalid_client). The mailbox stays disconnected.",
+    );
+    assert.deepStrictEqual(secretWrites, []);
+    assert.strictEqual(emailConnected((yield* request("/api/bots/wren/connectors")).body), false);
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 

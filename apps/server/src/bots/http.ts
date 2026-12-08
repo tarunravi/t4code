@@ -12,10 +12,20 @@ import {
 } from "@t3tools/bots/computer";
 import {
   EMAIL_OAUTH_CLIENT_SECRETS,
+  EMAIL_SIGN_IN_EXPIRED,
+  emailCallbackCode,
+  emailOAuthClient,
   emailProviderOf,
+  emailTokenRequest,
   parseConnectorWrite,
   presentConnectors,
+  readEmailCallback,
+  readEmailTokenResponse,
   startEmailConnect,
+  type EmailConnectCompleted,
+  type EmailConnectFailure,
+  type EmailOAuthClient,
+  type EmailProviderId,
 } from "@t3tools/bots/connectors";
 import { parseBotHttpPath } from "@t3tools/bots/httpPath";
 import { normalizeColor, normalizeShape } from "@t3tools/bots/look";
@@ -28,10 +38,21 @@ import {
   AuthSettingsWriteScope,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
+import * as Clock from "effect/Clock";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -183,12 +204,7 @@ const handle = Effect.gen(function* () {
   if (route.kind === "bot") {
     return yield* HttpServerResponse.json({ bot: yield* presentBot(bot) }, { headers: NO_STORE });
   }
-  if (route.kind === "connectors") {
-    return yield* HttpServerResponse.json(
-      { connectors: presentConnectors(yield* store.listConnectors(bot.id)) },
-      { headers: NO_STORE },
-    );
-  }
+  if (route.kind === "connectors") return yield* connectorsResponse(bot);
   if (
     route.kind === "threads" ||
     route.kind === "speech" ||
@@ -588,6 +604,164 @@ const reportAvatarError = Effect.fn("BotHttp.reportAvatarError")(function* (
   return HttpServerResponse.empty({ status: 204, headers: NO_STORE });
 });
 
+const readSecret = Effect.fn("BotHttp.readSecret")(function* (name: string) {
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const value = yield* secrets.get(name).pipe(Effect.orElseSucceed(() => Option.none()));
+  return Option.isNone(value) || value.value.byteLength === 0
+    ? null
+    : new TextDecoder().decode(value.value);
+});
+
+/** Gmail counts as connected once the server holds the refresh token from a finished sign-in. */
+const connectorsResponse = Effect.fn("BotHttp.connectorsResponse")(function* (
+  bot: BotStore.StoredBot,
+) {
+  const store = yield* BotStore.BotStore;
+  const granted = (yield* readSecret(EMAIL_OAUTH_CLIENT_SECRETS.gmail.refreshToken)) !== null;
+  return yield* HttpServerResponse.json(
+    { connectors: presentConnectors(yield* store.listConnectors(bot.id), granted) },
+    { headers: NO_STORE },
+  );
+});
+
+interface PendingEmailSignIn {
+  readonly botId: BotStore.StoredBot["id"];
+  readonly provider: EmailProviderId;
+  readonly codeVerifier: string;
+  readonly redirectUri: string;
+  readonly expiresAt: number;
+}
+
+// Google's codes last minutes, and the desktop listener gives up after five.
+const EMAIL_SIGN_IN_LIFETIME_MS = 10 * 60_000;
+const MAX_PENDING_EMAIL_SIGN_INS = 16;
+const pendingEmailSignIns = new Map<string, PendingEmailSignIn>();
+
+const emailFailureResponse = (failure: EmailConnectFailure, status = 400) =>
+  HttpServerResponse.json(failure, { status, headers: NO_STORE });
+
+/** PKCE: the verifier stays here, keyed by `state`. Google sees only its S256 challenge. */
+const startGmailSignIn = Effect.fn("BotHttp.startGmailSignIn")(function* (
+  bot: BotStore.StoredBot,
+  provider: EmailProviderId,
+  client: EmailOAuthClient,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  for (const [state, entry] of pendingEmailSignIns) {
+    if (entry.expiresAt <= now) pendingEmailSignIns.delete(state);
+  }
+  while (pendingEmailSignIns.size >= MAX_PENDING_EMAIL_SIGN_INS) {
+    pendingEmailSignIns.delete(pendingEmailSignIns.keys().next().value!);
+  }
+  const state = Base64Url.encode(SecureRandom.randomBytesUnsafe(32));
+  const codeVerifier = Base64Url.encode(SecureRandom.randomBytesUnsafe(48));
+  const digest = yield* Digest.Digest;
+  const codeChallenge = Base64Url.encode(
+    yield* digest.digest(Digest.sha256, new TextEncoder().encode(codeVerifier)),
+  );
+  pendingEmailSignIns.set(state, {
+    botId: bot.id,
+    provider,
+    codeVerifier,
+    redirectUri: client.redirectUri,
+    expiresAt: now + EMAIL_SIGN_IN_LIFETIME_MS,
+  });
+  return yield* HttpServerResponse.json(
+    startEmailConnect(provider, client, { state, codeChallenge }),
+    { headers: NO_STORE },
+  );
+}, Effect.provide(Digest.layerWebCrypto));
+
+/**
+ * Exchanges the code the desktop's loopback listener received for a refresh token, with the
+ * client secret, and stores the token. Neither the code nor a secret is logged or returned.
+ */
+const finishGmailSignIn = Effect.fn("BotHttp.finishGmailSignIn")(function* (
+  bot: BotStore.StoredBot,
+  provider: EmailProviderId,
+  client: EmailOAuthClient,
+  callbackUrl: unknown,
+) {
+  const callback = readEmailCallback(callbackUrl);
+  if (!callback.ok) return yield* emailFailureResponse(callback);
+  const pending = pendingEmailSignIns.get(callback.state);
+  pendingEmailSignIns.delete(callback.state);
+  if (
+    pending === undefined ||
+    pending.botId !== bot.id ||
+    pending.provider !== provider ||
+    pending.expiresAt <= (yield* Clock.currentTimeMillis)
+  ) {
+    return yield* emailFailureResponse({
+      ok: false,
+      connected: false,
+      error: EMAIL_SIGN_IN_EXPIRED,
+    });
+  }
+  const code = emailCallbackCode(callback.url, pending.redirectUri);
+  if (!code.ok) return yield* emailFailureResponse(code);
+  const exchange = emailTokenRequest(
+    provider,
+    { ...client, redirectUri: pending.redirectUri },
+    code.code,
+    pending.codeVerifier,
+  );
+  const http = yield* HttpClient.HttpClient;
+  const answer = yield* http
+    .execute(
+      HttpClientRequest.post(exchange.url).pipe(
+        HttpClientRequest.acceptJson,
+        HttpClientRequest.bodyUrlParams(exchange.form),
+      ),
+    )
+    .pipe(
+      Effect.flatMap((response) =>
+        response.json.pipe(
+          Effect.orElseSucceed(() => null),
+          Effect.map((json) => ({ status: response.status, json })),
+        ),
+      ),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.succeed(null) }),
+      Effect.orElseSucceed(() => null),
+    );
+  if (answer === null) {
+    return yield* emailFailureResponse(
+      {
+        ok: false,
+        connected: false,
+        error: "Google's token endpoint did not answer. The mailbox stays disconnected.",
+      },
+      502,
+    );
+  }
+  const token = readEmailTokenResponse(answer.status, answer.json);
+  if (!token.ok) return yield* emailFailureResponse(token);
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const saved = yield* secrets
+    .set(
+      EMAIL_OAUTH_CLIENT_SECRETS[provider].refreshToken,
+      new TextEncoder().encode(token.refreshToken),
+    )
+    .pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+  if (!saved) {
+    return yield* emailFailureResponse(
+      {
+        ok: false,
+        connected: false,
+        error: "The Gmail grant was not saved. The mailbox stays disconnected.",
+      },
+      500,
+    );
+  }
+  const completed: EmailConnectCompleted = { ok: true, connected: true };
+  return yield* HttpServerResponse.json(completed, { headers: NO_STORE });
+});
+
 const COMPUTER_POST_ACTIONS = new Set([
   "attach",
   "power",
@@ -624,27 +798,20 @@ const createThread = Effect.gen(function* () {
     if (!requested.ok) {
       return yield* HttpServerResponse.json(requested, { status: 400, headers: NO_STORE });
     }
-    const secrets = yield* ServerSecretStore.ServerSecretStore;
     const names = EMAIL_OAUTH_CLIENT_SECRETS[requested.provider];
-    const readSecret = (name: string) =>
-      secrets.get(name).pipe(
-        Effect.map((value) =>
-          Option.isNone(value) || value.value.byteLength === 0
-            ? null
-            : new TextDecoder().decode(value.value),
-        ),
-        Effect.orElseSucceed(() => null),
-      );
-    const started = startEmailConnect(
-      requested.provider,
-      yield* readSecret(names.clientId),
-      yield* readSecret(names.redirectUri),
-    );
-    // The authorization URL is not a grant. The connector row stays untouched.
-    return yield* HttpServerResponse.json(started, {
-      status: started.ok ? 200 : 400,
-      headers: NO_STORE,
+    const ready = emailOAuthClient(requested.provider, {
+      clientId: yield* readSecret(names.clientId),
+      clientSecret: yield* readSecret(names.clientSecret),
+      redirectUri: yield* readSecret(names.redirectUri),
     });
+    if (!ready.ok) {
+      return yield* HttpServerResponse.json(ready, { status: 400, headers: NO_STORE });
+    }
+    const callbackUrl = (body as Record<string, unknown>).callbackUrl;
+    // The authorization URL is not a grant. Only a refresh token from the callback connects.
+    return yield* callbackUrl === undefined
+      ? startGmailSignIn(bot, requested.provider, ready.client)
+      : finishGmailSignIn(bot, requested.provider, ready.client, callbackUrl);
   }
   if (route?.kind === "connectors") {
     if (!session.value.scopes.includes(AuthSettingsWriteScope)) return unauthorized;
@@ -663,10 +830,7 @@ const createThread = Effect.gen(function* () {
       );
     }
     yield* store.saveConnector(bot.id, parsed.row);
-    return yield* HttpServerResponse.json(
-      { connectors: presentConnectors(yield* store.listConnectors(bot.id)) },
-      { headers: NO_STORE },
-    );
+    return yield* connectorsResponse(bot);
   }
   if (route?.kind === "computer") {
     if (!COMPUTER_POST_ACTIONS.has(route.action as never)) {

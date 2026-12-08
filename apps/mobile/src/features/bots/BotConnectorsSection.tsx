@@ -1,14 +1,15 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   EMAIL_PROVIDER_IDS,
-  presentConnectors,
+  presentServerConnectors,
   type BotConnectorWrite,
   type EmailProviderId,
 } from "@t3tools/bots/connectors";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import * as Cause from "effect/Cause";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
-import { Linking, View } from "react-native";
+import { View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
@@ -17,6 +18,7 @@ import { botConnectorsAtom, startBotEmailConnect, writeBotConnector } from "../.
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { gmailConnectFailureText } from "./gmailConnectAlert";
 
 function builtinDescription(gt: ReturnType<typeof useGT>, id: string): string | null {
   switch (id) {
@@ -46,7 +48,7 @@ export function BotConnectorsSection(props: {
   const connectMail = useAtomCommand(startBotEmailConnect, { reportFailure: false });
   const [pending, setPending] = useState(false);
   // Built-ins stay on the list when the server has no connector route yet.
-  const connectors = presentConnectors(query.data?.connectors ?? []);
+  const connectors = presentServerConnectors(query.data?.connectors ?? []);
   const disabled = !props.canWrite || pending;
 
   const apply = async (write: BotConnectorWrite) => {
@@ -73,22 +75,20 @@ export function BotConnectorsSection(props: {
     });
     setPending(false);
     if (result._tag === "Success") {
-      const opened = await Linking.openURL(result.value.authorizationUrl).then(
-        () => true,
-        () => false,
+      // Google redirects to 127.0.0.1 on the device showing consent; nothing listens there here.
+      Dialog.alert(
+        gt`Gmail`,
+        gt`Connect Gmail from the T3 Code desktop app. Google answers on that computer's 127.0.0.1, which this phone cannot receive. The mailbox stays disconnected.`,
       );
-      if (!opened) {
-        Dialog.alert(
-          gt`Gmail`,
-          gt`This connection needs a Google app. The mailbox stays disconnected.`,
-        );
-      }
       return;
     }
     if (isAtomCommandInterrupted(result)) return;
     Dialog.alert(
       gt`Gmail`,
-      gt`This connection needs a Google app. The mailbox stays disconnected.`,
+      gmailConnectFailureText(
+        Cause.squash(result.cause),
+        gt`Gmail did not connect. The mailbox stays disconnected.`,
+      ),
     );
   };
 

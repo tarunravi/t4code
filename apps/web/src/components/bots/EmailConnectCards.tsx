@@ -1,46 +1,94 @@
 import type { EmailProviderId } from "@t3tools/bots/connectors";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "../ui/button";
-import { startBotEmailConnect } from "./botRegistry";
+import { finishBotEmailConnect, startBotEmailConnect } from "./botRegistry";
 
-/** Gmail. Connect asks the server for an authorization URL and does not set a flag. */
+/** Electron prefixes a main-process rejection with the channel and the error's class. */
+function desktopErrorText(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const text = error.message
+    .replace(/^Error invoking remote method '[^']*': /u, "")
+    .replace(/^\w*Error: /u, "")
+    .trim();
+  return text.length > 0 ? text : null;
+}
+
+/**
+ * Gmail. Connect gets a PKCE consent URL from the bot's machine, the desktop app listens on
+ * this computer's 127.0.0.1 for Google's redirect, and the bot's machine exchanges the code.
+ */
 export function EmailConnectCards(props: {
   readonly handle: string;
   readonly botName: string;
   readonly environmentId?: EnvironmentId;
   readonly canWrite: boolean;
+  readonly connected?: boolean;
   readonly padded?: boolean;
 }) {
   const gt = useGT();
   const [pending, setPending] = useState(false);
+  const [connectedHere, setConnected] = useState(false);
+  const connected = connectedHere || props.connected === true;
   const [error, setError] = useState<string | null>(null);
+  const listening = useRef<string | null>(null);
   const padded = props.padded !== false;
 
-  const connect = (provider: EmailProviderId) => {
-    if (!props.canWrite || pending) return;
+  const connect = async (provider: EmailProviderId) => {
+    const started = await startBotEmailConnect(props.handle, provider, props.environmentId);
+    if (!started.ok) return started.error;
+    let target: URL;
+    try {
+      target = new URL(started.authorizationUrl);
+    } catch {
+      return gt`The bot's machine sent an address that is not Google's. The mailbox stays disconnected.`;
+    }
+    if (target.protocol !== "https:") {
+      return gt`The bot's machine sent an address that is not Google's. The mailbox stays disconnected.`;
+    }
+    // Google redirects this computer's browser, so only the desktop app here can receive it.
+    const receive = window.desktopBridge?.receiveProviderAuthCallback;
+    if (receive === undefined) {
+      return gt`Connect Gmail from the T3 Code desktop app. Google answers on this computer's 127.0.0.1, which a browser tab cannot receive. The mailbox stays disconnected.`;
+    }
+    let callbackUrl: string;
+    listening.current = target.toString();
+    try {
+      callbackUrl = await receive(target.toString());
+    } catch (cause) {
+      return (
+        desktopErrorText(cause) ??
+        gt`Google's answer did not reach this computer. The mailbox stays disconnected.`
+      );
+    } finally {
+      listening.current = null;
+    }
+    const finished = await finishBotEmailConnect(
+      props.handle,
+      provider,
+      callbackUrl,
+      props.environmentId,
+    );
+    if (!finished.ok) return finished.error;
+    setConnected(true);
+    return null;
+  };
+
+  const start = (provider: EmailProviderId) => {
+    if (pending) {
+      if (listening.current !== null) {
+        void window.desktopBridge?.cancelProviderAuthCallback(listening.current).catch(() => {});
+      }
+      return;
+    }
+    if (!props.canWrite) return;
     setPending(true);
     setError(null);
-    void startBotEmailConnect(props.handle, provider, props.environmentId).then((result) => {
+    void connect(provider).then((failure) => {
       setPending(false);
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      let target: URL;
-      try {
-        target = new URL(result.authorizationUrl);
-      } catch {
-        setError(gt`This connection needs a Google app. The mailbox stays disconnected.`);
-        return;
-      }
-      if (target.protocol !== "https:") {
-        setError(gt`This connection needs a Google app. The mailbox stays disconnected.`);
-        return;
-      }
-      window.open(target.toString(), "_blank", "noopener,noreferrer");
+      setError(failure);
     });
   };
 
@@ -50,17 +98,26 @@ export function EmailConnectCards(props: {
         <span className="min-w-0">
           <span className="block text-sm font-medium">{gt`Gmail`}</span>
           <span className="block text-sm text-muted-foreground">
-            {gt`Let ${{ name: props.botName }} use Gmail`}
+            {connected
+              ? gt`Connected. ${{ name: props.botName }} can read Gmail.`
+              : gt`Let ${{ name: props.botName }} use Gmail`}
           </span>
         </span>
         <Button
           type="button"
           size="sm-pill"
-          disabled={!props.canWrite || pending}
-          aria-label={gt`Connect Gmail`}
-          onClick={() => connect("gmail")}
+          variant={pending ? "outline" : "default"}
+          disabled={!props.canWrite}
+          aria-label={
+            pending
+              ? gt`Cancel Gmail sign-in`
+              : connected
+                ? gt`Connect Gmail again`
+                : gt`Connect Gmail`
+          }
+          onClick={() => start("gmail")}
         >
-          {gt`Connect`}
+          {pending ? gt`Cancel` : connected ? gt`Reconnect` : gt`Connect`}
         </Button>
       </div>
       <p className="px-1 text-xs text-muted-foreground">

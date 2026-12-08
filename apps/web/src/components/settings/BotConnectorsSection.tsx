@@ -110,6 +110,7 @@ export function BotConnectorsSection({
               botName={botName}
               environmentId={environmentId}
               canWrite={canWrite}
+              connected={connector.connected}
             />
           );
         }

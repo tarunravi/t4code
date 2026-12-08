@@ -70,7 +70,7 @@ export function BotConnectorsPanel(props: {
             padded={false}
           />
           <p className="text-xs text-muted-foreground">
-            {gt`Connect opens Google's consent screen. It needs a Desktop app client from Google Auth platform: its id in the secret store as bot-gmail-oauth-client-id, and http://127.0.0.1 as bot-gmail-oauth-redirect-uri. If one is missing, Connect names it.`}
+            {gt`Connect opens Google's consent screen from the desktop app, which listens on this computer's 127.0.0.1 for Google's answer. It needs a Desktop app client from Google Auth platform in the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret, and a free port like http://127.0.0.1:8765 as bot-gmail-oauth-redirect-uri. If one is missing, Connect names it.`}
           </p>
         </>
       ) : (

@@ -123,10 +123,16 @@ export function builtinConnectorRow(id: BuiltinConnectorId, connected: boolean):
 
 /**
  * The five defaults, then custom rows. A missing built-in is shown disconnected.
- * Email stays disconnected: a mailbox grant is not this boolean.
+ * A stored email row only records that setup picked email, so Email is connected only when
+ * the server passes `emailConnected` for a Gmail refresh token in its secret store.
  */
-export function presentConnectors(rows: readonly BotConnector[]): readonly BotConnector[] {
-  const builtins = BUILTIN_BOT_CONNECTORS.map((builtin) => builtinConnectorRow(builtin.id, false));
+export function presentConnectors(
+  rows: readonly BotConnector[],
+  emailConnected = false,
+): readonly BotConnector[] {
+  const builtins = BUILTIN_BOT_CONNECTORS.map((builtin) =>
+    builtinConnectorRow(builtin.id, builtin.id === "email" && emailConnected),
+  );
   const custom = rows
     .filter((row) => row.kind === "custom" && !isBuiltinConnectorId(row.id))
     .map((row) => ({
@@ -138,6 +144,14 @@ export function presentConnectors(rows: readonly BotConnector[]): readonly BotCo
     }))
     .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   return [...builtins, ...custom];
+}
+
+/** A list the server already presented keeps the server's Email state. */
+export function presentServerConnectors(rows: readonly BotConnector[]): readonly BotConnector[] {
+  return presentConnectors(
+    rows,
+    rows.some((row) => row.kind === "builtin" && row.id === "email" && row.connected),
+  );
 }
 
 export type ConnectorWriteResult =
@@ -313,17 +327,55 @@ export const EmailConnectFailure = Schema.Struct({
 export type EmailConnectFailure = typeof EmailConnectFailure.Type;
 export type EmailConnectResponse = EmailConnectSuccess | EmailConnectFailure;
 
+/** The server exchanged Google's code and stored the refresh token. */
+export const EmailConnectCompleted = Schema.Struct({
+  ok: Schema.Literal(true),
+  connected: Schema.Literal(true),
+});
+export type EmailConnectCompleted = typeof EmailConnectCompleted.Type;
+export type EmailCallbackResponse = EmailConnectCompleted | EmailConnectFailure;
+
+/** Values read from the secret store under `EMAIL_OAUTH_CLIENT_SECRETS`. */
+export interface EmailOAuthSecrets {
+  readonly clientId: string | null;
+  readonly clientSecret: string | null;
+  readonly redirectUri: string | null;
+}
+
 export interface EmailOAuthClient {
   readonly clientId: string;
+  readonly clientSecret: string;
   readonly redirectUri: string;
 }
 
-const EMAIL_AUTHORIZE = {
+/** One sign-in's `state` and S256 challenge. The verifier never leaves the server. */
+export interface EmailPkce {
+  readonly state: string;
+  readonly codeChallenge: string;
+}
+
+const EMAIL_OAUTH = {
   gmail: {
-    endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+    authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+    token: "https://oauth2.googleapis.com/token",
     scope: "https://www.googleapis.com/auth/gmail.readonly",
   },
 } as const;
+
+const STAYS_DISCONNECTED = "The mailbox stays disconnected.";
+const NOT_GOOGLE_CALLBACK = `This is not Google's answer to the Gmail sign-in. ${STAYS_DISCONNECTED}`;
+export const EMAIL_SIGN_IN_EXPIRED = `This Gmail sign-in expired or was already used. Connect again. ${STAYS_DISCONNECTED}`;
+
+const emailFailure = (error: string): EmailConnectFailure => ({
+  ok: false,
+  connected: false,
+  error,
+});
+
+/** Google's OAuth error codes are short identifiers. Anything else is not echoed. */
+function oauthErrorCode(value: unknown): string | null {
+  return typeof value === "string" && /^[a-z0-9_.-]{1,64}$/iu.test(value) ? value : null;
+}
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
@@ -350,26 +402,31 @@ export function emailProviderOf(
  * A Desktop app client redirects to loopback over http, so that is accepted next to https.
  * Errors name the secret, never its value.
  */
-export function emailOAuthClientFromPair(
+export function emailOAuthClient(
   provider: EmailProviderId,
-  clientId: string | null,
-  redirectUri: string | null,
+  secrets: EmailOAuthSecrets,
 ): { readonly ok: true; readonly client: EmailOAuthClient } | EmailConnectFailure {
   const names = EMAIL_OAUTH_CLIENT_SECRETS[provider];
-  const id = clientId?.trim() ?? "";
-  const redirect = redirectUri?.trim() ?? "";
+  const id = secrets.clientId?.trim() ?? "";
+  const secret = secrets.clientSecret?.trim() ?? "";
+  const redirect = secrets.redirectUri?.trim() ?? "";
   const missing = [
     ...(id.length === 0 ? [names.clientId] : []),
+    ...(secret.length === 0 ? [names.clientSecret] : []),
     ...(redirect.length === 0 ? [names.redirectUri] : []),
   ];
-  const fail = (error: string): EmailConnectFailure => ({ ok: false, connected: false, error });
   if (missing.length > 0) {
-    return fail(
-      `Missing from the secret store: ${missing.join(", ")}. The mailbox stays disconnected.`,
+    return emailFailure(
+      `Missing from the secret store: ${missing.join(", ")}. ${STAYS_DISCONNECTED}`,
     );
   }
   if (id.length > 200 || /[\u0000-\u001f\u007f\s]/u.test(id)) {
-    return fail(`${names.clientId} is not an OAuth client id. The mailbox stays disconnected.`);
+    return emailFailure(`${names.clientId} is not an OAuth client id. ${STAYS_DISCONNECTED}`);
+  }
+  if (secret.length > 512 || /[\u0000-\u001f\u007f\s]/u.test(secret)) {
+    return emailFailure(
+      `${names.clientSecret} is not an OAuth client secret. ${STAYS_DISCONNECTED}`,
+    );
   }
   let url: URL | null = null;
   try {
@@ -381,11 +438,11 @@ export function emailOAuthClientFromPair(
     url.password === "" &&
     (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname)));
   if (!allowed || url === null) {
-    return fail(
-      `${names.redirectUri} must be http://127.0.0.1 or an https address. The mailbox stays disconnected.`,
+    return emailFailure(
+      `${names.redirectUri} must be http://127.0.0.1 or an https address. ${STAYS_DISCONNECTED}`,
     );
   }
-  return { ok: true, client: { clientId: id, redirectUri: redirect } };
+  return { ok: true, client: { clientId: id, clientSecret: secret, redirectUri: redirect } };
 }
 
 /**
@@ -395,18 +452,101 @@ export function emailOAuthClientFromPair(
  */
 export function startEmailConnect(
   provider: EmailProviderId,
-  clientId: string | null,
-  redirectUri: string | null,
-): EmailConnectResponse {
-  const known = EMAIL_AUTHORIZE[provider];
-  const ready = emailOAuthClientFromPair(provider, clientId, redirectUri);
-  if (!ready.ok) return ready;
-  const url = new URL(known.endpoint);
-  url.searchParams.set("client_id", ready.client.clientId);
-  url.searchParams.set("redirect_uri", ready.client.redirectUri);
+  client: EmailOAuthClient,
+  pkce: EmailPkce,
+): EmailConnectSuccess {
+  const known = EMAIL_OAUTH[provider];
+  const url = new URL(known.authorize);
+  url.searchParams.set("client_id", client.clientId);
+  url.searchParams.set("redirect_uri", client.redirectUri);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", known.scope);
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
+  url.searchParams.set("state", pkce.state);
+  url.searchParams.set("code_challenge", pkce.codeChallenge);
+  url.searchParams.set("code_challenge_method", "S256");
   return { ok: true, connected: false, authorizationUrl: url.toString() };
+}
+
+/** The redirect URL the browser landed on, with the `state` that finds its sign-in. */
+export function readEmailCallback(
+  value: unknown,
+): { readonly ok: true; readonly url: URL; readonly state: string } | EmailConnectFailure {
+  if (typeof value !== "string" || value.length > 16_384) return emailFailure(NOT_GOOGLE_CALLBACK);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return emailFailure(NOT_GOOGLE_CALLBACK);
+  }
+  const states = url.searchParams.getAll("state");
+  if (states.length !== 1 || !states[0]) return emailFailure(NOT_GOOGLE_CALLBACK);
+  return { ok: true, url, state: states[0] };
+}
+
+/** Google's code from a callback to the redirect this sign-in sent, or why there is none. */
+export function emailCallbackCode(
+  callback: URL,
+  redirectUri: string,
+): { readonly ok: true; readonly code: string } | EmailConnectFailure {
+  const expected = new URL(redirectUri);
+  if (
+    callback.origin !== expected.origin ||
+    callback.pathname !== expected.pathname ||
+    callback.username ||
+    callback.password
+  ) {
+    return emailFailure(NOT_GOOGLE_CALLBACK);
+  }
+  const errors = callback.searchParams.getAll("error");
+  if (errors.length > 0) {
+    const reason = oauthErrorCode(errors[0]) ?? "no reason given";
+    return emailFailure(`Google did not grant access (${reason}). ${STAYS_DISCONNECTED}`);
+  }
+  const codes = callback.searchParams.getAll("code");
+  if (codes.length !== 1 || !codes[0] || codes[0].length > 2048) {
+    return emailFailure(`Google sent no code. ${STAYS_DISCONNECTED}`);
+  }
+  return { ok: true, code: codes[0] };
+}
+
+/** The form for Google's token endpoint. It carries the client secret, so it is never logged. */
+export function emailTokenRequest(
+  provider: EmailProviderId,
+  client: EmailOAuthClient,
+  code: string,
+  codeVerifier: string,
+): { readonly url: string; readonly form: Readonly<Record<string, string>> } {
+  return {
+    url: EMAIL_OAUTH[provider].token,
+    form: {
+      grant_type: "authorization_code",
+      code,
+      code_verifier: codeVerifier,
+      client_id: client.clientId,
+      client_secret: client.clientSecret,
+      redirect_uri: client.redirectUri,
+    },
+  };
+}
+
+/** The refresh token from Google's answer. Only Google's error code is ever repeated. */
+export function readEmailTokenResponse(
+  status: number,
+  body: unknown,
+): { readonly ok: true; readonly refreshToken: string } | EmailConnectFailure {
+  const record =
+    typeof body === "object" && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {};
+  if (status < 200 || status >= 300) {
+    const reason = oauthErrorCode(record.error) ?? `HTTP ${status}`;
+    return emailFailure(`Google refused the code (${reason}). ${STAYS_DISCONNECTED}`);
+  }
+  const token = record.refresh_token;
+  if (typeof token !== "string" || token.length === 0 || token.length > 4096) {
+    return emailFailure(`Google returned no refresh token. ${STAYS_DISCONNECTED}`);
+  }
+  return { ok: true, refreshToken: token };
 }

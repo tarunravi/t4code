@@ -2,6 +2,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import {
+  cancelGmailAuthCallback,
+  isGmailAuthorizationUrl,
+  receiveGmailAuthCallback,
+} from "@t3tools/shared/gmailAuthCallback";
+import {
   receiveCodexAuthCallback,
   cancelCodexAuthCallback,
   CodexAuthCallbackError,
@@ -22,18 +27,21 @@ export const receiveProviderAuthCallback = DesktopIpc.makeIpcMethod({
     const windows = yield* ElectronWindow.ElectronWindow;
     const context = yield* Effect.context<ElectronShell.ElectronShell>();
     const runPromise = Effect.runPromiseWith(context);
+    const openBrowser = (url: string) => runPromise(shell.openExternal(url));
+    const gmail = isGmailAuthorizationUrl(authorizationUrl);
     const callbackUrl = yield* Effect.tryPromise({
       try: (signal) =>
-        receiveCodexAuthCallback(
-          authorizationUrl,
-          (url) => runPromise(shell.openExternal(url)),
-          undefined,
-          signal,
-        ),
-      catch: () =>
+        gmail
+          ? receiveGmailAuthCallback(authorizationUrl, openBrowser, signal)
+          : receiveCodexAuthCallback(authorizationUrl, openBrowser, undefined, signal),
+      // The Gmail helper's messages are fixed sentences: a bind failure, a timeout, a cancel.
+      catch: (cause) =>
         new CodexAuthCallbackError({
-          detail:
-            "Could not receive ChatGPT sign-in on this computer. Try again or paste the redirect URL.",
+          detail: gmail
+            ? cause instanceof Error
+              ? cause.message
+              : "Could not receive Gmail sign-in on this computer."
+            : "Could not receive ChatGPT sign-in on this computer. Try again or paste the redirect URL.",
         }),
     });
     const window = yield* windows.currentMainOrFirst;
@@ -47,8 +55,13 @@ export const cancelProviderAuthCallback = DesktopIpc.makeIpcMethod({
   payload: Request,
   result: Schema.Void,
   handler: (authorizationUrl) =>
-    Effect.try({
-      try: () => cancelCodexAuthCallback(authorizationUrl),
-      catch: () => new CodexAuthCallbackError({ detail: "Invalid ChatGPT sign-in request." }),
-    }),
+    isGmailAuthorizationUrl(authorizationUrl)
+      ? Effect.try({
+          try: () => cancelGmailAuthCallback(authorizationUrl),
+          catch: () => new CodexAuthCallbackError({ detail: "Invalid Gmail sign-in request." }),
+        })
+      : Effect.try({
+          try: () => cancelCodexAuthCallback(authorizationUrl),
+          catch: () => new CodexAuthCallbackError({ detail: "Invalid ChatGPT sign-in request." }),
+        }),
 });

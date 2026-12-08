@@ -568,6 +568,10 @@
       "types": "./src/codexAuthCallback.ts",
       "import": "./src/codexAuthCallback.ts"
     },
+    "./gmailAuthCallback": {
+      "types": "./src/gmailAuthCallback.ts",
+      "import": "./src/gmailAuthCallback.ts"
+    },
     "./codexAuthHandoff": {
       "types": "./src/codexAuthHandoff.ts",
       "import": "./src/codexAuthHandoff.ts"
