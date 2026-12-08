@@ -41,6 +41,13 @@ export function computerViewerSrc(
   return `${base}${ticket.url}#${hash}`;
 }
 
+/** Takeover and viewer-ticket wait on the server's 60 s `cua sb view`. */
+function requestTimeoutMs(action: BotComputerAction): number {
+  if (action === "attach") return 120_000;
+  if (action === "takeover" || action === "viewer-ticket") return 90_000;
+  return 20_000;
+}
+
 async function request(
   environmentId: EnvironmentId,
   handle: string,
@@ -52,7 +59,7 @@ async function request(
     method: action === "status" ? "GET" : "POST",
     endpoint: { kind: "computer", handle, action },
     ...(body === undefined ? {} : { body }),
-    timeoutMs: action === "attach" ? 120_000 : 20_000,
+    timeoutMs: requestTimeoutMs(action),
   });
   if (!result.ok) {
     return {

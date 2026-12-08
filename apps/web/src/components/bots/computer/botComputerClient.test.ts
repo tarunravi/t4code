@@ -114,6 +114,19 @@ describe("computer endpoints", () => {
     );
   });
 
+  it("waits out the server's 60 s viewer mint on takeover and viewer-ticket", async () => {
+    http.mockResolvedValue({ ok: false, json: null, error: "502 Bad Gateway" });
+    await takeComputerControl(environmentId, "grok", null);
+    await mintComputerViewer(environmentId, "grok", "watch");
+    await readComputerStatus(environmentId, "grok");
+    const timeouts = http.mock.calls.map(([call]) => [call.endpoint, call.timeoutMs]);
+    expect(timeouts).toEqual([
+      [{ kind: "computer", handle: "grok", action: "takeover" }, 90_000],
+      [{ kind: "computer", handle: "grok", action: "viewer-ticket" }, 90_000],
+      [{ kind: "computer", handle: "grok", action: "status" }, 20_000],
+    ]);
+  });
+
   it("says when that machine's server has no computer route", async () => {
     http.mockResolvedValueOnce({ ok: false, json: null, error: "404 Not Found" });
     await expect(readComputerStatus(environmentId, "wren")).resolves.toEqual({

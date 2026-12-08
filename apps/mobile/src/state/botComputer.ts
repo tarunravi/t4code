@@ -14,6 +14,9 @@ import { environmentSession, usePreparedConnection } from "./session";
 type HandleTarget = { readonly handle: string };
 type ComputerViewerMode = "watch" | "control";
 
+/** Takeover and viewer-ticket wait on the server's 60 s `cua sb view`. */
+const VIEWER_REQUEST_TIMEOUT_MS = 90_000;
+
 const handleConcurrency = {
   mode: "singleFlight",
   key: ({ environmentId, input }: { environmentId: EnvironmentId; input: HandleTarget }) =>
@@ -29,7 +32,7 @@ export const mintBotComputerViewer = createEnvironmentCommand(connectionAtomRunt
       group: "bots",
       method: "POST",
       url: (urls) => urls.computerViewerTicket({ params }),
-      timeoutMs: 8_000,
+      timeoutMs: VIEWER_REQUEST_TIMEOUT_MS,
       request: ({ client, headers }) =>
         client.computerViewerTicket({ headers, params, payload: { mode } }),
     });
@@ -45,7 +48,7 @@ export const takeBotComputerControl = createEnvironmentCommand(connectionAtomRun
       group: "bots",
       method: "POST",
       url: (urls) => urls.computerTakeover({ params }),
-      timeoutMs: 8_000,
+      timeoutMs: VIEWER_REQUEST_TIMEOUT_MS,
       request: ({ client, headers }) =>
         client.computerTakeover({
           headers,

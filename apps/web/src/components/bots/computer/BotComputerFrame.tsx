@@ -225,9 +225,17 @@ export function BotComputerFrame(props: {
             }}
           />
         ) : null}
-        {phase === "loading" || phase === "asleep" || phase === "error" ? (
+        {phase === "loading" ||
+        phase === "asleep" ||
+        phase === "error" ||
+        viewerKind === "shell" ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-white/70">
             {phase === "loading" ? <T>Starting desktop</T> : null}
+            {phase !== "error" && viewerKind === "shell" ? (
+              <p role="alert">
+                <T>The computer viewer did not load.</T>
+              </p>
+            ) : null}
             {phase === "asleep" ? <T>This computer is asleep.</T> : null}
             {phase === "error" ? (
               <p role="alert">

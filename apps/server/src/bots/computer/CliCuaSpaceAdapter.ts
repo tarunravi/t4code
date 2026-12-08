@@ -32,6 +32,9 @@ const CUA_BIN = process.env.T3_CUA_BIN ?? "cua";
 const FORCE_KILL_AFTER = "2 seconds" as const;
 const DEFAULT_COMMAND_TIMEOUT_SECONDS = 60;
 const CREATE_TIMEOUT_SECONDS = 300;
+// On a Mac whose cua daemon is not running, `cua sb view` first waits 30 s for
+// durable Spaces before it mints the link.
+const VIEWER_TIMEOUT_SECONDS = 60;
 const MCP_CALL_TIMEOUT_SECONDS = 90;
 
 type SpawnService = ChildProcessSpawner.ChildProcessSpawner;
@@ -712,7 +715,7 @@ const make = Effect.gen(function* () {
           `${input.ttlSeconds}s`,
           ...(input.viewOnly ? ["--view-only"] : []),
         ],
-        { timeoutSeconds: 30 },
+        { timeoutSeconds: VIEWER_TIMEOUT_SECONDS },
       ),
     );
     const url = (out as { url?: unknown }).url;
