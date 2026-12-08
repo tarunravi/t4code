@@ -61,13 +61,18 @@ export function BotConnectorsPanel(props: {
         <T>Connectors</T>
       </button>
       {page === "gmail" ? (
-        <EmailConnectCards
-          handle={props.handle}
-          botName={props.botName}
-          environmentId={props.environmentId}
-          canWrite={canWrite}
-          padded={false}
-        />
+        <>
+          <EmailConnectCards
+            handle={props.handle}
+            botName={props.botName}
+            environmentId={props.environmentId}
+            canWrite={canWrite}
+            padded={false}
+          />
+          <p className="text-xs text-muted-foreground">
+            {gt`In Google Auth platform, set the user type to Personal and create a Desktop app client. Store bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret, bot-gmail-oauth-redirect-uri, and bot-gmail-oauth-refresh-token in the secret store.`}
+          </p>
+        </>
       ) : (
         <SetupSteps
           id={page}
@@ -106,7 +111,7 @@ function SetupSteps(props: {
         ))}
       </ol>
       <p className="text-xs text-muted-foreground">
-        {gt`Secret name: ${{ secret: copy.secret }}. A switch does not connect this.`}
+        {gt`Secret store: ${{ secret: copy.secret }}. A switch does not connect this.`}
       </p>
       <button
         type="button"
@@ -142,32 +147,32 @@ function setupCopy(gt: ReturnType<typeof useGT>, id: Exclude<ConnectorPage, "lis
       return {
         name: gt`Stripe`,
         secret: "bot-stripe-restricted-key",
-        summary: gt`A restricted key from the Stripe dashboard. Not a switch.`,
+        summary: gt`A restricted key, not the unrestricted secret key. Not a switch.`,
         steps: [
           gt`Open Stripe, then Developers, then API keys.`,
-          gt`Create a restricted key that can read what this bot needs.`,
+          gt`Create a restricted key and choose authorizing agent access. Set each resource to None, Read, or Write.`,
           store,
         ],
       };
     case "revenuecat":
       return {
         name: gt`RevenueCat`,
-        secret: "bot-revenuecat-secret-key",
-        summary: gt`A secret API key from the RevenueCat project. Not a switch.`,
+        secret: "bot-revenuecat-v2-secret-key",
+        summary: gt`A project v2 secret key. Not the public SDK key, and not a switch.`,
         steps: [
-          gt`Open the RevenueCat project, then API keys.`,
-          gt`Create a secret key, not the public SDK key.`,
+          gt`Open Project settings, then API keys, then New secret API key.`,
+          gt`Select version V2. Skip the public SDK key and the developer key.`,
           store,
         ],
       };
     case "tailscale":
       return {
         name: gt`Tailscale`,
-        secret: "bot-tailscale-auth-key",
-        summary: gt`An auth key so this bot can join your tailnet. Not a switch.`,
+        secret: "bot-tailscale-oauth-client-id, bot-tailscale-oauth-client-secret",
+        summary: gt`An OAuth client. An auth key only enrolls a device.`,
         steps: [
-          gt`Open Tailscale, then Settings, then Keys.`,
-          gt`Create an auth key for this bot.`,
+          gt`Open Trust credentials, then Credential, then OAuth.`,
+          gt`Set Read or Write per operation, then generate the credential.`,
           store,
         ],
       };
@@ -175,10 +180,10 @@ function setupCopy(gt: ReturnType<typeof useGT>, id: Exclude<ConnectorPage, "lis
       return {
         name: gt`Cloudflare`,
         secret: "bot-cloudflare-api-token",
-        summary: gt`An API token with only the permissions this bot needs. Not a switch.`,
+        summary: gt`A user API token. Not the Global API Key, and not a switch.`,
         steps: [
-          gt`Open Cloudflare, then My Profile, then API Tokens.`,
-          gt`Create a token for the zones or accounts this bot should touch.`,
+          gt`Open My Profile, then API Tokens, then Create token.`,
+          gt`Limit it to the account and zones this bot should touch.`,
           store,
         ],
       };

@@ -21,15 +21,17 @@ export type EmailProviderId = (typeof EMAIL_PROVIDER_IDS)[number];
 export const EMAIL_OAUTH_CLIENT_SECRETS = {
   gmail: {
     clientId: "bot-gmail-oauth-client-id",
+    clientSecret: "bot-gmail-oauth-client-secret",
     redirectUri: "bot-gmail-oauth-redirect-uri",
+    refreshToken: "bot-gmail-oauth-refresh-token",
   },
 } as const;
 
 export const CONNECTOR_SWITCH_ERROR = {
   email: "Email is not connected by a switch. Connect Gmail.",
   stripe: "Stripe is not connected by a switch. Create a restricted key in Stripe.",
-  revenuecat: "RevenueCat is not connected by a switch. Create a secret API key.",
-  tailscale: "Tailscale is not connected by a switch. Create an auth key.",
+  revenuecat: "RevenueCat is not connected by a switch. Create a v2 secret API key.",
+  tailscale: "Tailscale is not connected by a switch. Create an OAuth client.",
   cloudflare: "Cloudflare is not connected by a switch. Create an API token.",
 } as const;
 
