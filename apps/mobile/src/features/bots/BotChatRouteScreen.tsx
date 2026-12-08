@@ -1,6 +1,7 @@
 import { useAtomRefresh } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { botActivity, buildBotChatEntries } from "@t3tools/client-runtime/state/bot-chat";
 import { indexBotActivity } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -93,6 +94,33 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
     shell?.runtime?.status === "running" ||
     shell?.runtime?.status === "starting" ||
     shell?.runtime?.status === "preparing";
+  const activityLine = useMemo(() => {
+    const entries = buildBotChatEntries(items);
+    const tools = [...entries].reverse().find((entry) => entry.kind === "tools");
+    const running = tools?.tools.findLast((tool) => tool.state === "running");
+    if (running === undefined) return null;
+    const line = botActivity(running);
+    switch (line.kind) {
+      case "phrase":
+        return line.text;
+      case "shell":
+        return line.command === null
+          ? gt`Running a command`
+          : gt`Running ${{ command: line.command }}`;
+      case "edit":
+        return line.file === null ? gt`Editing a file` : gt`Editing ${{ file: line.file }}`;
+      case "search":
+        return line.query === null
+          ? gt`Searching files`
+          : gt`Searching for ${{ query: line.query }}`;
+      case "web":
+        return line.query === null
+          ? gt`Searching the web`
+          : gt`Searching the web for ${{ query: line.query }}`;
+      case "tool":
+        return line.target === null ? line.name : `${line.name} ${line.target}`;
+    }
+  }, [gt, items]);
   const last = bubbles[bubbles.length - 1];
 
   const send = async (raw: string) => {
@@ -247,6 +275,7 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
         sendIcon={sendButton.icon}
         sending={sending}
         unreadCount={unreadCount}
+        activity={activityLine}
         working={
           working && (last === undefined || last.side === "user" || last.side === "messaged")
         }

@@ -4,6 +4,7 @@ import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  botActivity,
   botExchange,
   botForExchange,
   buildBotChatEntries,
@@ -64,6 +65,42 @@ const helper = (id: string, title: string | null, result: string | null, status 
 
 const entriesOf = (items: ReadonlyArray<unknown>) =>
   buildBotChatEntries(items.map((item) => ({ item: item as OrchestrationV2TurnItem })));
+
+describe("botActivity", () => {
+  it("uses a sentence title as the live one-liner", () => {
+    const entries = entriesOf([
+      {
+        ...mcp("t1", "read_file", null),
+        title: "Checking the apartment details",
+        status: "running",
+      },
+    ]);
+    const tools = entries.find((entry) => entry.kind === "tools");
+    expect(tools?.kind).toBe("tools");
+    if (tools?.kind !== "tools") return;
+    expect(botActivity(tools.tools[0]!)).toEqual({
+      kind: "phrase",
+      text: "Checking the apartment details",
+    });
+  });
+
+  it("names a web search by its query when there is no sentence", () => {
+    const entries = entriesOf([
+      {
+        ...base("w1", "running"),
+        type: "web_search",
+        patterns: ["u district apartments"],
+        results: [],
+      },
+    ]);
+    const tools = entries.find((entry) => entry.kind === "tools");
+    if (tools?.kind !== "tools") throw new Error("expected tools");
+    expect(botActivity(tools.tools[0]!)).toEqual({
+      kind: "web",
+      query: "u district apartments",
+    });
+  });
+});
 
 describe("buildBotChatEntries", () => {
   it("keeps user messages and bot replies in order", () => {

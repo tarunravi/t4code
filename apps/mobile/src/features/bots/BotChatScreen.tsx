@@ -45,6 +45,8 @@ export function BotChatScreen(props: {
   readonly draft: string;
   readonly sending: boolean;
   readonly working: boolean;
+  /** The one line beside the face while a step is still running. */
+  readonly activity?: string | null;
   readonly sendFill: string;
   readonly sendIcon: string;
   readonly unreadCount?: number;
@@ -152,21 +154,19 @@ export function BotChatScreen(props: {
             ))}
             {props.working ? (
               <View
-                accessibilityLabel={gt`Working`}
+                accessibilityLabel={props.activity ?? gt`Working`}
                 accessibilityRole="text"
                 style={{
+                  alignItems: "center",
                   alignSelf: "flex-start",
-                  backgroundColor: bubble,
-                  borderRadius: 20,
+                  flexDirection: "row",
+                  gap: 8,
                   maxWidth: "85%",
-                  paddingHorizontal: 16,
-                  paddingVertical: 12,
                 }}
               >
-                <AppText
-                  style={{ color: foreground, fontSize: BUBBLE_TEXT, lineHeight: BUBBLE_LINE }}
-                >
-                  …
+                <BotMascot bot={props.look} size={22} working />
+                <AppText numberOfLines={1} style={{ color: muted, flexShrink: 1, fontSize: 15 }}>
+                  {props.activity ?? gt`Working`}
                 </AppText>
               </View>
             ) : null}

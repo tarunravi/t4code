@@ -21,6 +21,8 @@ export interface BotChatTool {
   readonly count: number | null;
   readonly detail: string | null;
   readonly state: BotChatStepState;
+  /** A plain sentence for the live one-liner, when the tool already has one. */
+  readonly phrase: string | null;
 }
 
 /** Work a helper (subagent) did for the bot. */
@@ -189,6 +191,15 @@ function toolNameOf(item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool
   return name === null || name.trim() === "" ? null : toolDisplayName(name);
 }
 
+/** A status sentence, not a file path or a tool id. */
+function activityPhrase(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  const text = value.trim().replace(/\s+/gu, " ");
+  if (text.length < 8 || text.length > 90 || !text.includes(" ")) return null;
+  if (/[\\/]/.test(text) || /^[a-z0-9_.:-]+$/iu.test(text)) return null;
+  return text;
+}
+
 /** The tool line for an item, or null when the item is not tool activity. */
 function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
   const state = stepState(item);
@@ -209,6 +220,7 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
         count: null,
         detail: output === "" ? `$ ${item.input}` : `$ ${item.input}\n${output}`,
         state: item.outputIndicatesFailure === true ? "failed" : state,
+        phrase: null,
       };
     }
     case "file_change": {
@@ -226,6 +238,7 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
         count: null,
         detail: item.diffStr ?? null,
         state,
+        phrase: null,
       };
     }
     case "file_search": {
@@ -238,6 +251,7 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
         count: state === "running" ? null : results.length,
         detail: results.length === 0 ? null : results.map((result) => result.fileName).join("\n"),
         state,
+        phrase: null,
       };
     }
     case "web_search": {
@@ -254,6 +268,7 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
             ? null
             : results.map((result) => result.title ?? result.url ?? "").join("\n"),
         state,
+        phrase: null,
       };
     }
     case "dynamic_tool": {
@@ -270,10 +285,38 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
         count: null,
         detail: [input, output].filter((part) => part !== null).join("\n\n") || null,
         state,
+        phrase: activityPhrase(item.title),
       };
     }
     default:
       return null;
+  }
+}
+
+/** What the live one-liner should say. A ready sentence wins; otherwise the view names the action. */
+export function botActivity(
+  tool: BotChatTool,
+):
+  | { readonly kind: "phrase"; readonly text: string }
+  | { readonly kind: "shell"; readonly command: string | null }
+  | { readonly kind: "edit"; readonly file: string | null }
+  | { readonly kind: "search"; readonly query: string | null }
+  | { readonly kind: "web"; readonly query: string | null }
+  | { readonly kind: "tool"; readonly name: string; readonly target: string | null } {
+  if (tool.phrase !== null) return { kind: "phrase", text: tool.phrase };
+  const target = tool.result.trim();
+  const named = target === "" ? null : target;
+  switch (tool.kind) {
+    case "shell":
+      return { kind: "shell", command: named };
+    case "edit":
+      return { kind: "edit", file: named };
+    case "search":
+      return { kind: "search", query: named };
+    case "web":
+      return { kind: "web", query: named };
+    case "tool":
+      return { kind: "tool", name: tool.name ?? "Working", target: named };
   }
 }
 

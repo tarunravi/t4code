@@ -30,6 +30,7 @@ import {
   type BotFace,
 } from "./BotExchangeView.tsx";
 import {
+  botActivity,
   botForExchange,
   buildBotChatEntries,
   helperNames,
@@ -262,13 +263,46 @@ function ShimmerLine(props: { readonly children: ReactNode; readonly computer?: 
  * On the bots page a finished run is only how long it took. A step still running is one
  * shimmering line, and a computer step already has its own line above.
  */
-function QuietWorkLine(props: { readonly entry: Extract<BotChatEntry, { kind: "tools" }> }) {
+function workText(tool: BotChatTool, gt: ReturnType<typeof useGT>): string {
+  const activity = botActivity(tool);
+  switch (activity.kind) {
+    case "phrase":
+      return activity.text;
+    case "shell":
+      return activity.command === null
+        ? gt`Running a command`
+        : gt`Running ${{ command: activity.command }}`;
+    case "edit":
+      return activity.file === null ? gt`Editing a file` : gt`Editing ${{ file: activity.file }}`;
+    case "search":
+      return activity.query === null
+        ? gt`Searching files`
+        : gt`Searching for ${{ query: activity.query }}`;
+    case "web":
+      return activity.query === null
+        ? gt`Searching the web`
+        : gt`Searching the web for ${{ query: activity.query }}`;
+    case "tool":
+      return activity.target === null
+        ? activity.name
+        : gt`${{ name: activity.name }} ${{ target: activity.target }}`;
+  }
+}
+
+function QuietWorkLine(props: {
+  readonly entry: Extract<BotChatEntry, { kind: "tools" }>;
+  readonly bot: BotCard;
+}) {
   const gt = useGT();
-  const labelOf = useToolLabel();
   const running = [...props.entry.tools].reverse().find((tool) => tool.state === "running") ?? null;
   if (running !== null) {
     if (running.kind === "tool" && botComputerTool(running.name) !== null) return null;
-    return <ShimmerLine>{labelOf(running)}</ShimmerLine>;
+    return (
+      <div className="flex items-center gap-2 px-1" data-bot-working-line>
+        <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} working />
+        <p className="min-w-0 truncate text-sm text-muted-foreground">{workText(running, gt)}</p>
+      </div>
+    );
   }
   const seconds = workedSeconds(props.entry);
   return (
@@ -282,9 +316,12 @@ function QuietWorkLine(props: { readonly entry: Extract<BotChatEntry, { kind: "t
  * A run of tool calls as one quiet status line that opens to the steps.
  * The bots page never opens it: the step list is the normal thread's work log.
  */
-function ToolsBlock(props: { readonly entry: Extract<BotChatEntry, { kind: "tools" }> }) {
+function ToolsBlock(props: {
+  readonly entry: Extract<BotChatEntry, { kind: "tools" }>;
+  readonly bot: BotCard;
+}) {
   const onPage = useBotPageChrome() !== null;
-  if (onPage) return <QuietWorkLine entry={props.entry} />;
+  if (onPage) return <QuietWorkLine entry={props.entry} bot={props.bot} />;
   return <ToolsLog entry={props.entry} />;
 }
 
@@ -468,6 +505,7 @@ type SideView =
 
 function EntryView(props: {
   readonly entry: BotChatEntry;
+  readonly bot: BotCard;
   readonly cwd: string | undefined;
   readonly threadRef: ScopedThreadRef | null;
   readonly bots: readonly BotCard[];
@@ -517,7 +555,7 @@ function EntryView(props: {
     case "tools":
       return (
         <Row side="start">
-          <ToolsBlock entry={entry} />
+          <ToolsBlock entry={entry} bot={props.bot} />
         </Row>
       );
     case "helpers":
@@ -668,6 +706,7 @@ export function BotChatTimeline(
               <EntryView
                 key={entry.id}
                 entry={entry}
+                bot={props.bot}
                 cwd={props.cwd}
                 threadRef={props.threadRef}
                 bots={bots}
