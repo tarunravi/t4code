@@ -97,11 +97,40 @@ describe("usageLimitsPooledPresentation", () => {
         m,
       ),
     ).toEqual({
-      label: "Cursor",
+      label: "Grok Build",
       accountLabel: null,
       email: undefined,
       summaryCount: 2,
     });
+  });
+
+  it("collapses multiple Codex accounts into one summary row, the same way Cursor does", () => {
+    const first = makeProvider("codex", "codex", {
+      displayName: "Codex",
+      auth: { status: "authenticated", email: "ada@example.com" },
+      usageLimits: {
+        checkedAt: CHECKED_AT,
+        windows: [{ id: "session", label: "Session", kind: "session", usedPercent: 5 }],
+      },
+    });
+    const second = makeProvider("codex", "codex_work", {
+      displayName: "Codex",
+      auth: { status: "authenticated", email: "grace@example.com" },
+      usageLimits: {
+        checkedAt: CHECKED_AT,
+        windows: [{ id: "session", label: "Session", kind: "session", usedPercent: 20 }],
+      },
+    });
+    const presentations = makePresentations([["desk", "Desk", [first, second]]]);
+    const visible = visibleUsageLimitPools(
+      collectLimitPools(collectLimitAccounts(presentations), NOW),
+    );
+
+    expect(visible).toHaveLength(1);
+    expect(visible[0]?.driver).toBe("codex");
+    expect(visible[0]?.summary).toBe(true);
+    expect(visible[0]?.accounts).toHaveLength(2);
+    expect(visible.some((pool) => pool.account?.email === "grace@example.com")).toBe(false);
   });
 
   it("keeps a single Cursor account as an individual pool without a summary count", () => {

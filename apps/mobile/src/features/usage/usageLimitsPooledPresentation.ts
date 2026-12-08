@@ -2,6 +2,7 @@ import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import type { ServerProvider } from "@t3tools/contracts";
 import {
   providersWithLimits,
+  visibleUsageLimitPools,
   type LimitAccount,
   type LimitPool,
   type LimitPresentations,
@@ -30,16 +31,7 @@ export function isAntigravityProbeFailure(provider: ServerProvider): boolean {
   );
 }
 
-/**
- * Cursor pools carry per-account breakdowns inside the summary pool's segments, so hide the
- * redundant individual Cursor pool cards when a summary exists.
- */
-export function visibleUsageLimitPools(allPools: readonly LimitPool[]): readonly LimitPool[] {
-  const hasCursorSummary = allPools.some((pool) => pool.driver === "cursor" && pool.summary);
-  return hasCursorSummary
-    ? allPools.filter((pool) => pool.driver !== "cursor" || pool.summary)
-    : allPools;
-}
+export { visibleUsageLimitPools };
 
 export function antigravityPoolInsertIndex(pools: readonly LimitPool[]): number {
   let lastIndex = -1;

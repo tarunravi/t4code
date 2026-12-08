@@ -13,6 +13,7 @@ import {
   paceRemainingPercent,
   providersWithLimits,
   remainingPercent,
+  visibleUsageLimitPools,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
@@ -773,11 +774,7 @@ export function UsageLimitsPooled({
   const m = useMessages();
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
-  const allPools = collectLimitPools(collectLimitAccounts(presentations), now);
-  const cursorSummary = allPools.some((pool) => pool.driver === "cursor" && pool.summary);
-  const pools = cursorSummary
-    ? allPools.filter((pool) => pool.driver !== "cursor" || pool.summary)
-    : allPools;
+  const pools = visibleUsageLimitPools(collectLimitPools(collectLimitAccounts(presentations), now));
   const antigravityPoolEnd = pools.findLastIndex((pool) => pool.driver === "antigravity") + 1;
   const antigravitySections = [...presentations].flatMap(([environmentId, presentation]) =>
     providersWithLimits(presentation.serverConfig?.providers ?? []).flatMap((provider) => {
