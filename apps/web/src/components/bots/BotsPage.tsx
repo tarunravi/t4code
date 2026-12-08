@@ -120,7 +120,7 @@ export function BotsPage() {
                         shape={bot.shape}
                         color={bot.color}
                         size={44}
-                        thinking={working}
+                        working={working}
                         disc
                       />
                       {bot.computer?.pendingTakeover ? (

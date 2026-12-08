@@ -30,7 +30,7 @@ export function botNameColor(color: string): string | undefined {
 
 /**
  * A bot's mascot: its shape in its color with a two-eye face. Pops when the look changes, hops once
- * when the link or button holding it is hovered, and bobs gently while `working`.
+ * when the link or button holding it is hovered, and wiggles while `working`.
  */
 export function BotMascot({
   shape,
@@ -46,7 +46,7 @@ export function BotMascot({
   readonly color: string;
   readonly size: number;
   readonly working?: boolean;
-  /** Three dots in place of the eyes while the bot is working. */
+  /** Three dots in place of the eyes. Working keeps the face. */
   readonly thinking?: boolean;
   /** A squash-and-hop loop, for the line that says the bot is working. */
   readonly dancing?: boolean;
@@ -68,7 +68,7 @@ export function BotMascot({
       data-color={id}
       data-working={working && !thinking && !dancing}
       data-dancing={dancing || undefined}
-      data-thinking={thinking || dancing}
+      data-thinking={thinking || undefined}
       data-disc={disc || undefined}
     >
       <g key={`${disc ? "disc" : shape}-${color}`} data-bot-mascot-pop>

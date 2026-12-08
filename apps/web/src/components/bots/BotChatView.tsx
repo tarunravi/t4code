@@ -130,13 +130,7 @@ export function BotChatHeader(props: {
       data-bot-chat-header
       onClick={openInspector}
     >
-      <BotMascot
-        shape={bot.shape}
-        color={bot.color}
-        size={22}
-        thinking={working}
-        dancing={working}
-      />
+      <BotMascot shape={bot.shape} color={bot.color} size={22} dancing={working} />
       <span className="truncate text-sm font-medium text-foreground">{bot.name}</span>
     </Button>
   );
