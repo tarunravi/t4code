@@ -1,6 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { Navigate, createFileRoute } from "@tanstack/react-router";
 
-import { BotsPage } from "../components/bots/BotsPage";
+import { resolveOpenBot, useBotRegistry } from "../components/bots/botRegistry";
 
 function botsSearch(search: Record<string, unknown>): { bot?: string; environment?: string } {
   const bot =
@@ -19,7 +19,25 @@ function botsSearch(search: Record<string, unknown>): { bot?: string; environmen
   };
 }
 
+/** The separate bots page was a second sidebar. Open the bot as a normal thread. */
+function BotsRedirect() {
+  const search = Route.useSearch();
+  const bots = useBotRegistry();
+  if (bots.length === 0) return null;
+  const bot = resolveOpenBot(bots, search);
+  if (bot === null || bot.threadId === null) {
+    return <Navigate to="/" replace />;
+  }
+  return (
+    <Navigate
+      to="/$environmentId/$threadId"
+      params={{ environmentId: bot.environmentId, threadId: bot.threadId }}
+      replace
+    />
+  );
+}
+
 export const Route = createFileRoute("/_chat/bots")({
   validateSearch: botsSearch,
-  component: BotsPage,
+  component: BotsRedirect,
 });

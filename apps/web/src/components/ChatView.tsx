@@ -3538,6 +3538,7 @@ export default function ChatView(props: ChatViewProps) {
   // A bot's own thread reads as a chat with the bot; every other thread keeps the timeline.
   const botChatCandidate = useBotChat(serverThread?.source ?? null);
   const botChat = embedded || serverThread === null ? null : botChatCandidate;
+  const botChrome = useBotChrome();
   // Character Mode: the character fills the middle and the chat and composer sit in a column
   // beside it. A narrow window has no room for both, so there the chat covers the character.
   const { characterChat } = useBotView();
@@ -4006,6 +4007,22 @@ export default function ChatView(props: ChatViewProps) {
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {botChat !== null && botChrome.inspector ? (
+        <div className="absolute inset-y-0 right-0 z-30 flex">
+          <BotInspector
+            bot={botChat}
+            onClose={closeBotInspector}
+            onOpenComputer={openBotComputer}
+          />
+        </div>
+      ) : null}
+      {botChat !== null && botChrome.computer ? (
+        <BotComputerFrame
+          handle={botChat.handle}
+          threadId={botChat.threadId}
+          onClose={closeBotComputer}
+        />
+      ) : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -4387,14 +4404,15 @@ export default function ChatView(props: ChatViewProps) {
               }}
               inert={isRevertingCheckpoint}
               data-chat-composer-overlay="true"
-              className={
+              className={cn(
+                botChrome.side !== null && "hidden",
                 isDraftHeroState
                   ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
                   : characterColumn
                     ? // Character Mode keeps the composer under the chat column, beside the character.
                       "pointer-events-none absolute right-0 bottom-0 z-20 w-[var(--bot-character-chat-width)] pt-1.5 sm:pt-2"
-                    : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
-              }
+                    : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
+              )}
             >
               <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">
                 <div

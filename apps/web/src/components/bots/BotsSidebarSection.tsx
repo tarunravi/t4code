@@ -4,8 +4,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { indexBotActivity, isBotHelperThread } from "@t3tools/client-runtime/state/models";
 import { type EnvironmentId, type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
 import { part, plural, useGT } from "gt-react";
-import { useNavigate } from "@tanstack/react-router";
-import { BotIcon, PlusIcon, StarIcon } from "lucide-react";
+import { PlusIcon, StarIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
 
@@ -182,7 +181,6 @@ export function BotsSidebarSection(props: {
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
   const bots = useBotRegistry();
   const { writable } = useBotMachines();
   const threads = useQuietThreadShells(false, true);
@@ -232,26 +230,10 @@ export function BotsSidebarSection(props: {
         >
           {gt({ context: "sidebar section" })`Bots`}
         </CollapsibleSectionHeader>
-        {/* Over the header's empty middle, so the header keeps the Settled layout. */}
-        <div className="absolute inset-y-0 end-12 flex items-center">
-          <SharedTooltipTrigger
-            label={gt`Open the bots page`}
-            render={
-              <Button
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label={gt`Open the bots page`}
-                onClick={() => void navigate({ to: "/bots" })}
-              />
-            }
-          >
-            <BotIcon />
-          </SharedTooltipTrigger>
-        </div>
         {canCreate ? (
           <div
             className={cn(
-              "absolute inset-y-0 end-20 flex items-center",
+              "absolute inset-y-0 end-12 flex items-center",
               bots.length > 0 &&
                 "opacity-0 group-hover/bots-header:opacity-100 group-focus-within/bots-header:opacity-100 has-[[aria-expanded=true]]:opacity-100 max-sm:opacity-100",
             )}
@@ -280,10 +262,7 @@ export function BotsSidebarSection(props: {
             setCreating(false);
             if (bot === null) return;
             setOpen(true);
-            void navigate({
-              to: "/bots",
-              search: { bot: bot.handle, environment: bot.environmentId },
-            });
+            openBot(bot);
           }}
         />
       ) : null}

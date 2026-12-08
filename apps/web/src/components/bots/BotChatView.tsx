@@ -1,12 +1,12 @@
 import type { OrchestrationV2ThreadShell, ScopedThreadRef } from "@t3tools/contracts";
-import { part, plural, useGT } from "gt-react";
-import { CheckIcon, ChevronRightIcon, LoaderCircleIcon, WrenchIcon, XIcon } from "lucide-react";
+import { useGT } from "gt-react";
+import { CheckIcon, ChevronRightIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import {
   botComputerSteps,
   botComputerTool,
   type BotComputerTool,
 } from "@t3tools/client-runtime/work-log/tool-presentation";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 
@@ -21,6 +21,7 @@ import { PendingApprovalRow } from "../chat/TimelinePendingApprovalRow";
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import type { TimelineRowSharedState } from "../chat/timelineRowContext";
 import { BotMascot } from "./BotMascot.tsx";
+import { setBotSidePair, toggleBotInspector, useBotChrome } from "./botChromeStore.ts";
 import { useBotPageChrome } from "./botPageChrome.tsx";
 import {
   BotSideConversation,
@@ -96,8 +97,28 @@ export function BotChatHeader(props: {
 }) {
   const gt = useGT();
   const openDrawer = useBotPageChrome();
+  const side = useBotChrome().side;
   const working = activityIsLive(activityOf(props.thread));
   const { bot } = props;
+  const openInspector = () => {
+    openDrawer?.();
+    toggleBotInspector();
+  };
+  if (side !== null) {
+    return (
+      <div className={headerPillClassName} data-bot-chat-header>
+        <span className="flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-sm shadow-xs">
+          <BotMascot shape={side.first.shape} color={side.first.color} size={20} />
+          <span className="truncate font-medium">{side.first.name}</span>
+          <span aria-hidden className="text-muted-foreground">
+            ↔
+          </span>
+          <BotMascot shape={side.second.shape} color={side.second.color} size={20} />
+          <span className="truncate font-medium">{side.second.name}</span>
+        </span>
+      </div>
+    );
+  }
   return (
     <Button
       variant="glass"
@@ -105,13 +126,11 @@ export function BotChatHeader(props: {
       className={headerPillClassName}
       aria-label={gt`${{ name: bot.name }}`}
       data-bot-chat-header
-      onClick={openDrawer ?? undefined}
+      onClick={openInspector}
     >
       <BotMascot shape={bot.shape} color={bot.color} size={22} thinking={working} />
       <span className="truncate text-sm font-medium text-foreground">{bot.name}</span>
-      {openDrawer === null ? null : (
-        <ChevronRightIcon aria-hidden className="size-3.5 opacity-0 group-hover:opacity-100" />
-      )}
+      <ChevronRightIcon aria-hidden className="size-3.5 opacity-0 group-hover:opacity-100" />
     </Button>
   );
 }
@@ -150,99 +169,6 @@ function StepIcon(props: { readonly state: BotChatStepState }) {
     return <XIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />;
   }
   return <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success" />;
-}
-
-function useToolLabel() {
-  const gt = useGT();
-  return (tool: BotChatTool) => {
-    switch (tool.kind) {
-      case "shell":
-        return gt`Shell`;
-      case "edit":
-        return gt`Edit`;
-      case "search":
-        return gt`Search`;
-      case "web":
-        return gt`Web`;
-      case "tool": {
-        const computer = botComputerTool(tool.name);
-        return computer === null ? (tool.name ?? gt`Tool`) : computerStepLabel(computer, gt);
-      }
-    }
-  };
-}
-
-function ToolLine(props: { readonly tool: BotChatTool }) {
-  const gt = useGT();
-  const label = useToolLabel()(props.tool);
-  const [open, setOpen] = useState(false);
-  const { tool } = props;
-  const countText =
-    tool.count === null
-      ? null
-      : tool.kind === "search"
-        ? gt`${plural(
-            { count: tool.count },
-            {
-              one: part`${{ count: tool.count }} match`,
-              other: part`${{ count: tool.count }} matches`,
-            },
-          )}`
-        : gt`${plural(
-            { count: tool.count },
-            {
-              one: part`${{ count: tool.count }} result`,
-              other: part`${{ count: tool.count }} results`,
-            },
-          )}`;
-  const result = [tool.result, countText]
-    .filter((part) => part !== null && part !== "")
-    .join(" · ");
-  const line = (
-    <>
-      <StepIcon state={tool.state} />
-      <span className="shrink-0 font-medium text-foreground">{label}</span>
-      {result === "" ? null : (
-        <>
-          <span aria-hidden className="shrink-0 text-muted-foreground">
-            →
-          </span>
-          <span className="min-w-0 truncate text-muted-foreground">{result}</span>
-        </>
-      )}
-    </>
-  );
-  if (tool.detail === null) {
-    return (
-      <li className="flex min-w-0 items-center gap-1.5 px-1 py-0.5" data-bot-chat-tool={tool.kind}>
-        {line}
-      </li>
-    );
-  }
-  return (
-    <li className="min-w-0" data-bot-chat-tool={tool.kind}>
-      <button
-        type="button"
-        aria-expanded={open}
-        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
-        onClick={() => setOpen(!open)}
-      >
-        {line}
-        <ChevronRightIcon
-          aria-hidden
-          className={cn(
-            "ms-auto size-3 shrink-0 text-muted-foreground transition-transform",
-            open && "rotate-90",
-          )}
-        />
-      </button>
-      {open ? (
-        <pre className="mx-1 mt-1 mb-1.5 max-h-64 overflow-auto rounded-md bg-background/70 p-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
-          {tool.detail}
-        </pre>
-      ) : null}
-    </li>
-  );
 }
 
 /** One short line whose letters catch a moving highlight, the way a live step does in the thread. */
@@ -320,68 +246,7 @@ function ToolsBlock(props: {
   readonly entry: Extract<BotChatEntry, { kind: "tools" }>;
   readonly bot: BotCard;
 }) {
-  const onPage = useBotPageChrome() !== null;
-  if (onPage) return <QuietWorkLine entry={props.entry} bot={props.bot} />;
-  return <ToolsLog entry={props.entry} />;
-}
-
-function ToolsLog(props: { readonly entry: Extract<BotChatEntry, { kind: "tools" }> }) {
-  const gt = useGT();
-  const [open, setOpen] = useState(false);
-  const { tools } = props.entry;
-  const running = tools.some((tool) => tool.state === "running");
-  const failed = tools.some((tool) => tool.state === "failed");
-  const seconds = workedSeconds(props.entry);
-  const summary = running
-    ? gt`Working…`
-    : seconds === null
-      ? gt`Worked`
-      : gt`Worked for ${{ seconds }}s`;
-  return (
-    <div className="flex w-full min-w-0 flex-col items-start" data-bot-chat-tools>
-      <button
-        type="button"
-        aria-expanded={open}
-        className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
-        onClick={() => setOpen(!open)}
-      >
-        {running ? (
-          <StepIcon state="running" />
-        ) : failed ? (
-          <StepIcon state="failed" />
-        ) : (
-          <WrenchIcon aria-hidden className="size-3.5 shrink-0" />
-        )}
-        <span className="min-w-0 truncate">{summary}</span>
-        <span aria-hidden className="shrink-0">
-          ·
-        </span>
-        <span className="shrink-0 tabular-nums">
-          {gt`${plural(
-            { count: tools.length },
-            {
-              one: part`${{ count: tools.length }} step`,
-              other: part`${{ count: tools.length }} steps`,
-            },
-          )}`}
-        </span>
-        <ChevronRightIcon
-          aria-hidden
-          className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
-        />
-      </button>
-      {open ? (
-        <ul
-          aria-label={gt`Tool activity`}
-          className="ms-3 mt-1 flex w-fit max-w-full min-w-0 flex-col border-s border-border ps-2 text-xs"
-        >
-          {tools.map((tool) => (
-            <ToolLine key={tool.id} tool={tool} />
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
+  return <QuietWorkLine entry={props.entry} bot={props.bot} />;
 }
 
 function HelpersBlock(props: {
@@ -658,6 +523,16 @@ export function BotChatTimeline(
     sideView === null
       ? null
       : sideConversation({ view: sideView, bot: props.bot, bots, entries, senderOf, working });
+  setBotSidePair(
+    side === null
+      ? null
+      : {
+          first: { name: side.first.name, shape: side.first.shape, color: side.first.color },
+          second: { name: side.second.name, shape: side.second.shape, color: side.second.color },
+        },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the two-bot header when this chat unmounts
+  useEffect(() => () => setBotSidePair(null), []);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
   // New messages and streamed text grow the content; while the reader is at the
