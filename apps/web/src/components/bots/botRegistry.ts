@@ -129,6 +129,22 @@ const botHttpCommand = createEnvironmentCommand(connectionAtomRuntime, {
           case "email":
             signed.url = urls.connectEmail({ params });
             break;
+          case "actions":
+            signed.url = urls.connectorActions({
+              params,
+              query: { threadId: call.endpoint.threadId },
+            });
+            break;
+          case "action-send":
+            signed.url = urls.sendConnectorAction({
+              params: { ...params, actionId: call.endpoint.actionId },
+            });
+            break;
+          case "action-decline":
+            signed.url = urls.declineConnectorAction({
+              params: { ...params, actionId: call.endpoint.actionId },
+            });
+            break;
           case "bot":
             signed.url =
               call.method === "DELETE" ? urls.archive({ params }) : urls.updateSettings({ params });

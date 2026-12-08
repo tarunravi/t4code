@@ -101,6 +101,7 @@ const make = Effect.gen(function* () {
         ? null
         : `To ask another bot, use \`message_bot\`; its reply comes back in your turn. Bots: ${others.join(", ")}.`,
       "When the user asks for a durable new bot, create it with `t3_bot_create`; it returns the bot id, handle, threadId and projectId. Do not create bots speculatively.",
+      "To send email, call `email_send`. That only saves a draft. You cannot send it. The user sends it with the Send email button.",
       "A message another bot's thread sent you came through `message_bot`: your final reply goes back to that bot.",
     ]
       .filter((part) => part !== null)

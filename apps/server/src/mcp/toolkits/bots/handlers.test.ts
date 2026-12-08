@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  BotId,
   EnvironmentId,
   ProviderInstanceId,
   RunId,
@@ -408,6 +409,26 @@ it.layer(NodeServices.layer)("bot MCP tools", (it) => {
           code: "capability_denied",
         });
         expect(world.botThreads.size).toBe(2);
+
+        const drafted = yield* asBot.call("email_send", {
+          to: ["vanessa.ortiz@sedgwick.com"],
+          subject: "Re: claim",
+          body: "Following up on the inspection.",
+        });
+        expect(drafted).toMatchObject({ status: "pending" });
+        expect(String(drafted.message)).toContain("Send email");
+        const store = yield* Effect.provide(BotStore.BotStore, asBot.context);
+        const saved = yield* store.listEmailActions(
+          BotId.make(String(created.id)),
+          created.threadId as string,
+        );
+        expect(saved).toEqual([
+          expect.objectContaining({
+            id: drafted.actionId,
+            status: "pending",
+            to: ["vanessa.ortiz@sedgwick.com"],
+          }),
+        ]);
       }),
     ),
   );
@@ -429,6 +450,13 @@ it.layer(NodeServices.layer)("bot MCP tools", (it) => {
           expect(yield* readOnly.call(tool, params)).toMatchObject({ code: "capability_denied" });
         }
         expect(world.sends).toHaveLength(0);
+        expect(
+          yield* readOnly.call("email_send", {
+            to: ["ada@example.com"],
+            subject: "Hello",
+            body: "Hi",
+          }),
+        ).toMatchObject({ code: "invalid_request" });
 
         // Changing bots is changing the environment: it needs full access, like projects.
         const limited = yield* session(world, { kind: "client", access: "approval-required" });

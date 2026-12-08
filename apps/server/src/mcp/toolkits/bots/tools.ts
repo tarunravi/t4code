@@ -215,6 +215,33 @@ const BotAddConnectorTool = Tool.make("t3_bot_add_connector", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
 
+const EmailSendTool = Tool.make("email_send", {
+  ...shared,
+  description:
+    "Save an email draft in this chat. This does not send it. The user sends it with the Send email button, and no argument here can skip that button. Call this when the user asks to send email.",
+  parameters: Schema.Struct({
+    to: Schema.Array(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(320)))
+      .check(Schema.isMinLength(1), Schema.isMaxLength(5))
+      .annotate({ description: "Recipients." }),
+    cc: Schema.optional(
+      Schema.Array(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(320))).check(
+        Schema.isMaxLength(5),
+      ),
+    ),
+    subject: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    body: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(20_000)),
+  }),
+  success: Schema.Struct({
+    status: Schema.Literal("pending"),
+    actionId: Schema.String,
+    message: Schema.String,
+  }),
+})
+  .annotate(Tool.Title, "Draft an email for the user to send")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
 const BotUpdateTool = Tool.make("t3_bot_update", {
   ...shared,
   description: "Change a bot's settings. null clears a field back to its default.",
@@ -241,4 +268,5 @@ export const BotsToolkit = Toolkit.make(
   BotCreateTool,
   BotAddConnectorTool,
   BotUpdateTool,
+  EmailSendTool,
 );

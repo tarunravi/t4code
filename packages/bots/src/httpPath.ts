@@ -17,7 +17,10 @@ export type BotHttpRoute =
     }
   | { readonly kind: "avatar-error"; readonly handle: string }
   | { readonly kind: "connectors"; readonly handle: string }
-  | { readonly kind: "email-connect"; readonly handle: string };
+  | { readonly kind: "email-connect"; readonly handle: string }
+  | { readonly kind: "actions"; readonly handle: string }
+  | { readonly kind: "action-send"; readonly handle: string; readonly actionId: string }
+  | { readonly kind: "action-decline"; readonly handle: string; readonly actionId: string };
 
 /** Phase-1 `/api/bots/:bot/computer/*` actions the parser recognizes. */
 export type BotComputerHttpAction =
@@ -97,6 +100,25 @@ export function parseBotHttpPath(pathname: string): BotHttpRoute | null {
   const emailConnect = /^\/api\/bots\/([^/]+)\/connectors\/email\/?$/u.exec(path);
   if (emailConnect?.[1] !== undefined && HANDLE.test(emailConnect[1])) {
     return { kind: "email-connect", handle: emailConnect[1] };
+  }
+  const actionId = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+  const actionSend = new RegExp(`^/api/bots/([^/]+)/actions/(${actionId})/send$`, "u").exec(path);
+  if (actionSend?.[1] !== undefined && actionSend[2] !== undefined && HANDLE.test(actionSend[1])) {
+    return { kind: "action-send", handle: actionSend[1], actionId: actionSend[2] };
+  }
+  const actionDecline = new RegExp(`^/api/bots/([^/]+)/actions/(${actionId})/decline$`, "u").exec(
+    path,
+  );
+  if (
+    actionDecline?.[1] !== undefined &&
+    actionDecline[2] !== undefined &&
+    HANDLE.test(actionDecline[1])
+  ) {
+    return { kind: "action-decline", handle: actionDecline[1], actionId: actionDecline[2] };
+  }
+  const actions = /^\/api\/bots\/([^/]+)\/actions\/?$/u.exec(path);
+  if (actions?.[1] !== undefined && HANDLE.test(actions[1])) {
+    return { kind: "actions", handle: actions[1] };
   }
   const connectors = /^\/api\/bots\/([^/]+)\/connectors\/?$/u.exec(path);
   if (connectors?.[1] !== undefined) {

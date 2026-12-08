@@ -15,6 +15,10 @@
       "types": "./src/computer.ts",
       "import": "./src/computer.ts"
     },
+    "./connectorActions": {
+      "types": "./src/connectorActions.ts",
+      "import": "./src/connectorActions.ts"
+    },
     "./connectors": {
       "types": "./src/connectors.ts",
       "import": "./src/connectors.ts"

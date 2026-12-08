@@ -108,6 +108,10 @@ describe("bot connectors", () => {
       assert.strictEqual(url.searchParams.get("state"), "s".repeat(43));
       assert.strictEqual(url.searchParams.get("code_challenge"), "c".repeat(43));
       assert.strictEqual(url.searchParams.get("code_challenge_method"), "S256");
+      assert.strictEqual(
+        url.searchParams.get("scope"),
+        "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+      );
       assert.strictEqual(started.authorizationUrl.includes("client-secret-value"), false);
     }
   });

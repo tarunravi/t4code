@@ -123,6 +123,27 @@ const bootstrap = Effect.fn("BotDatabase.bootstrap")(function* (sql: SqlClient.S
   if (!computerColumns.has("driver_thread_id")) {
     yield* sql.unsafe(`ALTER TABLE bot_computers ADD COLUMN driver_thread_id TEXT`);
   }
+  // A proposed connector side effect. `pending` is a draft. Only the HTTP
+  // commit moves it to `sending`, and only a finished send marks it `sent`.
+  yield* sql`
+      CREATE TABLE IF NOT EXISTS bot_connector_actions (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        connector TEXT NOT NULL,
+        action TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        error TEXT,
+        from_address TEXT,
+        sent_at TEXT,
+        created_at TEXT NOT NULL
+      )
+    `;
+  yield* sql`
+      CREATE INDEX IF NOT EXISTS bot_connector_actions_thread
+      ON bot_connector_actions (bot_id, thread_id, created_at)
+    `;
   // Enabled connectors for one bot. The row is a flag, never a token or secret.
   yield* sql`
       CREATE TABLE IF NOT EXISTS bot_connectors (

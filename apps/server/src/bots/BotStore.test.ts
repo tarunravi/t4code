@@ -69,6 +69,7 @@ describe("bot store", () => {
             prompt,
             "End requested work with the outcome and any action I need to take.",
           );
+          assert.include(prompt, "You cannot send it.");
         }
         assert.deepEqual(ordinary, []);
       }),

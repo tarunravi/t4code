@@ -1,3 +1,4 @@
+import { parseEmailDraft } from "@t3tools/bots/connectorActions";
 import { parseConnectorWrite, presentConnectors } from "@t3tools/bots/connectors";
 import { parseBotSettingsPatch, parseNewBotInput } from "@t3tools/bots/settings";
 import { OrchestratorMcpFailure, RunId, ThreadId } from "@t3tools/contracts";
@@ -305,6 +306,34 @@ const handlers = {
         yield* store.listConnectors(bot.id).pipe(Effect.mapError(storeFailure)),
       );
       return { connectors };
+    }),
+  ),
+  email_send: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const draft = parseEmailDraft(input);
+      if (!draft.ok) return yield* fail("invalid_request", draft.error);
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const threadId = scope.thread?.threadId;
+      if (threadId === undefined) {
+        return yield* fail("invalid_request", "Draft an email from the bot's chat.");
+      }
+      const store = yield* BotStore.BotStore;
+      const bot = yield* store
+        .findByThread(threadId)
+        .pipe(Effect.mapError((cause) => storeFailure(cause)));
+      if (bot === null) {
+        return yield* fail("invalid_request", "Draft an email from the bot's chat.");
+      }
+      const proposed = yield* store
+        .proposeEmailSend(bot.id, threadId, draft.draft)
+        .pipe(Effect.mapError((cause) => storeFailure(cause)));
+      return {
+        status: "pending" as const,
+        actionId: proposed.id,
+        message:
+          "The draft is in the chat. It sends only when the user clicks Send email. You cannot send it.",
+      };
     }),
   ),
   t3_bot_update: McpToolAccess.writesEnvironment(({ bot: target, ...patch }) =>

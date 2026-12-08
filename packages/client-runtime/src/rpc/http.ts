@@ -1,5 +1,6 @@
 import { MarkedText, markedTextEnglish, translatableMessage } from "../errors/translatable.ts";
 import { msg } from "gt-i18n";
+import { ConnectorActionView } from "@t3tools/bots/connectorActions";
 import {
   BotConnector,
   BotConnectorWrite,

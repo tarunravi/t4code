@@ -21,6 +21,7 @@ import ChatMarkdown from "../ChatMarkdown";
 import { PendingApprovalRow } from "../chat/TimelinePendingApprovalRow";
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import type { TimelineRowSharedState } from "../chat/timelineRowContext";
+import { EmailActionCards } from "./EmailActionCards.tsx";
 import { BotMascot } from "./BotMascot.tsx";
 import { setBotSidePair, toggleBotInspector, useBotChrome } from "./botChromeStore.ts";
 import { useBotPageChrome } from "./botPageChrome.tsx";
@@ -666,6 +667,12 @@ export function BotChatTimeline(
               />
             ))
           )}
+          <EmailActionCards
+            environmentId={props.bot.environmentId}
+            handle={props.bot.handle}
+            threadId={props.thread.id}
+            canSend={props.canOperateThread}
+          />
           <ComputerSteps items={items} />
           {props.pendingQuestion === null ? null : (
             <BotQuestionCard

@@ -269,6 +269,19 @@ describe("bot seam", () => {
     assert.isNull(parseBotHttpPath("/api/bots/lumi/avatar/core.html"));
     assert.deepStrictEqual(parseBotHttpPath("/api/bots/lumi/mcp"), { kind: "mcp", handle: "lumi" });
     assert.deepStrictEqual(parseBotHttpPath("/api/bots/kai"), { kind: "bot", handle: "kai" });
+    assert.deepStrictEqual(parseBotHttpPath("/api/bots/kai/actions"), {
+      kind: "actions",
+      handle: "kai",
+    });
+    assert.deepStrictEqual(
+      parseBotHttpPath("/api/bots/kai/actions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/send"),
+      {
+        kind: "action-send",
+        handle: "kai",
+        actionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      },
+    );
+    assert.isNull(parseBotHttpPath("/api/bots/kai/actions/not-an-id/send"));
     assert.deepStrictEqual(parseBotHttpPath("/api/bots/kai/threads"), {
       kind: "threads",
       handle: "kai",

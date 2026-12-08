@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - Bot ids are random UUIDs, not a filesystem API.
 import * as NodeCrypto from "node:crypto";
 
+import type { ConnectorActionView, EmailDraft } from "@t3tools/bots/connectorActions";
+import { parseEmailDraft } from "@t3tools/bots/connectorActions";
 import type { BotConnector } from "@t3tools/bots/connectors";
 import { admitTokens } from "@t3tools/bots/policy";
 import { BOT_CHARACTER_IDS } from "@t3tools/bots/settings";
@@ -246,6 +248,36 @@ export class BotStore extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<BotConnector>, BotStoreError>;
     /** Insert or replace one connector. The row has no token column. */
     readonly saveConnector: (botId: BotId, row: BotConnector) => Effect.Effect<void, BotStoreError>;
+    /** Saves a draft. The row stays `pending`; this does not send. */
+    readonly proposeEmailSend: (
+      botId: BotId,
+      threadId: string,
+      draft: EmailDraft,
+    ) => Effect.Effect<ConnectorActionView, BotStoreError>;
+    readonly listEmailActions: (
+      botId: BotId,
+      threadId: string,
+    ) => Effect.Effect<ReadonlyArray<ConnectorActionView>, BotStoreError>;
+    /** Moves `pending` to `sending`. Null when the click lost the race or the draft is gone. */
+    readonly claimEmailAction: (
+      botId: BotId,
+      actionId: string,
+    ) => Effect.Effect<EmailDraft | null, BotStoreError>;
+    /** A failed send goes back to `pending`, with the reason the card shows. */
+    readonly releaseEmailAction: (
+      botId: BotId,
+      actionId: string,
+      error: string,
+    ) => Effect.Effect<void, BotStoreError>;
+    readonly finishEmailAction: (
+      botId: BotId,
+      actionId: string,
+      from: string | null,
+    ) => Effect.Effect<ConnectorActionView | null, BotStoreError>;
+    readonly declineEmailAction: (
+      botId: BotId,
+      actionId: string,
+    ) => Effect.Effect<boolean, BotStoreError>;
     readonly update: (
       id: BotId,
       patch: Partial<
@@ -866,6 +898,164 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const ACTION_STATUSES = new Set(["pending", "sending", "sent", "declined"]);
+
+  interface ActionRow {
+    readonly id: string;
+    readonly thread_id: string;
+    readonly connector: string;
+    readonly action: string;
+    readonly status: string;
+    readonly payload_json: string;
+    readonly error: string | null;
+    readonly from_address: string | null;
+    readonly sent_at: string | null;
+    readonly created_at: string;
+  }
+
+  const presentAction = (row: ActionRow): ConnectorActionView | null => {
+    if (row.connector !== "email" || row.action !== "send" || !ACTION_STATUSES.has(row.status)) {
+      return null;
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(row.payload_json);
+    } catch {
+      return null;
+    }
+    const draft = parseEmailDraft(payload);
+    if (!draft.ok) return null;
+    return {
+      id: row.id,
+      status: row.status as ConnectorActionView["status"],
+      connector: "email",
+      action: "send",
+      to: [...draft.draft.to],
+      cc: [...draft.draft.cc],
+      subject: draft.draft.subject,
+      body: draft.draft.body,
+      error: row.error,
+      from: row.from_address,
+      sentAt: row.sent_at,
+      createdAt: row.created_at,
+    };
+  };
+
+  const readAction = Effect.fn("BotStore.readAction")(function* (botId: BotId, actionId: string) {
+    const rows = yield* sql<ActionRow>`
+        SELECT id, thread_id, connector, action, status, payload_json, error, from_address, sent_at, created_at
+        FROM bot_connector_actions
+        WHERE id = ${actionId} AND bot_id = ${botId}
+      `.pipe(Effect.mapError(fail("read an email draft")));
+    return rows[0] ?? null;
+  });
+
+  const proposeEmailSend = Effect.fn("BotStore.proposeEmailSend")(function* (
+    botId: BotId,
+    threadId: string,
+    draft: EmailDraft,
+  ) {
+    const id = NodeCrypto.randomUUID();
+    const now = yield* nowIso();
+    const payload = yield* encodeUnknown({
+      to: draft.to,
+      cc: draft.cc,
+      subject: draft.subject,
+      body: draft.body,
+    }).pipe(Effect.mapError((cause) => fail("save an email draft")(cause)));
+    yield* sql`
+        INSERT INTO bot_connector_actions (
+          id, bot_id, thread_id, connector, action, status, payload_json, error, from_address, sent_at, created_at
+        )
+        VALUES (
+          ${id}, ${botId}, ${threadId}, 'email', 'send', 'pending', ${payload},
+          NULL, NULL, NULL, ${now}
+        )
+      `.pipe(Effect.mapError(fail("save an email draft")));
+    const row = yield* readAction(botId, id);
+    const presented = row === null ? null : presentAction(row);
+    if (presented === null) {
+      return yield* fail("save an email draft")(new Error("The draft was not saved."));
+    }
+    return presented;
+  });
+
+  const listEmailActions = Effect.fn("BotStore.listEmailActions")(function* (
+    botId: BotId,
+    threadId: string,
+  ) {
+    const rows = yield* sql<ActionRow>`
+        SELECT id, thread_id, connector, action, status, payload_json, error, from_address, sent_at, created_at
+        FROM bot_connector_actions
+        WHERE bot_id = ${botId} AND thread_id = ${threadId}
+        ORDER BY created_at ASC
+        LIMIT 20
+      `.pipe(Effect.mapError(fail("list email drafts")));
+    return rows.flatMap((row) => {
+      const presented = presentAction(row);
+      return presented === null || presented.status === "declined" ? [] : [presented];
+    });
+  });
+
+  const claimEmailAction = Effect.fn("BotStore.claimEmailAction")(
+    function* (botId: BotId, actionId: string) {
+      const row = yield* readAction(botId, actionId);
+      const draft = row === null ? null : presentAction(row);
+      if (row === null || draft === null || row.status !== "pending") return null;
+      yield* sql`
+          UPDATE bot_connector_actions
+          SET status = 'sending', error = NULL
+          WHERE id = ${actionId} AND bot_id = ${botId} AND status = 'pending'
+        `.pipe(Effect.mapError(fail("claim an email draft")));
+      const claimed = yield* readAction(botId, actionId);
+      if (claimed?.status !== "sending") return null;
+      return { to: draft.to, cc: draft.cc, subject: draft.subject, body: draft.body };
+    },
+    sql.withTransaction,
+    Effect.catchTags({ SqlError: (cause) => Effect.fail(fail("claim an email draft")(cause)) }),
+  );
+
+  const releaseEmailAction = Effect.fn("BotStore.releaseEmailAction")(function* (
+    botId: BotId,
+    actionId: string,
+    error: string,
+  ) {
+    yield* sql`
+        UPDATE bot_connector_actions
+        SET status = 'pending', error = ${error.slice(0, 500)}
+        WHERE id = ${actionId} AND bot_id = ${botId} AND status = 'sending'
+      `.pipe(Effect.mapError(fail("return an email draft")));
+  });
+
+  const finishEmailAction = Effect.fn("BotStore.finishEmailAction")(function* (
+    botId: BotId,
+    actionId: string,
+    from: string | null,
+  ) {
+    const now = yield* nowIso();
+    yield* sql`
+        UPDATE bot_connector_actions
+        SET status = 'sent', error = NULL, from_address = ${from}, sent_at = ${now}
+        WHERE id = ${actionId} AND bot_id = ${botId} AND status = 'sending'
+      `.pipe(Effect.mapError(fail("record a sent email")));
+    const row = yield* readAction(botId, actionId);
+    return row === null ? null : presentAction(row);
+  });
+
+  const declineEmailAction = Effect.fn("BotStore.declineEmailAction")(function* (
+    botId: BotId,
+    actionId: string,
+  ) {
+    const row = yield* readAction(botId, actionId);
+    if (row === null || row.status !== "pending") return false;
+    yield* sql`
+        UPDATE bot_connector_actions
+        SET status = 'declined'
+        WHERE id = ${actionId} AND bot_id = ${botId} AND status = 'pending'
+      `.pipe(Effect.mapError(fail("decline an email draft")));
+    return true;
+  });
+
   const saveConnector = Effect.fn("BotStore.saveConnector")(function* (
     botId: BotId,
     row: BotConnector,
@@ -918,6 +1108,12 @@ const make = Effect.gen(function* () {
     resetComputerContinuation,
     listConnectors,
     saveConnector,
+    proposeEmailSend,
+    listEmailActions,
+    claimEmailAction,
+    releaseEmailAction,
+    finishEmailAction,
+    declineEmailAction,
   });
 });
 
