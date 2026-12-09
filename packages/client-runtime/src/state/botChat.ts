@@ -427,8 +427,8 @@ export function workedSeconds(
 /**
  * The bot conversation as chat entries: the user's messages, the bot's replies,
  * each run of tool calls folded into one block, and each run of helpers into
- * one "Messages from …" block. Reasoning, checkpoints and other bookkeeping
- * stay out of the chat; the normal thread view still shows them.
+ * one "Messages from …" block. Reasoning, checkpoints, system notices and other
+ * bookkeeping stay out of the chat; the normal thread view still shows them.
  */
 export function buildBotChatEntries(
   items: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "item">>,
@@ -519,15 +519,6 @@ export function buildBotChatEntries(
           id: item.id,
           text: item.failure.message,
           tone: "error",
-          runId: item.runId,
-        });
-        break;
-      case "system_notice":
-        entries.push({
-          kind: "notice",
-          id: item.id,
-          text: item.message,
-          tone: item.level === "error" ? "error" : "info",
           runId: item.runId,
         });
         break;

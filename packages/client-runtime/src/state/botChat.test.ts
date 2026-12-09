@@ -152,6 +152,24 @@ describe("buildBotChatEntries", () => {
     expect(entries[0]).toMatchObject({ kind: "helpers", helpers: [{ name: "Codex" }] });
   });
 
+  it("leaves provider system notices out of the conversation", () => {
+    const entries = entriesOf([
+      user("u1", "Can you read my emails?"),
+      {
+        ...base("n1"),
+        type: "system_notice",
+        level: "info",
+        message:
+          "The monarch-money MCP server is not logged in. Run `codex mcp login monarch-money`.",
+      },
+      reply("a1", "I'll check what Gmail access is available here."),
+    ]);
+    expect(entries.map((entry) => [entry.kind, "text" in entry ? entry.text : null])).toEqual([
+      ["user", "Can you read my emails?"],
+      ["bot", "I'll check what Gmail access is available here."],
+    ]);
+  });
+
   it("leaves reasoning and empty replies out, but keeps a reply that is still streaming", () => {
     const entries = entriesOf([
       { ...base("r1"), type: "reasoning", text: "thinking", streaming: false },
