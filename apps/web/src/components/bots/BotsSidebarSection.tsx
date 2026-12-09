@@ -2,6 +2,7 @@ import { BOT_COLORS } from "@t3tools/bots/look";
 import { MAX_BOT_NAME } from "@t3tools/bots/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { indexBotActivity, isBotHelperThread } from "@t3tools/client-runtime/state/models";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { type EnvironmentId, type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
 import { part, plural, useGT } from "gt-react";
 import { PlusIcon, StarIcon } from "lucide-react";
@@ -10,11 +11,22 @@ import { useEffect, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { CollapsibleSectionHeader } from "~/components/ui/collapsible-section-header";
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxSearchInput,
+  ComboboxTrigger,
+  useComboboxFilter,
+} from "~/components/ui/combobox";
 import { Input } from "~/components/ui/input";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useScratchProject } from "~/hooks/useScratchProject";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
-import { useQuietThreadShells } from "~/state/entities";
+import { useListedProjects, useQuietThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 
 import { BotLookPicker } from "./BotLookPicker.tsx";
@@ -33,6 +45,115 @@ import { botPreview, mainFirst } from "./botSidebar.logic.ts";
 
 const BOTS_SECTION_EXPANDED_KEY = "t3code:sidebar:bots-expanded";
 const VISIBLE_HELPER_LIMIT = 3;
+const CHOOSE_FOLDER = "choose-folder";
+
+interface DirectoryChoice {
+  readonly value: string;
+  readonly label: string;
+  readonly path: string | null;
+}
+
+/** The projects on one machine, picked the same way a new thread picks its project. */
+function BotWorkDirectoryField(props: {
+  readonly environmentId: EnvironmentId | undefined;
+  readonly value: string;
+  readonly onChange: (path: string) => void;
+}) {
+  const gt = useGT();
+  const projects = useListedProjects();
+  const { scratchWorkspaceRootFor } = useScratchProject();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const filter = useComboboxFilter();
+  const scratchRoot =
+    props.environmentId === undefined ? null : scratchWorkspaceRootFor(props.environmentId);
+  const choices: DirectoryChoice[] = projects
+    .filter(
+      (project) =>
+        project.environmentId === props.environmentId && !isScratchProject(project, scratchRoot),
+    )
+    .map((project) => ({
+      value: project.workspaceRoot,
+      label: project.title,
+      path: project.workspaceRoot,
+    }));
+  const canPickFolder = window.desktopBridge?.pickFolder !== undefined;
+  const items: DirectoryChoice[] = canPickFolder
+    ? [...choices, { value: CHOOSE_FOLDER, label: gt`Choose a folder…`, path: null }]
+    : choices;
+  const search = query.trim();
+  const filtered =
+    search === ""
+      ? items
+      : items.filter(
+          (item) =>
+            item.value === CHOOSE_FOLDER ||
+            filter.contains(item, search, (candidate) => candidate.label),
+        );
+  const selected = choices.find((item) => item.path === props.value) ?? null;
+  const triggerLabel = selected?.label ?? (props.value === "" ? gt`Choose a project` : props.value);
+  const pickFolder = async () => {
+    const pick = window.desktopBridge?.pickFolder;
+    if (pick === undefined || props.environmentId === undefined) return;
+    const path = await pick({ targetEnvironmentId: props.environmentId }).catch(() => null);
+    if (path) props.onChange(path);
+  };
+
+  return (
+    <label className="flex min-w-0 flex-col gap-1 text-xs">
+      <span className="text-muted-foreground">{gt`Work directory`}</span>
+      <Combobox
+        items={items}
+        filteredItems={filtered}
+        autoHighlight
+        itemToStringLabel={(item) => item.label}
+        isItemEqualToValue={(left, right) => left.value === right.value}
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setQuery("");
+        }}
+        value={selected}
+        onValueChange={(item) => {
+          if (!item) return;
+          setOpen(false);
+          if (item.value === CHOOSE_FOLDER) {
+            void pickFolder();
+            return;
+          }
+          if (item.path !== null) props.onChange(item.path);
+        }}
+      >
+        <div className="overflow-hidden rounded-md border border-border bg-background">
+          <ComboboxTrigger
+            aria-label={gt`Work directory`}
+            className="flex h-7 w-full min-w-0 items-center text-left"
+          >
+            <span className="min-w-0 flex-1 truncate px-2 text-xs text-foreground">
+              {triggerLabel}
+            </span>
+          </ComboboxTrigger>
+        </div>
+        <ComboboxPopup className="w-72">
+          <ComboboxSearchInput
+            aria-label={gt`Search projects`}
+            placeholder={gt`Search projects...`}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <ComboboxEmpty>{gt`No matching projects.`}</ComboboxEmpty>
+          <ComboboxList>
+            {(item: DirectoryChoice) => (
+              <ComboboxItem key={item.value} hideIndicator value={item}>
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              </ComboboxItem>
+            )}
+          </ComboboxList>
+        </ComboboxPopup>
+      </Combobox>
+    </label>
+  );
+}
 
 /**
  * The "Threads" header under the bots, styled like the Settled and Working
@@ -138,7 +259,10 @@ function NewBotForm(props: {
       <BotMachineSelect
         machines={props.machines}
         value={chosen ?? ""}
-        onChange={(value) => setEnvironmentId(value as EnvironmentId)}
+        onChange={(value) => {
+          setEnvironmentId(value as EnvironmentId);
+          setWorkDirectory("");
+        }}
       />
       <div className="flex items-center gap-2">
         <BotMascot shape={shape} color={color} size={32} />
@@ -161,17 +285,10 @@ function NewBotForm(props: {
         onShapeChange={setShape}
         onColorChange={setColor}
       />
-      <Input
-        size="compact"
-        aria-label={gt`Work directory`}
-        placeholder={gt`Work directory`}
-        autoComplete="off"
-        spellCheck={false}
+      <BotWorkDirectoryField
+        environmentId={chosen}
         value={workDirectory}
-        onChange={(event) => setWorkDirectory(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") props.onDone(null);
-        }}
+        onChange={setWorkDirectory}
       />
       {error === null ? null : <p className="text-xs text-destructive">{error}</p>}
       <div className="flex justify-end gap-1">

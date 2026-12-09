@@ -81,7 +81,8 @@ it("creates a bot from a name, icon, and color, then opens its page", async () =
   expect(form.getByText("Character Mode").query()).toBeNull();
 
   await form.getByRole("textbox", { name: "Bot name" }).fill("Nova");
-  await form.getByRole("textbox", { name: "Work directory" }).fill("/data/bots");
+  await form.getByRole("combobox", { name: "Work directory" }).click();
+  await page.getByRole("option", { name: "render" }).click();
   await form.getByRole("button", { name: "Create bot" }).click();
   await expect.element(section.getByRole("button", { name: "Chat with Nova" })).toBeVisible();
   await vi.waitFor(() => {
@@ -91,7 +92,7 @@ it("creates a bot from a name, icon, and color, then opens its page", async () =
     name: "Nova",
     characterMode: false,
     character: "custom",
-    workDirectory: "/data/bots",
+    workDirectory: "/workspace/render",
   });
   expect(requests[0]).not.toHaveProperty("connectors");
   await vi.waitFor(() => {
