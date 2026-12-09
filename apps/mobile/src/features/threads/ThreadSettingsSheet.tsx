@@ -1521,7 +1521,8 @@ function ThreadSettingsModelsScreen() {
     placeholder: gt`Find a model`,
     clearAccessibilityLabel: gt`Clear model search`,
     mode: "inline",
-    compactToolbar: true,
+    // A bottom search toolbar floats over the Options card in this sheet.
+    compactToolbar: false,
   };
   const searchToolbarInset = useSearchToolbarInset(search);
   const providerFilters = [

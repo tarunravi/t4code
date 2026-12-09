@@ -86,7 +86,7 @@ export function EmailDraftCard(props: {
   const secondaryBg = dark ? "#2C2C2E" : "#F2F2F7";
   const sent = props.action.status === "sent";
   const to = props.action.to.join(", ");
-  const title = sent ? gt`Sent email · ${{ to }}` : gt`Draft · ${{ to }}`;
+  const title = sent ? gt`Sent · ${{ to }}` : gt`Draft · ${{ to }}`;
   return (
     <View
       accessibilityLabel={title}
