@@ -752,6 +752,12 @@ const make = Effect.gen(function* () {
   ) {
     yield* requireEnabled;
     const binding = yield* bindingFor(bot);
+    // Wake a stopped or suspended Space automatically when opening the viewer
+    // so the user doesn't hit a dead upstream after a host sleep or suspend.
+    const space = yield* spaceSummaryFor(binding);
+    if (space !== null && (space.powerState === "stopped" || space.powerState === "suspended")) {
+      yield* adapter.startSpace(binding.spaceId);
+    }
     return yield* adapter.getViewerUpstream({
       spaceId: binding.spaceId,
       viewOnly: input.viewOnly,

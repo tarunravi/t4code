@@ -13,7 +13,12 @@ import {
   type BotComputerSpaceSummary,
 } from "@t3tools/bots/computer";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  listExistingPosixCliDirs,
+  mergePathValues,
+  resolveSpawnCommand,
+} from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -35,7 +40,23 @@ const CREATE_TIMEOUT_SECONDS = 300;
 // On a Mac whose cua daemon is not running, `cua sb view` first waits 30 s for
 // durable Spaces before it mints the link.
 const VIEWER_TIMEOUT_SECONDS = 60;
+const AVAILABILITY_TIMEOUT_SECONDS = 30;
 const MCP_CALL_TIMEOUT_SECONDS = 90;
+
+/**
+ * Include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` after the
+ * inherited PATH so GUI-launched Electron apps on macOS and systemd services on
+ * Linux find `cua` (and helper binaries like `docker`/`lume`) without manual PATH edits.
+ */
+const cuaSpawnEnv = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  const hostEnv = yield* HostProcess.Environment;
+  if (platform === "win32") return hostEnv;
+  const fallbackDirs = listExistingPosixCliDirs(hostEnv, platform);
+  if (fallbackDirs.length === 0) return hostEnv;
+  const merged = mergePathValues(hostEnv.PATH, fallbackDirs.join(":"), platform);
+  return merged === undefined || merged === hostEnv.PATH ? hostEnv : { ...hostEnv, PATH: merged };
+});
 
 type SpawnService = ChildProcessSpawner.ChildProcessSpawner;
 
@@ -90,11 +111,13 @@ const runCua: (
     options?: { readonly timeoutSeconds?: number },
   ) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const resolved = yield* resolveSpawnCommand(CUA_BIN, args, {});
+    const env = yield* cuaSpawnEnv;
+    const resolved = yield* resolveSpawnCommand(CUA_BIN, args, { env });
     const run = Effect.gen(function* () {
       const child = yield* spawner
         .spawn(
           ChildProcess.make(resolved.command, resolved.args, {
+            env,
             shell: resolved.shell,
             stdin: "ignore",
             forceKillAfter: FORCE_KILL_AFTER,
@@ -241,11 +264,10 @@ const makeMcpPool = Effect.gen(function* () {
   let nextId = 0;
 
   const spawn = Effect.gen(function* () {
-    const resolved = yield* resolveSpawnCommand(
-      CUA_BIN,
-      ["mcp", "--permissions", "computer:all"],
-      {},
-    );
+    const env = yield* cuaSpawnEnv;
+    const resolved = yield* resolveSpawnCommand(CUA_BIN, ["mcp", "--permissions", "computer:all"], {
+      env,
+    });
     // stdin is one long-lived stream fed from a queue: `Stream.run(child.stdin)`
     // closes the pipe after a single write, which would end the MCP server after
     // the handshake frame. Frames go in as single offers; eviction shuts the
@@ -254,6 +276,7 @@ const makeMcpPool = Effect.gen(function* () {
     const child = yield* spawner
       .spawn(
         ChildProcess.make(resolved.command, resolved.args, {
+          env,
           shell: resolved.shell,
           stdin: { stream: Stream.fromQueue(stdinQueue) },
           forceKillAfter: FORCE_KILL_AFTER,
@@ -459,18 +482,32 @@ const makeMcpPool = Effect.gen(function* () {
 
 // ─── spaces ls/create/start/stop/delete/set ─────────────────────────────────
 
-const normalizePowerState = (value: unknown): BotComputerSpaceSummary["powerState"] =>
-  value === "running" || value === "stopped" || value === "suspended" ? value : "unknown";
+const normalizePowerState = (value: unknown): BotComputerSpaceSummary["powerState"] => {
+  if (typeof value !== "string") return "unknown";
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "running" || normalized === "ready") return "running";
+  if (normalized === "stopped" || normalized === "exited") return "stopped";
+  if (normalized === "suspended" || normalized === "paused") return "suspended";
+  return "unknown";
+};
 
 const spaceSummary = (entry: Record<string, unknown>): BotComputerSpaceSummary => {
   const id = String(entry.id ?? entry.name ?? "");
   const resources = (entry.resources ?? {}) as { powerState?: unknown };
   const network = (entry.network ?? {}) as { settings?: { preset?: unknown } };
+  const powerState = normalizePowerState(
+    entry.power_state ??
+      (typeof resources.powerState === "string" && resources.powerState !== ""
+        ? resources.powerState
+        : undefined) ??
+      entry.state ??
+      entry.status,
+  );
   return {
     id: id as BotComputerSpaceSummary["id"],
     name: String(entry.name ?? id),
     displayName: String(entry.display_name ?? entry.name ?? id),
-    powerState: normalizePowerState(entry.power_state ?? resources.powerState),
+    powerState,
     host: String(entry.provider ?? id.split(":")[0] ?? "local"),
     image: typeof entry.image === "string" ? entry.image : null,
     ...(entry.kind === undefined ? {} : { kind: String(entry.kind) }),
@@ -481,6 +518,23 @@ const spaceSummary = (entry: Record<string, unknown>): BotComputerSpaceSummary =
         : {},
   };
 };
+
+const localSandboxStates = () =>
+  runCuaJson(["sb", "ls"], { timeoutSeconds: 10 }).pipe(
+    Effect.map((out) => {
+      const states = new Map<string, BotComputerSpaceSummary["powerState"]>();
+      if (!Array.isArray(out)) return states;
+      for (const item of out) {
+        if (typeof item !== "object" || item === null) continue;
+        const entry = item as { id?: unknown; state?: unknown; status?: unknown };
+        if (typeof entry.id !== "string") continue;
+        const state = normalizePowerState(entry.state ?? entry.status);
+        if (state !== "unknown") states.set(entry.id, state);
+      }
+      return states;
+    }),
+    Effect.orElseSucceed(() => new Map<string, BotComputerSpaceSummary["powerState"]>()),
+  );
 
 const listSpacesRaw: (input?: {
   readonly labels?: Readonly<Record<string, string>>;
@@ -496,8 +550,22 @@ const listSpacesRaw: (input?: {
     `${key}=${value}`,
   ]);
   const out = yield* runCuaJson(["spaces", "ls", "--no-size", ...labelArgs]);
-  const spaces = (out as { spaces?: ReadonlyArray<Record<string, unknown>> }).spaces ?? [];
-  return spaces.map(spaceSummary);
+  const spaces = ((out as { spaces?: ReadonlyArray<Record<string, unknown>> }).spaces ?? []).map(
+    spaceSummary,
+  );
+  // On Linux Docker/runc containers `cua spaces ls` can leave `resources.powerState`
+  // empty; enrich unknown local power states from `cua sb ls` best-effort.
+  if (spaces.some((space) => space.powerState === "unknown" && space.id.startsWith("local:"))) {
+    const states = yield* localSandboxStates();
+    if (states.size > 0) {
+      return spaces.map((space) => {
+        if (space.powerState !== "unknown") return space;
+        const resolved = states.get(space.id);
+        return resolved === undefined ? space : { ...space, powerState: resolved };
+      });
+    }
+  }
+  return spaces;
 });
 
 // ─── The Phase-1 computer tool allowlist ────────────────────────────────────
@@ -614,7 +682,11 @@ const make = Effect.gen(function* () {
     Effect.provideService(effect, ChildProcessSpawner.ChildProcessSpawner, spawner);
 
   const isAvailable = Effect.suspend(() =>
-    provideSpawner(runCua(["spaces", "ls", "--no-size"], { timeoutSeconds: 15 })).pipe(
+    provideSpawner(
+      runCua(["spaces", "ls", "--no-size", "--json"], {
+        timeoutSeconds: AVAILABILITY_TIMEOUT_SECONDS,
+      }),
+    ).pipe(
       Effect.map(
         (out) =>
           ({

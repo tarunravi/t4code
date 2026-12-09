@@ -668,4 +668,30 @@ it.layer(NodeServices.layer)("bot computer service", (it) => {
         }),
       ),
   );
+
+  it.effect("getViewerUpstream automatically wakes a suspended or stopped Space", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const w = yield* world;
+        const service = yield* w.buildService;
+        const bot = yield* w.newBot("kai", "kai-main");
+        const attached = yield* service.attach(bot);
+        const spaceId = attached.space!.id;
+
+        yield* service.power(bot, "stop");
+        const asleep = yield* service.snapshot(bot);
+        assert.strictEqual(asleep.space?.powerState, "suspended");
+
+        const upstream = yield* service.getViewerUpstream(bot, {
+          viewOnly: true,
+          ttlSeconds: 300,
+        });
+        assert.include(upstream.url, "/viewer/");
+        assert.include(yield* w.calls, "startSpace");
+        const awake = yield* service.snapshot(bot);
+        assert.strictEqual(awake.space?.powerState, "running");
+        assert.strictEqual(awake.space?.id, spaceId);
+      }),
+    ),
+  );
 });

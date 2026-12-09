@@ -391,10 +391,19 @@ const computerPost = Effect.fn("BotHttp.computerPost")(function* (
       );
       if (!snapshot.ok) return yield* computerErrorResponse(snapshot.error);
       yield* proxy.markTakeoverOwner(bot.id, session.sessionId);
-      const viewer = yield* proxy.mint({ bot, session, mode: "control" }).pipe(
-        Effect.map((ticket) => ({ ok: true as const, ticket })),
-        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-      );
+      const viewer = yield* proxy
+        .mint({
+          bot,
+          session,
+          mode: "control",
+          ...(request.headers.origin !== undefined
+            ? { frameAncestorOrigin: request.headers.origin }
+            : {}),
+        })
+        .pipe(
+          Effect.map((ticket) => ({ ok: true as const, ticket })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
       if (!viewer.ok) return yield* computerErrorResponse(viewer.error);
       return yield* HttpServerResponse.json(
         {
@@ -428,7 +437,14 @@ const computerPost = Effect.fn("BotHttp.computerPost")(function* (
     const deniedControl = yield* requireScope(AuthPreviewOperateScope);
     if (deniedControl !== undefined) return deniedControl;
   }
-  const viewer = yield* proxy.mint({ bot, session, mode });
+  const viewer = yield* proxy.mint({
+    bot,
+    session,
+    mode,
+    ...(request.headers.origin !== undefined
+      ? { frameAncestorOrigin: request.headers.origin }
+      : {}),
+  });
   return yield* HttpServerResponse.json({ viewer }, { headers: NO_STORE });
 }, Effect.catch(computerErrorResponse));
 
@@ -811,10 +827,16 @@ const COMPUTER_POST_ACTIONS = new Set([
  */
 const createThread = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  const auth = yield* EnvironmentAuth.EnvironmentAuth;
-  const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
   const url = request.url.startsWith("/") ? request.url : new URL(request.url).pathname;
   const route = parseBotHttpPath(url.split("?", 1)[0] ?? url);
+  // The viewer mount proxies Cua's gRPC-Web POSTs under the ticketed session
+  // path and authenticates them via the scoped viewer session / cookie.
+  if (route?.kind === "computer-viewer") {
+    const proxy = yield* BotComputerViewerProxy.BotComputerViewerProxy;
+    return yield* proxy.handle(route);
+  }
+  const auth = yield* EnvironmentAuth.EnvironmentAuth;
+  const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
   if (session._tag === "None") {
     return unauthorized;
   }

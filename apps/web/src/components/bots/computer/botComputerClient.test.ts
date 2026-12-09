@@ -10,6 +10,7 @@ import {
   handBackComputer,
   mintComputerViewer,
   readComputerStatus,
+  skipComputerHelp,
   takeComputerControl,
 } from "./botComputerClient.ts";
 
@@ -139,5 +140,25 @@ describe("computer endpoints", () => {
     expect(
       computerViewerSrc({ url: "https://cua.example/view", hash: "x" }, "https://t1.example"),
     ).toBeNull();
+  });
+
+  it("sends cancel-takeover with an optional resolution note on skipComputerHelp", async () => {
+    http.mockResolvedValueOnce({ ok: true, json: { snapshot }, error: null });
+    await skipComputerHelp(environmentId, "wren");
+    expect(http).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        endpoint: { kind: "computer", handle: "wren", action: "cancel-takeover" },
+        body: {},
+      }),
+    );
+
+    http.mockResolvedValueOnce({ ok: true, json: { snapshot }, error: null });
+    await skipComputerHelp(environmentId, "wren", "Done.");
+    expect(http).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        endpoint: { kind: "computer", handle: "wren", action: "cancel-takeover" },
+        body: { note: "Done." },
+      }),
+    );
   });
 });

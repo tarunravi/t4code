@@ -39,7 +39,7 @@ const spaceIdFor = (name: string): BotComputerSpaceSummary["id"] =>
 const FAKE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-const FAKE_VIEWER_PAGE = `<!doctype html><html><head><title>T3 fake Cua viewer</title></head>
+const FAKE_VIEWER_PAGE = `<!doctype html><html><head><title>T3 fake Cua viewer</title><script type="module" crossorigin src="./viewer.js"></script></head>
 <body data-fake-viewer="1"><div id="screen">fake space screen</div>
 <script>
 // The real cua viewer upgrades to a same-origin WebSocket carrying the ticket.
@@ -71,6 +71,24 @@ export const make = Effect.gen(function* () {
     if (existing !== null) return existing.port;
     const server = NodeHttp.createServer((req, res) => {
       viewerRequests.push({ kind: "http", url: req.url ?? "", headers: { ...req.headers } });
+      const pathname = (req.url ?? "").split("?", 1)[0] ?? "";
+      if (pathname === "/viewer/viewer.js") {
+        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+        res.end("console.log('fake-cua-viewer');");
+        return;
+      }
+      if (pathname === "/cua.env.v1.SystemService/GetCapabilities" && req.method === "POST") {
+        const chunks: Array<Buffer> = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          res.writeHead(200, {
+            "content-type": "application/grpc-web+proto",
+            "grpc-status": "0",
+          });
+          res.end(Buffer.concat([Buffer.from([0, 0, 0, 0, 2, 0x0a, 0x00]), ...chunks]));
+        });
+        return;
+      }
       if ((req.url ?? "").startsWith("/viewer/")) {
         res.writeHead(200, {
           "content-type": "text/html",

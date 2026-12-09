@@ -17,6 +17,7 @@ import {
   type EnvironmentInternalError,
   type EnvironmentScopeRequiredError,
 } from "@t3tools/contracts";
+import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -25,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -36,6 +38,8 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import * as Cookies from "effect/http/Cookies";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as Socket from "effect/socket/Socket";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 
@@ -49,6 +53,10 @@ import { upstreamWebSocketConstructor } from "../../device/DeviceHubProxy.ts";
 
 const MAX_SESSION_TTL_SECONDS = 15 * 60;
 const SWEEP_INTERVAL = Duration.millis(1500);
+const MAX_PROXY_POST_BODY_BYTES = 16 * 1024 * 1024;
+/** Sub-path prefix under the mount that maps to the upstream origin root (e.g. gRPC-Web & /media WS). */
+const UPSTREAM_ROOT_PREFIX = "_root/";
+export const VIEWER_COOKIE_NAME = "t3_bot_viewer";
 
 type ServiceError = BotStore.BotStoreError | BotComputerToolError;
 
@@ -71,8 +79,12 @@ interface ParsedUpstream {
 
 interface ViewerSession {
   readonly id: string;
+  /** Per-session HttpOnly cookie secret scoped strictly to `mountPath`. */
+  readonly cookieToken: string;
   readonly authSessionId: AuthSessionId;
   readonly proofKeyThumbprint?: string;
+  /** Verified origin of the client that minted this session, for CSP frame-ancestors. */
+  readonly frameAncestorOrigin?: string;
   readonly botId: BotId;
   readonly botHandle: string;
   readonly spaceId: string;
@@ -87,6 +99,28 @@ interface ViewerSession {
   /** Open WS connections, for `viewerActive` reporting. */
   readonly connections: Ref.Ref<number>;
 }
+
+const ALLOWED_ANCESTOR_PROTOCOLS = new Set(["http:", "https:", "t3code:", "t3code-dev:"]);
+
+const sanitizeFrameAncestorOrigin = (raw: string | undefined): string | undefined => {
+  if (raw === undefined || raw.trim() === "" || /[\s;,]/u.test(raw)) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (!ALLOWED_ANCESTOR_PROTOCOLS.has(parsed.protocol) || parsed.host === "") return undefined;
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return undefined;
+  }
+};
+
+const constantTimeEqual = (a: string, b: string): boolean => {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+};
 
 const parseUpstream = (raw: string): ParsedUpstream => {
   const parsed = new URL(raw);
@@ -142,6 +176,7 @@ const DROPPED_REQUEST_HEADERS = new Set([
   "sec-websocket-protocol",
   "cookie",
   "authorization",
+  "x-cua-env-authorization",
   "dpop",
   "content-length",
   "accept-encoding",
@@ -165,8 +200,18 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 const TEXTUAL = /^(?:text\/|application\/(?:json|javascript|xhtml|xml)|image\/svg)/iu;
 
 // The viewer page needs its own scripts and the same-origin ws the proxy serves.
-const VIEWER_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'";
+// Electron renders on `t3code://app` / `t3code-dev://app`, and cross-machine web clients
+// frame the bot's machine from the origin that minted the viewer ticket.
+const viewerCspFor = (session: ViewerSession): string => {
+  const ancestors = ["'self'", "t3code://app", "t3code-dev://app"];
+  if (
+    session.frameAncestorOrigin !== undefined &&
+    !ancestors.includes(session.frameAncestorOrigin)
+  ) {
+    ancestors.push(session.frameAncestorOrigin);
+  }
+  return `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; worker-src 'self' blob:; frame-ancestors ${ancestors.join(" ")}`;
+};
 
 const pumpFrames =
   /* Frame pumping runs continuously; a span per frame stream adds no diagnostic value. */
@@ -186,6 +231,7 @@ export class BotComputerViewerProxy extends Context.Service<
       readonly session: EnvironmentAuth.AuthenticatedSession;
       readonly mode: BotComputerViewerMode;
       readonly ttlSeconds?: number;
+      readonly frameAncestorOrigin?: string;
     }) => Effect.Effect<BotComputerViewerTicket, ServiceError>;
     /** The auth session that took over through the HTTP plane, when one did. */
     readonly controlOwner: (botId: BotId) => Effect.Effect<AuthSessionId | null>;
@@ -248,6 +294,7 @@ const make = Effect.gen(function* () {
     readonly session: EnvironmentAuth.AuthenticatedSession;
     readonly mode: BotComputerViewerMode;
     readonly ttlSeconds?: number;
+    readonly frameAncestorOrigin?: string;
   }) {
     const snapshot = yield* computers.snapshot(input.bot);
     if (input.mode === "control") {
@@ -271,12 +318,16 @@ const make = Effect.gen(function* () {
     });
     const now = yield* nowSeconds();
     const sid = newViewerSessionId();
+    const cookieToken = newViewerSessionId();
+    const frameAncestorOrigin = sanitizeFrameAncestorOrigin(input.frameAncestorOrigin);
     const session: ViewerSession = {
       id: sid,
+      cookieToken,
       authSessionId: input.session.sessionId,
       ...(input.session.proofKeyThumbprint !== undefined
         ? { proofKeyThumbprint: input.session.proofKeyThumbprint }
         : {}),
+      ...(frameAncestorOrigin !== undefined ? { frameAncestorOrigin } : {}),
       botId: input.bot.id,
       botHandle: input.bot.handle,
       spaceId: snapshot.space?.id ?? "",
@@ -298,7 +349,7 @@ const make = Effect.gen(function* () {
     return {
       viewerSessionId: sid,
       url: session.mountPath,
-      hash: `ticket=${sid}${session.upstream.fragRest}`,
+      hash: `ticket=${sid}&base=${UPSTREAM_ROOT_PREFIX}${session.upstream.fragRest}`,
       mode: input.mode,
       expiresAtUnix: session.expiresAtUnix,
     } satisfies BotComputerViewerTicket;
@@ -383,7 +434,11 @@ const make = Effect.gen(function* () {
     return count;
   });
 
-  /** `<mount><rest>` maps under the upstream viewer root; auth params never cross. */
+  /**
+   * `<mount>_root/<path>` maps to the upstream origin root (gRPC-Web RPCs and `/media` WS);
+   * `<mount><rest>` maps under the upstream viewer root (`/viewer/`). Auth params never cross,
+   * while upstream-issued media tickets (`ticket !== session.id`) are preserved verbatim.
+   */
   const upstreamUrlFor = (
     session: ViewerSession,
     rest: string,
@@ -392,9 +447,16 @@ const make = Effect.gen(function* () {
     const query = new URLSearchParams(incoming);
     query.delete("wsTicket");
     query.delete("dpop");
-    if (session.upstream.ticket !== null) query.set("ticket", session.upstream.ticket);
-    else query.delete("ticket");
-    const path = rest === "" ? `${session.upstream.path}/` : `${session.upstream.path}/${rest}`;
+    const incomingTicket = query.get("ticket");
+    if (incomingTicket === null || incomingTicket === session.id) {
+      if (session.upstream.ticket !== null) query.set("ticket", session.upstream.ticket);
+      else query.delete("ticket");
+    }
+    const path = rest.startsWith(UPSTREAM_ROOT_PREFIX)
+      ? `/${rest.slice(UPSTREAM_ROOT_PREFIX.length)}`
+      : rest === ""
+        ? `${session.upstream.path}/`
+        : `${session.upstream.path}/${rest}`;
     const search = query.size > 0 ? `?${query.toString()}` : "";
     return `${session.upstream.base}${path}${search}`;
   };
@@ -412,8 +474,11 @@ const make = Effect.gen(function* () {
     headers["accept-encoding"] = "identity";
     if (request.headers.origin !== undefined) headers.origin = session.upstream.base;
     // The upstream's own credential replaces anything the client sent.
+    // Cua's gRPC-Web client authenticates via `x-cua-env-authorization`; set both headers.
     if (session.upstream.ticket !== null) {
-      headers.authorization = `Bearer ${session.upstream.ticket}`;
+      const bearer = `Bearer ${session.upstream.ticket}`;
+      headers.authorization = bearer;
+      headers["x-cua-env-authorization"] = bearer;
     }
     return headers;
   };
@@ -449,17 +514,26 @@ const make = Effect.gen(function* () {
   };
 
   /**
-   * The page's client-side ticket lookup gets the sid, not the cua ticket —
-   * the proxy swaps it back on every upstream request.
+   * The page's client-side ticket lookup gets the sid (not the cua ticket) plus
+   * `base=_root/` so Cua's viewer resolves gRPC-Web and `/media` WS under this mount
+   * instead of stripping `<sid>/` from its pathname. Also removes `crossorigin`
+   * attributes so same-origin module scripts/stylesheets send the scoped viewer cookie.
    */
   const injectTicketShim = (html: string, session: ViewerSession): string => {
+    const cleaned = html.replace(
+      /(<(?:script|link)\b[^>]*?)\s+crossorigin(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?/giu,
+      "$1",
+    );
+    const targetHash = `#ticket=${session.id}&base=${UPSTREAM_ROOT_PREFIX}${session.upstream.fragRest}`;
     const shim =
-      `<script>(function(){if(!location.hash.includes("ticket=")){history.replaceState(null,"",` +
-      `location.pathname+location.search+${JSON.stringify(`#ticket=${session.id}${session.upstream.fragRest}`).replace(/</gu, "\\u003c")})}})();</script>`;
-    const head = /<head[^>]*>/iu.exec(html);
+      `<script>(function(){if(!location.hash.includes("ticket=")||!location.hash.includes("base=")){history.replaceState(null,"",` +
+      `location.pathname+location.search+${JSON.stringify(targetHash).replace(/</gu, "\\u003c")})}})();</script>`;
+    const head = /<head[^>]*>/iu.exec(cleaned);
     return head !== null
-      ? html.slice(0, head.index + head[0].length) + shim + html.slice(head.index + head[0].length)
-      : shim + html;
+      ? cleaned.slice(0, head.index + head[0].length) +
+          shim +
+          cleaned.slice(head.index + head[0].length)
+      : shim + cleaned;
   };
 
   const proxyWebSocket = Effect.fn("BotComputerViewerProxy.proxyWebSocket")(function* (
@@ -521,20 +595,32 @@ const make = Effect.gen(function* () {
     request: HttpServerRequest.HttpServerRequest,
     session: ViewerSession,
     upstreamUrl: string,
+    isSecureRequest: boolean,
   ) {
     const scopedClient = HttpClient.withScope(httpClient);
     const method = request.method;
     if (!HttpMethod.isHttpMethod(method)) {
       return HttpServerResponse.text("Method Not Allowed", { status: 405 });
     }
-    const upstreamRequest = HttpClientRequest.make(method)(upstreamUrl).pipe(
+    let upstreamRequest = HttpClientRequest.make(method)(upstreamUrl).pipe(
       HttpClientRequest.setHeaders(forwardRequestHeaders(request, session)),
-      method === "GET" || method === "HEAD"
-        ? (self) => self
-        : HttpClientRequest.bodyStream(request.stream, {
-            contentType: request.headers["content-type"],
-          }),
     );
+    if (method !== "GET" && method !== "HEAD") {
+      const bodyBuffer = yield* request.arrayBuffer.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          ByteSize.bytes(MAX_PROXY_POST_BODY_BYTES),
+        ),
+        Effect.option,
+      );
+      if (Option.isNone(bodyBuffer)) {
+        return HttpServerResponse.text("Payload Too Large", { status: 413 });
+      }
+      upstreamRequest = HttpClientRequest.bodyUint8Array(
+        new Uint8Array(bodyBuffer.value),
+        request.headers["content-type"],
+      )(upstreamRequest);
+    }
     const response = yield* scopedClient.execute(upstreamRequest).pipe(Effect.option);
     if (Option.isNone(response)) {
       return HttpServerResponse.text("Bad Gateway", { status: 502 });
@@ -551,8 +637,23 @@ const make = Effect.gen(function* () {
       let body = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
       body = rewriteTextBody(body, session, request);
       if (contentType.startsWith("text/html")) {
-        headers["content-security-policy"] = VIEWER_CSP;
+        headers["content-security-policy"] = viewerCspFor(session);
         body = injectTicketShim(body, session);
+        const textResponse = HttpServerResponse.text(body, {
+          status: response.value.status,
+          headers,
+          contentType,
+        });
+        const cookieResult = Cookies.set(Cookies.empty, VIEWER_COOKIE_NAME, session.cookieToken, {
+          httpOnly: true,
+          path: session.mountPath,
+          sameSite: "lax",
+          secure: isSecureRequest,
+          expires: DateTime.toDate(DateTime.makeUnsafe(session.expiresAtUnix * 1000)),
+        });
+        return Result.isSuccess(cookieResult)
+          ? HttpServerResponse.mergeCookies(textResponse, cookieResult.success)
+          : textResponse;
       }
       return HttpServerResponse.text(body, {
         status: response.value.status,
@@ -582,18 +683,40 @@ const make = Effect.gen(function* () {
         status: 307,
       });
     }
-    const auth = yield* authenticateMediaRequest(AuthOrchestrationReadScope);
     const session = yield* liveSession(route.sid);
-    // 404, not 403: a sid minted under another session or bot is not a match.
-    if (
-      session === null ||
-      session.botHandle !== route.handle ||
-      session.authSessionId !== auth.sessionId
-    ) {
+    // 404, not 403/401: an unknown, expired, or wrong-bot sid never reveals existence.
+    if (session === null || session.botHandle !== route.handle) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
-    if (session.mode === "control" && !auth.scopes.includes(AuthPreviewOperateScope)) {
-      return yield* failEnvironmentScopeRequired(AuthPreviewOperateScope);
+    const presentedViewerCookie = request.cookies[VIEWER_COOKIE_NAME];
+    const hasValidViewerCookie =
+      typeof presentedViewerCookie === "string" &&
+      constantTimeEqual(presentedViewerCookie, session.cookieToken);
+
+    // Verify caller auth when present (blocking wrong-session hijacks and
+    // revoked credentials); allow credential-less iframe/WebView/gRPC-Web
+    // subrequests via the live 256-bit viewer session and scoped cookie.
+    const authResult = yield* authenticateMediaRequest(AuthOrchestrationReadScope).pipe(
+      Effect.map((auth) => ({ _tag: "Authenticated" as const, auth })),
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: (error) => {
+          if (error.reason === "missing_credential") {
+            return Effect.succeed({ _tag: "ViewerCapability" as const });
+          }
+          if (hasValidViewerCookie && url.value.searchParams.has("wsTicket")) {
+            return Effect.succeed({ _tag: "ViewerCapability" as const });
+          }
+          return Effect.fail(error);
+        },
+      }),
+    );
+    if (authResult._tag === "Authenticated") {
+      if (authResult.auth.sessionId !== session.authSessionId) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
+      if (session.mode === "control" && !authResult.auth.scopes.includes(AuthPreviewOperateScope)) {
+        return yield* failEnvironmentScopeRequired(AuthPreviewOperateScope);
+      }
     }
     // Re-validate the lock at connect time — the sweeper is the backstop.
     const bot = yield* store.get(session.botId).pipe(Effect.orElseSucceed(() => null));
@@ -608,7 +731,7 @@ const make = Effect.gen(function* () {
       return yield* proxyWebSocket(request, session, upstreamUrl.replace(/^http/, "ws"));
     }
     if (request.method === "GET" || request.method === "POST" || request.method === "HEAD") {
-      return yield* proxyHttp(request, session, upstreamUrl);
+      return yield* proxyHttp(request, session, upstreamUrl, url.value.protocol === "https:");
     }
     return HttpServerResponse.text("Method Not Allowed", { status: 405 });
   });

@@ -30,6 +30,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import type * as NetAddress from "effect/net/NetAddress";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -264,6 +265,7 @@ const orchestrator = Effect.gen(function* () {
 
 const serve = Effect.fn("BotComputerViewerProxy.test.serve")(function* (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
+  options?: { readonly requireExplicitMediaAuth?: boolean },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-viewer-" });
@@ -292,13 +294,28 @@ const serve = Effect.fn("BotComputerViewerProxy.test.serve")(function* (
             request.headers["x-test-scopes"] === "none" ? [] : scopes,
           ),
         ),
-      authenticateWebSocketUpgrade: (request) =>
-        Effect.succeed(
+      authenticateWebSocketUpgrade: (request) => {
+        if (options?.requireExplicitMediaAuth) {
+          const authHeader = request.headers.authorization;
+          const testSession = request.headers["x-test-session"];
+          if (authHeader === "Bearer invalid") {
+            return Effect.fail(
+              new EnvironmentAuth.ServerAuthInvalidCredentialError({
+                diagnostic: "invalid bearer",
+              }),
+            );
+          }
+          if (authHeader === undefined && testSession === undefined) {
+            return Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError({}));
+          }
+        }
+        return Effect.succeed(
           makeSession(
             request.headers["x-test-session"] ?? "s-main",
             request.headers["x-test-scopes"] === "none" ? [] : scopes,
           ),
-        ),
+        );
+      },
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: () => Effect.succeed(null as never),
@@ -309,6 +326,7 @@ const serve = Effect.fn("BotComputerViewerProxy.test.serve")(function* (
       legacyCookieName: undefined,
       awaitInvalidation: () => Deferred.await(revoked),
     }),
+    Layer.mock(ServerSecretStore.ServerSecretStore)({}),
     Layer.succeed(CuaSpaceAdapter.CuaSpaceAdapter, fake.service),
     FetchHttpClient.layer,
   ).pipe(Layer.provideMerge(NodeServices.layer));
@@ -460,9 +478,16 @@ it.live("attach → takeover → proxied viewer → handback revokes and closes 
     assert.include(html, `${viewer.url}ws`); // "/viewer/ws" rewritten onto the mount
     assert.include(html, `ticket=${viewer.viewerSessionId}`); // sid, not the cua ticket
     assert.notInclude(html, `fake.${spaceId}`);
-    assert.strictEqual(mount.headers.get("set-cookie"), null);
+    // Upstream Set-Cookie is stripped; proxy sets its own HttpOnly viewer cookie scoped to mountPath.
+    const setCookie = mount.headers.get("set-cookie") ?? "";
+    assert.notInclude(setCookie, "cua-session");
+    assert.include(setCookie, `${BotComputerViewerProxy.VIEWER_COOKIE_NAME}=`);
+    assert.include(setCookie, `Path=${viewer.url}`);
+    assert.include(setCookie, "HttpOnly");
     assert.strictEqual(mount.headers.get("clear-site-data"), null);
     assert.include(mount.headers.get("content-security-policy") ?? "", "frame-ancestors 'self'");
+    assert.include(mount.headers.get("content-security-policy") ?? "", "t3code://app");
+    assert.notInclude(html, "crossorigin");
 
     const upstreamPage = w.fake.viewerRequests.find(
       (entry) => entry.kind === "http" && entry.url.startsWith("/viewer/"),
@@ -553,4 +578,107 @@ it.live("watch tickets are view-only, opaque, and bound to the minting session",
     yield* drainForked;
     assert.strictEqual((yield* w.request(viewer.url)).status, 404);
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live(
+  "viewer-ticket loads HTML, JS, gRPC-Web POST, and /media WS without T3 credentials (Electron & WebView)",
+  () =>
+    Effect.gen(function* () {
+      const w = yield* serve(ALL_SCOPES, { requireExplicitMediaAuth: true });
+      yield* newBot(w.store, w.root, "grok");
+      yield* w.request("/api/bots/grok/computer/attach", post({}));
+
+      const minted = yield* w.request("/api/bots/grok/computer/viewer-ticket", {
+        ...post({ mode: "watch" }),
+        headers: {
+          "content-type": "application/json",
+          origin: "https://mac.local:5733",
+        },
+      });
+      assert.strictEqual(minted.status, 200);
+      const { viewer } = (yield* json(minted)) as {
+        viewer: { viewerSessionId: string; url: string; hash: string; mode: string };
+      };
+      assert.include(viewer.hash, `ticket=${viewer.viewerSessionId}`);
+      assert.include(viewer.hash, "base=_root/");
+
+      // 1. Bare iframe HTML load (no Authorization, no t3_session cookie, no wsTicket).
+      const doc = yield* Effect.promise(() => fetch(`${w.base}${viewer.url}`));
+      assert.strictEqual(doc.status, 200);
+      const html = yield* Effect.promise(() => doc.text());
+      assert.include(html, "data-fake-viewer");
+      assert.include(html, "base=_root/");
+      assert.notInclude(html, "crossorigin");
+      const csp = doc.headers.get("content-security-policy") ?? "";
+      assert.include(csp, "t3code://app");
+      assert.include(csp, "https://mac.local:5733");
+      const viewerCookie = doc.headers.get("set-cookie") ?? "";
+      assert.include(viewerCookie, `${BotComputerViewerProxy.VIEWER_COOKIE_NAME}=`);
+      assert.include(viewerCookie, `Path=${viewer.url}`);
+      assert.include(viewerCookie, "HttpOnly");
+
+      // 2. Module script load with no T3 credentials.
+      const script = yield* Effect.promise(() => fetch(`${w.base}${viewer.url}viewer.js`));
+      assert.strictEqual(script.status, 200);
+      assert.include(yield* Effect.promise(() => script.text()), "fake-cua-viewer");
+
+      // 3. Cua gRPC-Web POST under _root/ with credentials: "omit" and x-cua-env-authorization: Bearer <sid>.
+      const rpcBody = Uint8Array.from([0, 0, 0, 0, 0]);
+      const rpc = yield* Effect.promise(() =>
+        fetch(`${w.base}${viewer.url}_root/cua.env.v1.SystemService/GetCapabilities`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/grpc-web+proto",
+            "x-grpc-web": "1",
+            "x-cua-env-authorization": `Bearer ${viewer.viewerSessionId}`,
+          },
+          body: rpcBody,
+        }),
+      );
+      assert.strictEqual(rpc.status, 200);
+      assert.strictEqual(rpc.headers.get("grpc-status"), "0");
+      const upstreamRpc = w.fake.viewerRequests.find(
+        (entry) =>
+          entry.kind === "http" &&
+          entry.url.startsWith("/cua.env.v1.SystemService/GetCapabilities"),
+      );
+      assert.isDefined(upstreamRpc);
+      assert.include(
+        String(upstreamRpc?.headers["x-cua-env-authorization"] ?? ""),
+        "Bearer fake.local:",
+      );
+      assert.notInclude(
+        String(upstreamRpc?.headers["x-cua-env-authorization"] ?? ""),
+        viewer.viewerSessionId,
+      );
+
+      // 4. Media WebSocket under _root/media preserves the upstream-issued media ticket.
+      const mediaTicket = "v1.upstream-media-jwt";
+      const wsUrl = `${w.base.replace("http", "ws")}${viewer.url}_root/media?ticket=${mediaTicket}`;
+      const { ws, firstMessage } = yield* openWebSocket(wsUrl);
+      assert.strictEqual(yield* firstMessage, "ok");
+      ws.close();
+      const mediaUpgrade = w.fake.viewerRequests.find(
+        (entry) => entry.kind === "upgrade" && entry.url.startsWith("/media?"),
+      );
+      assert.isDefined(mediaUpgrade);
+      assert.strictEqual(
+        new URL(`http://loop${mediaUpgrade?.url ?? ""}`).searchParams.get("ticket"),
+        mediaTicket,
+      );
+
+      // 5. Security invariants still hold: invalid credential rejects, forged sid 404s, other session 404s.
+      const invalidBearer = yield* Effect.promise(() =>
+        fetch(`${w.base}${viewer.url}`, { headers: { authorization: "Bearer invalid" } }),
+      );
+      assert.strictEqual(invalidBearer.status, 401);
+      const forgedSid = yield* Effect.promise(() =>
+        fetch(`${w.base}/api/bots/grok/computer/viewer/s/forged-unknown-sid-123456/`),
+      );
+      assert.strictEqual(forgedSid.status, 404);
+      const otherSession = yield* Effect.promise(() =>
+        fetch(`${w.base}${viewer.url}`, { headers: { "x-test-session": "s-other" } }),
+      );
+      assert.strictEqual(otherSession.status, 404);
+    }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

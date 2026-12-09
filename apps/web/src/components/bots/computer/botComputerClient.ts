@@ -67,7 +67,7 @@ async function request(
       error:
         result.error === "404 Not Found"
           ? m(msg`This machine's T3 does not have the computer yet.`)
-          : result.error,
+          : (result.error ?? m(msg`The computer request failed.`)),
     };
   }
   return { ok: true, body: result.json };
@@ -132,8 +132,14 @@ export async function takeComputerControl(
 export async function skipComputerHelp(
   environmentId: EnvironmentId,
   handle: string,
+  note?: string,
 ): Promise<ComputerResult<BotComputerSnapshotType>> {
-  const response = await request(environmentId, handle, "cancel-takeover", {});
+  const response = await request(
+    environmentId,
+    handle,
+    "cancel-takeover",
+    note === undefined ? {} : { note },
+  );
   if (!response.ok) return response;
   const body = decode(Schema.Struct({ snapshot: BotComputerSnapshot }), response.body, "Skip");
   return body.ok ? { ok: true, value: body.value.snapshot } : body;

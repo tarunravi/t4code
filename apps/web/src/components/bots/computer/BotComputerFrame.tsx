@@ -1,7 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { Minimize2Icon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";
@@ -20,18 +20,29 @@ import {
 } from "./botComputerClient.ts";
 import type { BotComputerViewerTicket as BotComputerViewerTicketType } from "@t3tools/bots/computer";
 
-type FramePhase = "loading" | "asleep" | "watch" | "control" | "error";
-type ViewerKind = "pending" | "desktop" | "shell";
+type FramePhase = "loading" | "waking" | "asleep" | "watch" | "control" | "error";
+type ViewerKind = "pending" | "desktop" | "shell" | "invalid";
+
+const STATUS_POLL_INTERVAL_MS = 3_000;
 
 /**
- * A viewer URL that falls through to this app is the white page with the T3 logo.
- * A real desktop document does not carry the app root.
+ * Inspect a same-origin iframe document to distinguish a real Cua viewer from
+ * an app-shell fallthrough (`#root`) or a raw JSON/text error body. Cross-origin
+ * iframes (e.g. Electron `t3code://app` framing a server) throw on access and
+ * are treated as a loaded desktop.
  */
-function viewerDocumentIsAppShell(frame: HTMLIFrameElement): boolean {
+function classifyViewerDocument(frame: HTMLIFrameElement): Exclude<ViewerKind, "pending"> {
   try {
-    return frame.contentDocument?.querySelector("#root") != null;
+    const doc = frame.contentDocument;
+    if (doc == null) return "desktop";
+    if (doc.querySelector("#root") != null) return "shell";
+    const contentType = (doc.contentType ?? "").toLowerCase();
+    if (contentType.startsWith("application/json") || contentType.startsWith("text/plain")) {
+      return "invalid";
+    }
+    return "desktop";
   } catch {
-    return false;
+    return "desktop";
   }
 }
 
@@ -58,14 +69,36 @@ export function BotComputerFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly onClose: () => void;
 }) {
+  const [reloadNonce, setReloadNonce] = useState(0);
+  return (
+    <BotComputerFrameSession
+      key={`${props.environmentId}:${props.handle}:${reloadNonce}`}
+      handle={props.handle}
+      threadId={props.threadId}
+      environmentId={props.environmentId}
+      onClose={props.onClose}
+      onRetry={() => setReloadNonce((current) => current + 1)}
+    />
+  );
+}
+
+function BotComputerFrameSession(props: {
+  readonly handle: string;
+  readonly threadId: string | null;
+  readonly environmentId: EnvironmentId;
+  readonly onClose: () => void;
+  readonly onRetry: () => void;
+}) {
   const gt = useGT();
   const httpBaseUrl = useEnvironmentHttpBaseUrl(props.environmentId);
   const [phase, setPhase] = useState<FramePhase>("loading");
   const [helpReason, setHelpReason] = useState<string | null>(null);
+  const [helpUrl, setHelpUrl] = useState<string | null>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [viewerKind, setViewerKind] = useState<ViewerKind>("pending");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const generationRef = useRef<number | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads this bot's computer viewer from the server
   useEffect(() => {
@@ -94,6 +127,10 @@ export function BotComputerFrame(props: {
       if (cancelled) return;
       if (!status.ok) return fail(status.error);
       if (status.value.controlState === "detached") {
+        if (!status.value.adapterReady) {
+          return fail(status.value.unavailableReason ?? "unavailable");
+        }
+        setPhase("waking");
         const attached = await attachComputer(props.environmentId, props.handle);
         if (cancelled) return;
         if (!attached.ok) return fail(attached.error);
@@ -103,18 +140,104 @@ export function BotComputerFrame(props: {
         setPhase("asleep");
         return;
       }
+      if (
+        status.value.space?.powerState === "stopped" ||
+        status.value.space?.powerState === "suspended"
+      ) {
+        setPhase("waking");
+      }
+      generationRef.current = status.value.generation;
+      const pending = status.value.pendingTakeover;
       setHelpReason(
-        status.value.controlState === "awaiting_help"
-          ? (status.value.pendingTakeover?.reason ?? "")
+        status.value.controlState === "awaiting_help" ||
+          (status.value.controlState === "human_control" && pending !== null)
+          ? (pending?.reason ?? "")
           : null,
       );
-      const mode = status.value.controlState === "human_control" ? "control" : "watch";
-      openViewer(await mintComputerViewer(props.environmentId, props.handle, mode), mode);
+      setHelpUrl(pending?.url ?? null);
+      if (status.value.controlState === "human_control") {
+        const controlTicket = await mintComputerViewer(
+          props.environmentId,
+          props.handle,
+          "control",
+        );
+        if (cancelled) return;
+        if (controlTicket.ok) {
+          openViewer(controlTicket, "control");
+          return;
+        }
+        // Another session may hold control; fall back to watch mode cleanly.
+      }
+      openViewer(await mintComputerViewer(props.environmentId, props.handle, "watch"), "watch");
     })();
     return () => {
       cancelled = true;
     };
   }, [httpBaseUrl, props.environmentId, props.handle]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls server computer status timer while watching to surface bot help requests
+  useEffect(() => {
+    if (phase !== "watch" || busy || httpBaseUrl === null) return;
+    let cancelled = false;
+    const poll = async () => {
+      const status = await readComputerStatus(props.environmentId, props.handle);
+      if (cancelled || !status.ok) return;
+      if (status.value.controlState === "detached") {
+        setPhase("asleep");
+        return;
+      }
+      const nextReason =
+        status.value.controlState === "awaiting_help"
+          ? (status.value.pendingTakeover?.reason ?? "")
+          : null;
+      const nextUrl =
+        status.value.controlState === "awaiting_help"
+          ? (status.value.pendingTakeover?.url ?? null)
+          : null;
+      setHelpReason(nextReason);
+      setHelpUrl(nextUrl);
+      if (generationRef.current !== null && status.value.generation !== generationRef.current) {
+        generationRef.current = status.value.generation;
+        const ticket = await mintComputerViewer(props.environmentId, props.handle, "watch");
+        if (cancelled || !ticket.ok) return;
+        const viewer = computerViewerSrc(ticket.value, httpBaseUrl);
+        if (viewer !== null) {
+          setViewerKind("pending");
+          setSrc(viewer);
+        }
+        void loadBotRegistry({ refresh: true });
+      }
+    };
+    const timer = window.setInterval(() => void poll(), STATUS_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [busy, httpBaseUrl, phase, props.environmentId, props.handle]);
+
+  const openFreshWatchViewer = async (nextGeneration: number) => {
+    const ticket = await mintComputerViewer(props.environmentId, props.handle, "watch");
+    setBusy(false);
+    if (!ticket.ok) {
+      setError(ticket.error);
+      setPhase("error");
+      return;
+    }
+    const viewer = httpBaseUrl === null ? null : computerViewerSrc(ticket.value, httpBaseUrl);
+    if (viewer === null) {
+      setError("address");
+      setPhase("error");
+      return;
+    }
+    generationRef.current = nextGeneration;
+    setViewerKind("pending");
+    setSrc(viewer);
+    setHelpReason(null);
+    setHelpUrl(null);
+    setError(null);
+    setPhase("watch");
+    void loadBotRegistry({ refresh: true });
+  };
 
   const takeControl = () => {
     if (busy) return;
@@ -134,9 +257,12 @@ export function BotComputerFrame(props: {
         setPhase("error");
         return;
       }
+      generationRef.current = taken.value.snapshot.generation;
+      const pending = taken.value.snapshot.pendingTakeover;
       setViewerKind("pending");
       setSrc(viewer);
-      setHelpReason(null);
+      setHelpReason(pending === null ? null : pending.reason);
+      setHelpUrl(pending?.url ?? null);
       setError(null);
       setPhase("control");
       void loadBotRegistry({ refresh: true });
@@ -154,25 +280,22 @@ export function BotComputerFrame(props: {
         setPhase("error");
         return;
       }
-      const ticket = await mintComputerViewer(props.environmentId, props.handle, "watch");
-      setBusy(false);
-      if (!ticket.ok) {
-        setError(ticket.error);
+      await openFreshWatchViewer(handed.value.generation);
+    })();
+  };
+
+  const resolveHelp = () => {
+    if (busy) return;
+    setBusy(true);
+    void (async () => {
+      const resolved = await skipComputerHelp(props.environmentId, props.handle, "Done.");
+      if (!resolved.ok) {
+        setBusy(false);
+        setError(resolved.error);
         setPhase("error");
         return;
       }
-      const viewer = httpBaseUrl === null ? null : computerViewerSrc(ticket.value, httpBaseUrl);
-      if (viewer === null) {
-        setError("address");
-        setPhase("error");
-        return;
-      }
-      setViewerKind("pending");
-      setSrc(viewer);
-      setHelpReason(null);
-      setError(null);
-      setPhase("watch");
-      void loadBotRegistry({ refresh: true });
+      await openFreshWatchViewer(resolved.value.generation);
     })();
   };
 
@@ -181,23 +304,24 @@ export function BotComputerFrame(props: {
     setBusy(true);
     void (async () => {
       const skipped = await skipComputerHelp(props.environmentId, props.handle);
-      setBusy(false);
       if (!skipped.ok) {
+        setBusy(false);
         setError(skipped.error);
         setPhase("error");
         return;
       }
-      setHelpReason(null);
-      setError(null);
-      void loadBotRegistry({ refresh: true });
+      await openFreshWatchViewer(skipped.value.generation);
     })();
   };
+
+  const viewerFailed = viewerKind === "shell" || viewerKind === "invalid";
 
   return (
     <div
       className="absolute inset-0 z-[80] flex flex-col text-white"
       style={{ backgroundColor: "#141414" }}
       data-bot-computer-frame
+      data-phase={phase}
     >
       <div className="flex h-12 shrink-0 items-center justify-end px-3">
         <button
@@ -221,26 +345,30 @@ export function BotComputerFrame(props: {
               viewerKind === "desktop" ? null : "invisible",
             )}
             onLoad={(event) => {
-              setViewerKind(viewerDocumentIsAppShell(event.currentTarget) ? "shell" : "desktop");
+              setViewerKind(classifyViewerDocument(event.currentTarget));
             }}
           />
         ) : null}
         {phase === "loading" ||
+        phase === "waking" ||
         phase === "asleep" ||
         phase === "error" ||
-        viewerKind === "shell" ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-white/70">
+        viewerFailed ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-sm text-white/70">
             {phase === "loading" ? <T>Starting desktop</T> : null}
-            {phase !== "error" && viewerKind === "shell" ? (
+            {phase === "waking" ? <T>Waking computer</T> : null}
+            {phase !== "error" && viewerFailed ? (
               <p role="alert">
                 <T>The computer viewer did not load.</T>
               </p>
             ) : null}
             {phase === "asleep" ? <T>This computer is asleep.</T> : null}
             {phase === "error" ? (
-              <p role="alert">
+              <p role="alert" className="max-w-md">
                 {error === "offline" ? (
                   <T>That machine is not connected.</T>
+                ) : error === "unavailable" ? (
+                  <T>Cua is not available on this machine.</T>
                 ) : error === "address" || error === null ? (
                   <T>The computer viewer address was refused.</T>
                 ) : (
@@ -248,12 +376,21 @@ export function BotComputerFrame(props: {
                 )}
               </p>
             ) : null}
+            {phase === "error" || viewerFailed ? (
+              <button
+                type="button"
+                className="rounded-full bg-white/15 px-4 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+                onClick={props.onRetry}
+              >
+                <T>Try again</T>
+              </button>
+            ) : null}
           </div>
         ) : null}
-        {phase === "watch" && helpReason !== null ? (
-          <div className="absolute inset-x-0 top-0 flex flex-col gap-1 bg-gradient-to-b from-black/70 to-transparent px-5 pt-4 pb-10">
+        {(phase === "watch" || phase === "control") && helpReason !== null ? (
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col gap-1 bg-gradient-to-b from-black/70 to-transparent px-5 pt-4 pb-10">
             <p className="text-base font-medium text-white">
-              <T>Action needed</T>
+              {phase === "control" ? <T>You're in control</T> : <T>Action needed</T>}
             </p>
             <p className="max-w-xl text-sm text-white/80">
               {helpReason === "" ? (
@@ -262,6 +399,9 @@ export function BotComputerFrame(props: {
                 helpReason
               )}
             </p>
+            {helpUrl !== null && helpUrl !== "" ? (
+              <p className="max-w-xl truncate text-xs text-white/60">{helpUrl}</p>
+            ) : null}
           </div>
         ) : null}
         {phase === "watch" && helpReason !== null ? (
@@ -278,7 +418,7 @@ export function BotComputerFrame(props: {
               type="button"
               disabled={busy}
               className="rounded-full bg-white/90 px-4 py-2 text-sm font-medium text-black disabled:opacity-60"
-              onClick={stop}
+              onClick={resolveHelp}
             >
               <T>I'm done</T>
             </button>
