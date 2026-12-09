@@ -3,7 +3,7 @@ import {
   type EnvironmentId,
   MULTI_ACCOUNT_DRIVERS,
   type ModelSelection,
-  type ProviderDriverKind,
+  ProviderDriverKind,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -728,7 +728,10 @@ export const hasIndividualLimitPools = (driver: ServerProvider["driver"]) =>
  * Cursor and Codex keep every account inside the summary row. Once that row
  * exists, the separate card for each account is the same usage twice.
  */
-const POOLED_ACCOUNT_DRIVERS = new Set<ServerProvider["driver"]>(["cursor", "codex"]);
+const POOLED_ACCOUNT_DRIVERS = new Set<ServerProvider["driver"]>([
+  ProviderDriverKind.make("cursor"),
+  ProviderDriverKind.make("codex"),
+]);
 
 export function visibleUsageLimitPools(allPools: readonly LimitPool[]): readonly LimitPool[] {
   const summarized = new Set(
