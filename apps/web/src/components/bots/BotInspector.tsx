@@ -11,7 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
-import { workStepsFromItems } from "@t3tools/client-runtime/state/botChat";
+import { workStepsFromItems } from "@t3tools/client-runtime/state/bot-chat";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
