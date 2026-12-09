@@ -204,27 +204,9 @@ export function EmailConnectCards(props: {
   return (
     <div className={padded ? "flex flex-col gap-3 px-3 py-3 sm:px-4" : "flex flex-col gap-3"}>
       <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-background p-3.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-medium">{gt`Gmail`}</span>
-              {connected ? (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full bg-success/12 px-2 py-0.5 text-2xs font-medium text-success-foreground"
-                  data-connector-status="connected"
-                >
-                  <CheckCircle2Icon aria-hidden className="size-3" />
-                  {gt`Connected`}
-                </span>
-              ) : (
-                <span
-                  className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground"
-                  data-connector-status="disconnected"
-                >
-                  {gt`Not connected`}
-                </span>
-              )}
-            </div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <span className="text-sm font-medium">{gt`Gmail`}</span>
             <p className="mt-0.5 truncate text-xs text-muted-foreground">
               {connected
                 ? account !== null
@@ -232,6 +214,22 @@ export function EmailConnectCards(props: {
                   : gt`Connected. ${{ name: props.botName }} can read and draft Gmail.`
                 : gt`Let ${{ name: props.botName }} read, search, and draft Gmail.`}
             </p>
+            {connected ? (
+              <span
+                className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-success/12 px-2 py-0.5 text-2xs font-medium text-success-foreground"
+                data-connector-status="connected"
+              >
+                <CheckCircle2Icon aria-hidden className="size-3" />
+                {gt`Connected`}
+              </span>
+            ) : (
+              <span
+                className="mt-1.5 inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                data-connector-status="disconnected"
+              >
+                {gt`Not connected`}
+              </span>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <Button
