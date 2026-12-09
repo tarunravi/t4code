@@ -80,7 +80,7 @@ export function EmailActionCards(props: {
             <header className="flex items-center gap-2 border-b border-border px-4 py-2.5 text-sm text-muted-foreground">
               <MailIcon className="size-4 shrink-0" />
               <span className="truncate">
-                {sent ? gt`Mail Sent email · ${{ to }}` : gt`Mail Draft · ${{ to }}`}
+                {sent ? gt`Sent · ${{ to }}` : gt`Mail Draft · ${{ to }}`}
               </span>
             </header>
             <div className="flex flex-col gap-3 px-4 py-3 text-sm">

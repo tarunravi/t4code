@@ -204,10 +204,10 @@ export function EmailConnectCards(props: {
   return (
     <div className={padded ? "flex flex-col gap-3 px-3 py-3 sm:px-4" : "flex flex-col gap-3"}>
       <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-background p-3.5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-col gap-2.5">
+          <div className="min-w-0">
             <span className="text-sm font-medium">{gt`Gmail`}</span>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+            <p className="mt-0.5 break-all text-xs text-muted-foreground">
               {connected
                 ? account !== null
                   ? account
@@ -231,7 +231,7 @@ export function EmailConnectCards(props: {
               </span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               size="sm-pill"

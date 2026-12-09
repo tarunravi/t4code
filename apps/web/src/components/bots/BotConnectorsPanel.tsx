@@ -541,11 +541,11 @@ function CredentialConnectorSetupView(props: {
 
   return (
     <div className="flex flex-col gap-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <ConnectorIcon id={props.id} kind="builtin" />
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold">{meta.name}</h2>
               {connected ? (
                 <span

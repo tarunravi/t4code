@@ -323,7 +323,44 @@ function BotComputerFrameSession(props: {
       data-bot-computer-frame
       data-phase={phase}
     >
-      <div className="flex h-12 shrink-0 items-center justify-end px-3">
+      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+        <div className="flex min-w-0 flex-1 justify-center">
+          {phase === "watch" && helpReason !== null ? (
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                className="rounded-full bg-white/90 px-4 py-1.5 text-sm font-medium text-black disabled:opacity-60"
+                onClick={skip}
+              >
+                <T>Skip</T>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                className="rounded-full bg-white/90 px-4 py-1.5 text-sm font-medium text-black disabled:opacity-60"
+                onClick={resolveHelp}
+              >
+                <T>I'm done</T>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                className="rounded-full bg-black px-4 py-1.5 text-sm font-medium text-white disabled:opacity-60"
+                onClick={takeControl}
+              >
+                <T>Take over</T>
+              </button>
+            </div>
+          ) : phase === "control" || (phase === "watch" && helpReason === null) ? (
+            <BotComputerPill
+              controlling={phase === "control"}
+              busy={busy}
+              onTakeControl={takeControl}
+              onStop={stop}
+            />
+          ) : null}
+        </div>
         <button
           type="button"
           aria-label={gt`Close computer`}
@@ -402,44 +439,6 @@ function BotComputerFrameSession(props: {
             {helpUrl !== null && helpUrl !== "" ? (
               <p className="max-w-xl truncate text-xs text-white/60">{helpUrl}</p>
             ) : null}
-          </div>
-        ) : null}
-        {phase === "watch" && helpReason !== null ? (
-          <div className="absolute inset-x-0 bottom-6 flex justify-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              className="rounded-full bg-white/90 px-4 py-2 text-sm font-medium text-black disabled:opacity-60"
-              onClick={skip}
-            >
-              <T>Skip</T>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              className="rounded-full bg-white/90 px-4 py-2 text-sm font-medium text-black disabled:opacity-60"
-              onClick={resolveHelp}
-            >
-              <T>I'm done</T>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              className="rounded-full bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
-              onClick={takeControl}
-            >
-              <T>Take over</T>
-            </button>
-          </div>
-        ) : null}
-        {phase === "control" || (phase === "watch" && helpReason === null) ? (
-          <div className="absolute inset-x-0 bottom-6 flex justify-center">
-            <BotComputerPill
-              controlling={phase === "control"}
-              busy={busy}
-              onTakeControl={takeControl}
-              onStop={stop}
-            />
           </div>
         ) : null}
       </div>

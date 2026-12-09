@@ -259,7 +259,7 @@ it("renders pending email draft with Send email button and turns into Sent recei
   await expect.element(screen.getByRole("button", { name: "Send email" })).toBeVisible();
   await screen.getByRole("button", { name: "Send email" }).click();
 
-  await expect.element(page.getByText(/Mail Sent email/u)).toBeVisible();
+  await expect.element(page.getByText(/^Sent · /u)).toBeVisible();
   await expect.element(page.getByText("From tarunvravi@gmail.com")).toBeVisible();
   expect(screen.getByRole("button", { name: "Send email" }).query()).toBeNull();
   expect(state.sendClicks).toBe(1);
