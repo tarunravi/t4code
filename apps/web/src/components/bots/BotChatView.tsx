@@ -110,7 +110,7 @@ export function BotChatHeader(props: {
   if (side !== null) {
     return (
       <div className={headerPillClassName} data-bot-chat-header>
-        <span className="flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-sm shadow-xs">
+        <span className="surface-glass flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border/60 px-3 py-1 text-sm text-foreground shadow-sm dark:border-foreground/25 dark:ring-1 dark:ring-foreground/15">
           <BotMascot shape={side.first.shape} color={side.first.color} size={20} />
           <span className="truncate font-medium">{side.first.name}</span>
           <span aria-hidden className="text-muted-foreground">
@@ -124,7 +124,7 @@ export function BotChatHeader(props: {
   }
   return (
     <Button
-      variant="glass"
+      variant="glass-pill"
       size="sm-pill"
       className={headerPillClassName}
       aria-label={gt`${{ name: bot.name }}`}
@@ -600,14 +600,19 @@ export function BotChatTimeline(
     sideView === null
       ? null
       : sideConversation({ view: sideView, bot: props.bot, bots, entries, senderOf, working });
-  setBotSidePair(
-    side === null
-      ? null
-      : {
-          first: { name: side.first.name, shape: side.first.shape, color: side.first.color },
-          second: { name: side.second.name, shape: side.second.shape, color: side.second.color },
-        },
-  );
+  const sideFirst = side?.first;
+  const sideSecond = side?.second;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the two-bot header pill synced with the open side conversation without mutating external store during render
+  useEffect(() => {
+    setBotSidePair(
+      sideFirst === undefined || sideSecond === undefined
+        ? null
+        : {
+            first: { name: sideFirst.name, shape: sideFirst.shape, color: sideFirst.color },
+            second: { name: sideSecond.name, shape: sideSecond.shape, color: sideSecond.color },
+          },
+    );
+  }, [sideFirst, sideSecond]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the two-bot header when this chat unmounts
   useEffect(() => () => setBotSidePair(null), []);
   const scrollRef = useRef<HTMLDivElement | null>(null);

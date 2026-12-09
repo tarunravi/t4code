@@ -267,8 +267,8 @@ import {
   NO_PROVIDER_MODEL_SELECTION,
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
-  shouldShowInstanceBadge,
 } from "../providerInstances";
+import { sidebarShowsAccountBadge } from "./sidebar/sidebarProviderIcons";
 import {
   useClientSettings,
   useClientSettingsHydrated,
@@ -3299,8 +3299,10 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(() => {
     if (embedded || backgroundThread) return;
     return window.desktopBridge?.onMenuAction((action) => {
-      if (action === "rightPanel.toggle") toggleRightPanelStable();
-      else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
+      if (action === "rightPanel.toggle") {
+        closeBotInspector();
+        toggleRightPanelStable();
+      } else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
       else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
     });
   }, [
@@ -3561,6 +3563,15 @@ export default function ChatView(props: ChatViewProps) {
     if (current.surfaces.some((surface) => surface.kind === "character")) return;
     panels.open(botChatThreadRef, "character");
   }, [botChatThreadRef]);
+  const closeRightPanelForBot =
+    botChat !== null && (characterLayout || botChrome.inspector) ? activeThreadRef : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps Character Mode and BotInspector from leaving ChatRightPanel open in a 3-column layout
+  useEffect(() => {
+    if (closeRightPanelForBot === null) return;
+    const panels = useRightPanelStore.getState();
+    const current = selectThreadRightPanelState(panels.byThreadKey, closeRightPanelForBot);
+    if (current.isOpen) panels.close(closeRightPanelForBot);
+  }, [closeRightPanelForBot]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a connector setup request into this bot's composer when the request arrives
   useEffect(() => {
     const threadId = botChat?.threadId ?? null;
@@ -3961,6 +3972,11 @@ export default function ChatView(props: ChatViewProps) {
       }}
     />
   ) : null;
+  const hideRightPanelForBot = botChat !== null && (botChrome.inspector || characterLayout);
+  const toggleBotAwareRightPanel = () => {
+    if (botChat !== null) closeBotInspector();
+    toggleRightPanelStable();
+  };
   const panelToggleControlProps = {
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
@@ -3970,11 +3986,11 @@ export default function ChatView(props: ChatViewProps) {
     threadPanelPopoverHandle,
     threadPanelShortcutLabel: shortcutLabelForCommand(keybindings, "threadPanel.toggle"),
     rightPanelAvailable: activeProject !== null,
-    rightPanelOpen,
+    rightPanelOpen: rightPanelOpen && !hideRightPanelForBot,
     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
     onToggleTerminal: toggleTerminalVisibilityStable,
     onToggleThreadPanel: toggleThreadPanelStable,
-    onToggleRightPanel: toggleRightPanelStable,
+    onToggleRightPanel: toggleBotAwareRightPanel,
   } satisfies PanelLayoutControlsProps;
   const rightPanelMaximizeShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -3984,8 +4000,10 @@ export default function ChatView(props: ChatViewProps) {
     <PanelLayoutControls
       {...panelToggleControlProps}
       // A bot chat has no workspace details or terminal; its panel holds the character.
+      // Character Mode swaps the main area instead, so it needs no right-panel icon.
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar && botChat === null}
       showTerminalControl={botChat === null}
+      showRightPanelControl={!characterLayout}
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
@@ -4024,7 +4042,7 @@ export default function ChatView(props: ChatViewProps) {
       {embedded ? null : (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
-      {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {rightPanelControlsAtRoot && !embedded && !hideRightPanelForBot ? panelLayoutControls : null}
       {botChat !== null && botChrome.computer ? (
         <BotComputerFrame
           handle={botChat.handle}
@@ -4058,14 +4076,14 @@ export default function ChatView(props: ChatViewProps) {
                 ? cn(
                     "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
                     reserveTitleBarControlInset &&
-                      !inlineRightPanelOwnsTitleBar &&
+                      !(inlineRightPanelOwnsTitleBar && !hideRightPanelForBot) &&
                       "wco:pr-(--workspace-native-controls-inset)",
                   )
                 : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            {isElectron && rightPanelControlsAtRoot ? (
+            {isElectron && rightPanelControlsAtRoot && !hideRightPanelForBot ? (
               <span
                 aria-hidden
                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
@@ -4472,7 +4490,7 @@ export default function ChatView(props: ChatViewProps) {
                                 provider={selectedProviderEntry ?? null}
                                 showInstanceBadge={
                                   selectedProviderEntry !== undefined &&
-                                  shouldShowInstanceBadge(
+                                  sidebarShowsAccountBadge(
                                     selectedProviderEntry,
                                     providerInstanceEntries,
                                   )
@@ -4886,7 +4904,7 @@ export default function ChatView(props: ChatViewProps) {
       {botChat !== null && botChrome.inspector ? (
         <BotInspector bot={botChat} onClose={closeBotInspector} onOpenComputer={openBotComputer} />
       ) : null}
-      {rightPanelPresent && activeThreadRef && !embedded ? (
+      {rightPanelPresent && activeThreadRef && !embedded && !hideRightPanelForBot ? (
         <ChatRightPanel
           ref={rightPanelTabsRef}
           sheet={shouldUsePlanSidebarSheet}

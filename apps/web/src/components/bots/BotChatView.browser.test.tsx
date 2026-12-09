@@ -131,16 +131,11 @@ it("shows a bot's thread as a chat beside its character, and a normal thread as 
   expect(userBox.right).toBeGreaterThan(chatBox.left + chatBox.width / 2);
   expect(replyBox.left).toBeLessThan(chatBox.left + chatBox.width / 2);
   expect(userBox.left).toBeGreaterThan(replyBox.left);
-  // A run of tool calls is one quiet line until opened.
+  // A finished run of tool calls folds down to a quiet "Worked" line with no raw tool-step list.
+  await expect.element(chat.getByText(/^Worked/)).toBeVisible();
+  expect(chat.getByRole("button", { name: /2 steps/ }).query()).toBeNull();
   expect(chat.getByRole("list", { name: "Tool activity" }).query()).toBeNull();
-  await chat.getByRole("button", { name: /2 steps/ }).click();
-  const tools = chat.getByRole("list", { name: "Tool activity" });
-  await expect.element(tools.getByText("62 accounts")).toBeVisible();
-  await expect.element(tools.getByText("salesforce list accounts")).toBeVisible();
-  // Tool detail stays folded until asked for.
-  expect(tools.getByText("$ ls accounts").query()).toBeNull();
-  await tools.getByRole("button", { name: /Shell/ }).click();
-  await expect.element(tools.getByText(/\$ ls accounts/)).toBeVisible();
+  expect(chat.getByText(/\$ ls accounts/).query()).toBeNull();
   const helpers = chat.getByRole("button", { name: "Messages from Account Manager" });
   await expect.element(helpers).toBeVisible();
   await helpers.click();
@@ -152,6 +147,15 @@ it("shows a bot's thread as a chat beside its character, and a normal thread as 
   // The character opens as a right-panel tab beside the chat.
   await expect.element(page.getByRole("region", { name: "Lumi's character" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Character", exact: true })).toBeVisible();
+
+  // Opening the inspector closes the character right panel so both never form 3 columns.
+  await page.getByRole("button", { name: "Lumi", exact: true }).click();
+  await expect.element(page.getByRole("complementary", { name: "Lumi" })).toBeVisible();
+  expect(page.getByRole("region", { name: "Lumi's character" }).query()).toBeNull();
+  // Toggling the right panel closes the inspector and restores the character panel.
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  expect(page.getByRole("complementary", { name: "Lumi" }).query()).toBeNull();
+  await expect.element(page.getByRole("region", { name: "Lumi's character" })).toBeVisible();
 
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${normal.id}` as never });
   await expect.element(page.getByText("Answer 0 for plain-thread.")).toBeVisible();
@@ -227,6 +231,10 @@ it("keeps live tool details folded and shows bot approvals and questions", async
   await expect.element(approvalRow.getByRole("button", { name: "Decline" })).toBeEnabled();
   await expect.element(chat.getByText("Running ls queued-drafts")).toBeVisible();
   expect(chat.getByText("draft-1.txt", { exact: true }).query()).toBeNull();
+  // Working keeps the bot's eyes (no 3-dot thinking face) and dances.
+  const workingMascot = document.querySelector("[data-bot-working-line] [data-bot-mascot]");
+  expect(workingMascot?.getAttribute("data-dancing")).toBe("true");
+  expect(workingMascot?.hasAttribute("data-thinking")).toBe(false);
 
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${question.id}` as never });
   await expect.element(page.getByText("Which draft should I publish?")).toBeVisible();
@@ -302,6 +310,13 @@ it("credits bot-to-bot messages: Messaged line, a side conversation, and Message
   await messaged.click();
   const side = page.getByRole("dialog", { name: "Conversation between Lumi and Kai" });
   await expect.element(side).toBeVisible();
+  // Top bar shows only the two-bot pill; no duplicate inner pill and composer stays hidden.
+  expect(document.querySelectorAll("[data-bot-chat-header]")).toHaveLength(1);
+  expect(document.querySelector("[data-bot-chat-header]")?.textContent).toContain("Lumi");
+  expect(document.querySelector("[data-bot-chat-header]")?.textContent).toContain("Kai");
+  expect(
+    document.querySelector('[data-chat-composer-overlay="true"]')?.classList.contains("hidden"),
+  ).toBe(true);
   await expect.element(side.getByText("Is the release branch green?")).toBeVisible();
   await expect.element(side.getByText("Green. Two flaky tests retried.")).toBeVisible();
   const sent = side
@@ -364,6 +379,8 @@ it("Character Mode replaces the chat with the character, and the same control sw
   expect(document.querySelector("[data-bot-stage-chat-toggle]")).toBeNull();
   expect(document.querySelectorAll("[data-bot-character-panel]").length).toBe(0);
   expect(document.querySelectorAll("[data-bot-character-toggle]").length).toBe(1);
+  // Character Mode swaps in the main panel, so there is no redundant right-panel toggle icon.
+  expect(page.getByRole("button", { name: "Toggle right panel" }).query()).toBeNull();
   expect(composer().getBoundingClientRect().width).toBeGreaterThan(
     chatColumn.getBoundingClientRect().width * 0.9,
   );
@@ -394,6 +411,8 @@ it("Character Mode replaces the chat with the character, and the same control sw
   expect(document.querySelector("[data-bot-stage-chat-toggle]")).toBeNull();
   expect(document.querySelectorAll("[data-bot-character-panel]").length).toBe(0);
   expect(document.querySelectorAll("[data-bot-character-toggle]").length).toBe(1);
+  // Character Mode swaps in the main panel, so there is no redundant right-panel toggle icon.
+  expect(page.getByRole("button", { name: "Toggle right panel" }).query()).toBeNull();
   const stageBox = stage.element().getBoundingClientRect();
   expect(stageBox.width).toBeGreaterThan(chatColumn.getBoundingClientRect().width * 0.9);
   const composerBox = composer().getBoundingClientRect();

@@ -3,6 +3,7 @@ import { parseConnectorWrite, presentConnectors } from "@t3tools/bots/connectors
 import { parseBotSettingsPatch, parseNewBotInput } from "@t3tools/bots/settings";
 import { OrchestratorMcpFailure, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as BotMessaging from "../../../bots/BotMessaging.ts";
 import * as BotRuntime from "../../../bots/BotRuntime.ts";
@@ -10,12 +11,14 @@ import * as BotStore from "../../../bots/BotStore.ts";
 import * as BotTurnContext from "../../../bots/BotTurnContext.ts";
 import { presentBot } from "../../../bots/http.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import { callerLinkOrigin } from "../../linkOrigin.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import { refRow } from "./ownership.ts";
-import { BotsToolkit, type McpBot } from "./tools.ts";
+import { BotListTool, BotsToolkit, type McpBot } from "./tools.ts";
 
 const failureCode = (reason: BotMessaging.BotMessageError["reason"]) => {
   switch (reason) {
@@ -47,6 +50,7 @@ const LIVE = new Set(["queued", "preparing", "starting", "running"]);
 const describeBots = Effect.fn("BotsMcp.describeBots")(function* (
   bots: ReadonlyArray<BotStore.StoredBot>,
 ) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const threadIds = bots.flatMap((bot) =>
     bot.mainThreadId === null ? [] : [ThreadId.make(bot.mainThreadId)],
@@ -66,6 +70,7 @@ const describeBots = Effect.fn("BotsMcp.describeBots")(function* (
       const status = bot.mainThreadId === null ? undefined : statusOf.get(bot.mainThreadId);
       return {
         ...refRow(bot),
+        environmentId: scope.environmentId,
         main: card.main,
         character: card.character,
         characterMode: card.characterMode,
@@ -90,6 +95,44 @@ const describeBots = Effect.fn("BotsMcp.describeBots")(function* (
 /** Every active bot. Thread recovery happens in the bot runtime. */
 const loadBots = Effect.gen(function* () {
   return yield* (yield* BotStore.BotStore).list().pipe(Effect.mapError(storeFailure));
+});
+
+/** Reachable linked environments' bots, when this caller is local and links are enabled. */
+const reachableLinkedBots = Effect.fn("BotsMcp.reachableLinkedBots")(function* (input: {
+  readonly bot?: string | undefined;
+  readonly messages?: number | undefined;
+}) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.linkedEnvironments === false) return [];
+  const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  if (Option.isNone(forwarding)) return [];
+  const linksResult = yield* forwarding.value.links(scope).pipe(Effect.orElseSucceed(() => null));
+  if (linksResult === null) return [];
+  const reachable = linksResult.links.filter((link) => link.status === "reachable");
+  if (reachable.length === 0) return [];
+  return yield* Effect.forEach(
+    reachable,
+    (link) =>
+      forwarding.value
+        .call(scope, BotListTool, link.environmentId, {
+          environmentId: link.environmentId,
+          ...(input.bot === undefined ? {} : { bot: input.bot }),
+          ...(input.messages === undefined ? {} : { messages: input.messages }),
+        })
+        .pipe(
+          Effect.map((result) => ({
+            link,
+            bots: result.bots.map((bot) => ({
+              ...bot,
+              environmentId: bot.environmentId ?? link.environmentId,
+              environmentLabel: bot.environmentLabel ?? link.label,
+            })),
+            messages: result.messages,
+          })),
+          Effect.orElseSucceed(() => null),
+        ),
+    { concurrency: "unbounded" },
+  ).pipe(Effect.map((results) => results.filter((entry) => entry !== null)));
 });
 
 const findBot = Effect.fn("BotsMcp.findBot")(function* (target: string) {
@@ -208,16 +251,52 @@ const handlers = {
   t3_bot_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       // Like the Bots HTTP list, which needs the orchestration read scope.
-      yield* readCaller();
-      if (input.bot === undefined) return { bots: yield* describeBots(yield* loadBots) };
-      const bot = yield* findBot(input.bot);
-      const bots = yield* describeBots([bot]);
+      const caller = yield* readCaller();
+      const canQueryLinks = callerLinkOrigin(caller) === undefined;
+      if (input.bot === undefined) {
+        const localBots = yield* describeBots(yield* loadBots);
+        if (!canQueryLinks) return { bots: localBots };
+        const linked = yield* reachableLinkedBots({});
+        return { bots: [...localBots, ...linked.flatMap((entry) => entry.bots)] };
+      }
+      const localList = yield* loadBots;
+      const local =
+        localList.find((candidate) => candidate.id === input.bot!.trim()) ??
+        BotMessaging.resolveBot(localList, input.bot);
+      if (local === null) {
+        if (canQueryLinks) {
+          const linked = yield* reachableLinkedBots({
+            bot: input.bot,
+            messages: input.messages,
+          });
+          const match = linked.find((entry) => entry.bots.length > 0);
+          if (match !== undefined) {
+            return match.messages === undefined
+              ? { bots: match.bots }
+              : { bots: match.bots, messages: match.messages };
+          }
+          const allLinked = yield* reachableLinkedBots({});
+          const remoteNames = allLinked.flatMap((entry) =>
+            entry.bots.map((bot) => `${bot.name} (@${bot.handle} on ${entry.link.label})`),
+          );
+          const localNames = localList.map(
+            (candidate) => `${candidate.name} (@${candidate.handle})`,
+          );
+          const allNames = [...localNames, ...remoteNames].join(", ");
+          return yield* fail(
+            "invalid_request",
+            `No bot is called "${input.bot}". Bots: ${allNames === "" ? "none" : allNames}.`,
+          );
+        }
+        return yield* findBot(input.bot);
+      }
+      const bots = yield* describeBots([local]);
       const count = input.messages ?? 10;
-      if (count === 0 || bot.mainThreadId === null) return { bots };
+      if (count === 0 || local.mainThreadId === null) return { bots };
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       const read = yield* service.readThread(scope, {
-        threadId: ThreadId.make(bot.mainThreadId),
+        threadId: ThreadId.make(local.mainThreadId),
         view: "messages",
         limit: count,
       });

@@ -30,6 +30,7 @@ export function toggleBotInspector(owner: string) {
 }
 
 export function closeBotInspector() {
+  if (!chrome.inspector) return;
   update({ ...chrome, inspector: false });
 }
 

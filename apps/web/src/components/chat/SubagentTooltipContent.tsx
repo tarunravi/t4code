@@ -29,7 +29,8 @@ import { ThreadHoverCard } from "../ThreadHoverCard";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
-import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../../providerInstances";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { sidebarShowsAccountBadge } from "../sidebar/sidebarProviderIcons";
 
 export function SubagentTooltipContent(props: {
   title: string;
@@ -121,7 +122,7 @@ export function SubagentTooltipContent(props: {
   const driver = props.provider?.driver ?? props.driver;
   const entries = deriveProviderInstanceEntries(props.providers ?? []);
   const entry = entries.find((candidate) => candidate.instanceId === props.provider?.instanceId);
-  const showInstanceBadge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
+  const showInstanceBadge = sidebarShowsAccountBadge(entry ?? null, entries);
   const working = ["running", "in_progress", "pending", "waiting"].includes(props.status);
   const failed = ["failed", "error"].includes(props.status);
   const StatusIcon = working
@@ -150,7 +151,9 @@ export function SubagentTooltipContent(props: {
         )}
         <span className="inline-flex min-w-0 items-center gap-1 text-foreground/75">
           <span className="min-w-0 truncate">
-            {showInstanceBadge ? `${modelLabel} · ${entry.displayName}` : modelLabel}
+            {showInstanceBadge && entry !== undefined
+              ? `${modelLabel} · ${entry.displayName}`
+              : modelLabel}
           </span>
           {effort || speed?.speedIcon ? (
             <span className="inline-flex shrink-0 items-center gap-1">

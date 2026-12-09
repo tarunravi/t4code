@@ -1,6 +1,6 @@
 import { BotConnector, BUILTIN_CONNECTOR_IDS } from "@t3tools/bots/connectors";
 import { BOT_CHARACTER_IDS, MAX_BOT_NAME } from "@t3tools/bots/settings";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpEnvironmentTarget, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -66,6 +66,8 @@ const ModelRef = Schema.Struct({ instanceId: Schema.String, model: Schema.String
 /** A bot as MCP shows it: what the Bots section shows, plus whether its chat is busy. */
 export const McpBot = Schema.Struct({
   ...McpBotRef.fields,
+  environmentId: Schema.optional(Schema.String),
+  environmentLabel: Schema.optional(Schema.String),
   main: Schema.Boolean,
   character: Schema.Literals(BOT_CHARACTER_IDS),
   characterMode: Schema.Boolean,
@@ -110,11 +112,12 @@ const shared = {
   dependencies: botDependencies,
 };
 
-const BotListTool = Tool.make("t3_bot_list", {
+export const BotListTool = Tool.make("t3_bot_list", {
   ...shared,
   description:
-    "List bots: handle, model, Character Mode, status and chat `threadId`. With `bot`, that bot and its newest `messages`.",
+    "List bots: handle, model, Character Mode, status and chat `threadId`. Pass `environmentId` for a linked machine, or omit it to list bots here and across reachable linked machines. With `bot`, that bot and its newest `messages`.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     bot: Schema.optional(BotTarget),
     messages: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 50 })).annotate({
@@ -135,8 +138,9 @@ const BotListTool = Tool.make("t3_bot_list", {
 const BotSendTool = Tool.make("t3_bot_send", {
   ...shared,
   description:
-    "Message a bot in its chat as this agent. It queues behind a running turn. `waitSeconds` returns its reply.",
+    "Message a bot in its chat as this agent. Pass `environmentId` for a bot on a linked machine. It queues behind a running turn. `waitSeconds` returns its reply.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     bot: BotTarget,
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)),
     waitSeconds: Schema.optional(
@@ -164,6 +168,7 @@ const BotCreateTool = Tool.make("t3_bot_create", {
   description:
     "Create a bot with its own chat, on the bot default model. In Character Mode, `character` chooses the custom, Lumi or Kai persona preset. Returns the bot id, handle, chat threadId and projectId.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BOT_NAME)),
     shape: Schema.optional(Schema.String),
     color: Schema.optional(Schema.String),
@@ -195,6 +200,7 @@ const BotAddConnectorTool = Tool.make("t3_bot_add_connector", {
   description:
     "Add a connector for a bot, or connect a default (email, stripe, revenuecat, tailscale, cloudflare) by its name. Stores the name, a short description, and that it is connected. Token fields are dropped and never stored or returned.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     bot: BotTarget,
     name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BOT_NAME)),
     description: Schema.optional(
@@ -246,6 +252,7 @@ const BotUpdateTool = Tool.make("t3_bot_update", {
   ...shared,
   description: "Change a bot's settings. null clears a field back to its default.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     bot: BotTarget,
     preferredModel: Schema.optional(Schema.NullOr(ModelRef)),
     characterMode: Schema.optional(Schema.NullOr(Schema.Boolean)),

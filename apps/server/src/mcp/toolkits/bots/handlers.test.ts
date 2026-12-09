@@ -27,6 +27,7 @@ import * as BotDatabase from "../../../bots/BotDatabase.ts";
 import { capSpentKey, usageDay } from "../../../bots/BotUsage.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -55,7 +56,11 @@ type Caller =
 
 const botIdOf = (threadId: string) => threadId.replace(/^bot-main:/u, "");
 
-const harness = (world: World, caller: Caller) => {
+const harness = (
+  world: World,
+  caller: Caller,
+  extraLayer: Layer.Layer<never, never, never> = Layer.empty,
+) => {
   const store = BotStore.layer.pipe(Layer.provide(BotDatabase.layerAt(world.database)));
   const bots = Layer.mergeAll(
     store,
@@ -181,6 +186,7 @@ const harness = (world: World, caller: Caller) => {
       bootstrap: ({ projectId }) =>
         Effect.succeed({ created: true, project: { id: projectId } as Project }),
     }),
+    extraLayer,
   ).pipe(
     Layer.provideMerge(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-bots-mcp-" }).pipe(
@@ -206,9 +212,13 @@ const newWorld = Effect.gen(function* () {
 });
 
 /** Calls each tool in one environment, as one MCP session would. */
-const session = (world: World, caller: Caller) =>
+const session = (
+  world: World,
+  caller: Caller,
+  extraLayer: Layer.Layer<never, never, never> = Layer.empty,
+) =>
   Effect.gen(function* () {
-    const dependencies = harness(world, caller);
+    const dependencies = harness(world, caller, extraLayer);
     const toolkit = yield* BotsToolkit.pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(BotsHandlers.layer).pipe(Layer.provide(dependencies)),
@@ -464,6 +474,127 @@ it.layer(NodeServices.layer)("bot MCP tools", (it) => {
         expect(
           yield* limited.call("t3_bot_update", { bot: "kai", characterMode: true }),
         ).toHaveProperty("code");
+      }),
+    ),
+  );
+
+  it.effect("discovers and targets bots across reachable linked machines", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const world = yield* newWorld;
+        const t1Id = EnvironmentId.make("spark-t1");
+        const forwarded: Array<{ tool: string; environmentId: string; params: unknown }> = [];
+        const remoteBots = [
+          {
+            id: "bot-wren",
+            handle: "wren",
+            name: "Wren",
+            main: true,
+            character: "custom",
+            characterMode: false,
+            pet: false,
+            look: { shape: "hex", color: "blue" },
+            effectiveModel: { instanceId: "codex", model: "gpt-5.4" },
+            preferredModel: null,
+            dailyTokenCap: null,
+            status: "idle",
+            threadId: "bot-main:bot-wren",
+            projectId: "bot-project:bot-wren",
+          },
+          {
+            id: "bot-desk",
+            handle: "desk-helper",
+            name: "Desk Helper",
+            main: false,
+            character: "custom",
+            characterMode: false,
+            pet: false,
+            look: { shape: "cloud", color: "green" },
+            effectiveModel: { instanceId: "codex", model: "gpt-5.4" },
+            preferredModel: null,
+            dailyTokenCap: null,
+            status: "idle",
+            threadId: "bot-main:bot-desk",
+            projectId: "bot-project:bot-desk",
+          },
+        ];
+        const peerLayer = Layer.mock(PeerForwarding.PeerForwarding)({
+          links: (scope) =>
+            Effect.succeed({
+              environmentId: scope.environmentId,
+              links: [
+                {
+                  environmentId: t1Id,
+                  label: "Spark T1",
+                  status: "reachable",
+                  access: "full-access",
+                  expiresAt: "2099-01-01T00:00:00.000Z",
+                  lastError: null,
+                },
+              ],
+              notListed: "",
+            }),
+          call: (_scope, tool, environmentId, params) =>
+            Effect.sync(() => {
+              forwarded.push({ tool: tool.name, environmentId, params });
+              if (tool.name === "t3_bot_list") {
+                const target = (params as { bot?: string }).bot;
+                if (target !== undefined) {
+                  const found = remoteBots.filter(
+                    (bot) =>
+                      bot.handle === target.replace(/^@/u, "").toLowerCase() ||
+                      bot.name.toLowerCase() === target.toLowerCase(),
+                  );
+                  return { bots: found } as never;
+                }
+                return { bots: remoteBots } as never;
+              }
+              if (tool.name === "t3_bot_send") {
+                return {
+                  status: "sent",
+                  bot: { id: "bot-wren", handle: "wren", name: "Wren" },
+                  threadId: "bot-main:bot-wren",
+                  runId: "run-remote-1",
+                  reply: null,
+                } as never;
+              }
+              return {} as never;
+            }),
+        });
+        const { call } = yield* session(
+          world,
+          { kind: "client", access: "full-access" },
+          peerLayer as unknown as Layer.Layer<never, never, never>,
+        );
+        yield* call("t3_bot_create", { name: "Grok" });
+
+        const all = (yield* call("t3_bot_list", {})) as {
+          bots: Array<{ handle: string; environmentId?: string; environmentLabel?: string }>;
+        };
+        expect(all.bots.map((bot) => bot.handle)).toEqual(["grok", "wren", "desk-helper"]);
+        expect(all.bots.find((bot) => bot.handle === "wren")).toMatchObject({
+          environmentId: "spark-t1",
+          environmentLabel: "Spark T1",
+        });
+
+        const byName = (yield* call("t3_bot_list", { bot: "Wren" })) as {
+          bots: Array<{ handle: string; environmentId?: string }>;
+        };
+        expect(byName.bots).toHaveLength(1);
+        expect(byName.bots[0]).toMatchObject({ handle: "wren", environmentId: "spark-t1" });
+
+        const targeted = (yield* call("t3_bot_list", { environmentId: "spark-t1" })) as {
+          bots: Array<{ handle: string }>;
+        };
+        expect(targeted.bots.map((bot) => bot.handle)).toEqual(["wren", "desk-helper"]);
+
+        const sent = yield* call("t3_bot_send", {
+          environmentId: "spark-t1",
+          bot: "wren",
+          message: "Check desk",
+        });
+        expect(sent).toMatchObject({ status: "sent", bot: { handle: "wren" } });
+        expect(forwarded.some((entry) => entry.tool === "t3_bot_send")).toBe(true);
       }),
     ),
   );

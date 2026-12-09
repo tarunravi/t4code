@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { ArrowLeftRightIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { LoaderCircleIcon, XIcon } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -160,17 +160,8 @@ export function BotSideConversation(props: {
       className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background"
       data-bot-side-conversation
     >
-      <div className="flex shrink-0 justify-center px-4 pt-3 pb-2">
-        <div className="flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-sm shadow-xs">
-          <BotMascot shape={props.first.shape} color={props.first.color} size={20} />
-          <span className="truncate font-medium text-foreground">{props.first.name}</span>
-          <ArrowLeftRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <BotMascot shape={props.second.shape} color={props.second.color} size={20} />
-          <span className="truncate font-medium text-foreground">{props.second.name}</span>
-        </div>
-      </div>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
-        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-4 px-4 pt-2 pb-4">
+        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-4 px-4 pt-4 pb-4">
           {props.messages.map((message) => (
             <SideBubble
               key={message.id}

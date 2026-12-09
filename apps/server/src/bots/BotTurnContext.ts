@@ -98,8 +98,8 @@ const make = Effect.gen(function* () {
     const tools = [
       "For helpers, use T3's `delegate_task`, never a native subagent or workflow tool.",
       others.length === 0
-        ? null
-        : `To ask another bot, use \`message_bot\`; its reply comes back in your turn. Bots: ${others.join(", ")}.`,
+        ? "To see bots on this or linked machines, use `t3_bot_list` (and `t3_environment_links`). To message a bot on another machine, use `t3_bot_send` with its `environmentId`."
+        : `To ask a bot here, use \`message_bot\`; its reply comes back in your turn. Local bots: ${others.join(", ")}. Use \`t3_bot_list\` (and \`t3_environment_links\`) to see bots on linked machines, and \`t3_bot_send\` with \`environmentId\` to message them.`,
       "When the user asks for a durable new bot, create it with `t3_bot_create`; it returns the bot id, handle, threadId and projectId. Do not create bots speculatively.",
       "To send email, call `email_send`. That only saves a draft. You cannot send it. The user sends it with the Send email button.",
       "A message another bot's thread sent you came through `message_bot`: your final reply goes back to that bot.",
