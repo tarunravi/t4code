@@ -1,6 +1,7 @@
 import type { OrchestrationV2ThreadShell, ScopedThreadRef } from "@t3tools/contracts";
 import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
-import { useGT } from "gt-react";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { useGT, useMessages } from "gt-react";
 import { CheckIcon, ChevronRightIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import {
   botComputerSteps,
@@ -219,11 +220,13 @@ function QuietWorkLine(props: {
   readonly bot: BotCard;
 }) {
   const gt = useGT();
+  const m = useMessages();
   // Computer steps already have their own lines. The rest stay as a list, including after they finish.
   const steps = props.entry.tools.filter((tool) => botComputerTool(tool.name) === null);
   if (steps.length === 0) return null;
   const running = steps.some((tool) => tool.state === "running");
   const seconds = workedSeconds(props.entry);
+  const duration = seconds === null ? null : formatDuration(seconds * 1000, m);
   return (
     <div className="flex flex-col gap-1" data-bot-chat-tools>
       <ul className="flex flex-col gap-1" aria-label={gt`Steps`}>
@@ -247,7 +250,7 @@ function QuietWorkLine(props: {
       </ul>
       {running ? null : (
         <p className="px-1 text-xs text-muted-foreground">
-          {seconds === null ? gt`Worked` : gt`Worked for ${{ seconds }}s`}
+          {duration === null ? gt`Worked` : gt`Worked for ${{ duration }}`}
         </p>
       )}
     </div>

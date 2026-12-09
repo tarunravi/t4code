@@ -1,5 +1,6 @@
 import { BlurView } from "expo-blur";
-import { useGT } from "gt-react-native";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
 import {
   KeyboardAvoidingView,
@@ -705,9 +706,13 @@ function ChatBubble(props: {
   readonly onOpenFrom?: (name: string) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   if (props.bubble.side === "worked") {
     const seconds = props.bubble.seconds;
-    const label = seconds === null ? gt`Worked` : gt`Worked for ${{ seconds }}s`;
+    const label =
+      seconds === null
+        ? gt`Worked`
+        : gt`Worked for ${{ duration: formatDuration(seconds * 1000, m) }}`;
     return (
       <AppText
         accessibilityRole="text"
