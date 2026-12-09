@@ -6,9 +6,7 @@ import {
 } from "@t3tools/contracts";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
-import { useGT, useMessages } from "gt-react";
-import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { useGT } from "gt-react";
 import {
   botComputerSteps,
   botComputerTool,
@@ -47,10 +45,8 @@ import {
   receivedSideMessages,
   sentSideConversation,
   type BotChatEntry,
-  type BotChatStepState,
   type BotChatTool,
   type SideMessage,
-  workedSeconds,
 } from "@t3tools/client-runtime/state/bot-chat";
 import { activityOf } from "./botPose.ts";
 import { botForThread, useBotRegistry, type BotCard } from "./botRegistry.ts";
@@ -169,14 +165,43 @@ function ComputerSteps(props: {
   );
 }
 
-function StepIcon(props: { readonly state: BotChatStepState }) {
-  if (props.state === "running") {
-    return <LoaderCircleIcon aria-hidden className="size-3.5 shrink-0 animate-spin text-info" />;
+function stepLabel(tool: BotChatTool, gt: ReturnType<typeof useGT>): string {
+  if (tool.phrase !== null) return tool.phrase;
+  const action = tool.action.trim();
+  switch (tool.kind) {
+    case "shell":
+      return action === "" ? gt`Running a command` : gt`Running ${{ command: action }}`;
+    case "edit":
+      return action === "" ? gt`Editing a file` : gt`Editing ${{ file: action }}`;
+    case "search":
+      return action === "" ? gt`Searching files` : gt`Searching for ${{ query: action }}`;
+    case "web":
+      return action === "" ? gt`Searching the web` : gt`Searching the web for ${{ query: action }}`;
+    case "tool":
+      return action === "" ? gt`Working` : gt`Using ${{ name: action }}`;
   }
-  if (props.state === "failed") {
-    return <XIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />;
-  }
-  return <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success" />;
+}
+
+/** A step that is still running. Finished commands stay out of the conversation. */
+function LiveWorkLine(props: {
+  readonly entry: Extract<BotChatEntry, { kind: "tools" }>;
+  readonly bot: BotCard;
+}) {
+  const gt = useGT();
+  const running = props.entry.tools.filter(
+    (tool) => tool.state === "running" && botComputerTool(tool.name) === null,
+  );
+  if (running.length === 0) return null;
+  return (
+    <>
+      {running.map((tool) => (
+        <div key={tool.id} className="flex items-center gap-2 px-1" data-bot-working-line>
+          <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} dancing />
+          <p className="min-w-0 truncate text-sm text-muted-foreground">{stepLabel(tool, gt)}</p>
+        </div>
+      ))}
+    </>
+  );
 }
 
 /** One short line whose letters catch a moving highlight, the way a live step does in the thread. */
@@ -194,75 +219,6 @@ function ShimmerLine(props: { readonly children: ReactNode; readonly computer?: 
 }
 
 /** One step, named by what it did. A sentence title is used as written. */
-function stepLabel(tool: BotChatTool, gt: ReturnType<typeof useGT>): string {
-  if (tool.phrase !== null) return tool.phrase;
-  const action = tool.action.trim();
-  const running = tool.state === "running";
-  switch (tool.kind) {
-    case "shell":
-      if (action === "") return running ? gt`Running a command` : gt`Ran a command`;
-      return running ? gt`Running ${{ command: action }}` : gt`Ran ${{ command: action }}`;
-    case "edit":
-      if (action === "") return running ? gt`Editing a file` : gt`Edited a file`;
-      return running ? gt`Editing ${{ file: action }}` : gt`Edited ${{ file: action }}`;
-    case "search":
-      if (action === "") return running ? gt`Searching files` : gt`Searched files`;
-      return running
-        ? gt`Searching for ${{ query: action }}`
-        : gt`Searched for ${{ query: action }}`;
-    case "web":
-      if (action === "") return running ? gt`Searching the web` : gt`Searched the web`;
-      return running
-        ? gt`Searching the web for ${{ query: action }}`
-        : gt`Searched the web for ${{ query: action }}`;
-    case "tool":
-      if (action === "") return running ? gt`Working` : gt`Finished a step`;
-      return running ? gt`Using ${{ name: action }}` : gt`Used ${{ name: action }}`;
-  }
-}
-
-function QuietWorkLine(props: {
-  readonly entry: Extract<BotChatEntry, { kind: "tools" }>;
-  readonly bot: BotCard;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  // Computer steps already have their own lines. The rest stay as a list, including after they finish.
-  const steps = props.entry.tools.filter((tool) => botComputerTool(tool.name) === null);
-  if (steps.length === 0) return null;
-  const running = steps.some((tool) => tool.state === "running");
-  const seconds = workedSeconds(props.entry);
-  const duration = seconds === null ? null : formatDuration(seconds * 1000, m);
-  return (
-    <div className="flex flex-col gap-1" data-bot-chat-tools>
-      <ul className="flex flex-col gap-1" aria-label={gt`Steps`}>
-        {steps.map((tool) =>
-          tool.state === "running" ? (
-            <li key={tool.id} className="flex items-center gap-2 px-1" data-bot-working-line>
-              <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} dancing />
-              <p className="min-w-0 truncate text-sm text-muted-foreground">
-                {stepLabel(tool, gt)}
-              </p>
-            </li>
-          ) : (
-            <li key={tool.id} className="flex items-center gap-2 px-1">
-              <StepIcon state={tool.state} />
-              <p className="min-w-0 truncate text-sm text-muted-foreground">
-                {stepLabel(tool, gt)}
-              </p>
-            </li>
-          ),
-        )}
-      </ul>
-      {running ? null : (
-        <p className="px-1 text-xs text-muted-foreground">
-          {duration === null ? gt`Worked` : gt`Worked for ${{ duration }}`}
-        </p>
-      )}
-    </div>
-  );
-}
-
 /**
  * A run of tool calls as one quiet status line that opens to the steps.
  * The bots page never opens it: the step list is the normal thread's work log.
@@ -337,13 +293,6 @@ function BotQuestionCard(props: {
       ) : null}
     </div>
   );
-}
-
-function ToolsBlock(props: {
-  readonly entry: Extract<BotChatEntry, { kind: "tools" }>;
-  readonly bot: BotCard;
-}) {
-  return <QuietWorkLine entry={props.entry} bot={props.bot} />;
 }
 
 function Row(props: { readonly side: "start" | "end" | "center"; readonly children: ReactNode }) {
@@ -481,7 +430,7 @@ function EntryView(props: {
     case "tools":
       return (
         <Row side="start">
-          <ToolsBlock entry={entry} bot={props.bot} />
+          <LiveWorkLine entry={entry} bot={props.bot} />
         </Row>
       );
     case "helpers":

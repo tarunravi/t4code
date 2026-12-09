@@ -131,10 +131,10 @@ it("shows a bot's thread as a chat beside its character, and a normal thread as 
   expect(userBox.right).toBeGreaterThan(chatBox.left + chatBox.width / 2);
   expect(replyBox.left).toBeLessThan(chatBox.left + chatBox.width / 2);
   expect(userBox.left).toBeGreaterThan(replyBox.left);
-  // Finished steps stay listed by what they did. The raw command log stays hidden.
-  await expect.element(chat.getByText("Ran ls accounts")).toBeVisible();
-  await expect.element(chat.getByText("Used salesforce list accounts")).toBeVisible();
-  await expect.element(chat.getByText(/^Worked/)).toBeVisible();
+  // Command steps stay out of the conversation.
+  expect(chat.getByText("Ran ls accounts").query()).toBeNull();
+  expect(chat.getByText("Used salesforce list accounts").query()).toBeNull();
+  expect(chat.getByText(/^Worked/).query()).toBeNull();
   expect(chat.getByRole("button", { name: /2 steps/ }).query()).toBeNull();
   expect(chat.getByRole("list", { name: "Tool activity" }).query()).toBeNull();
   expect(chat.getByText(/\$ ls accounts/).query()).toBeNull();

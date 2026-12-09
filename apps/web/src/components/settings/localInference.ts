@@ -1,5 +1,7 @@
 import { msg } from "gt-react";
 
+import { fetchPrimaryEnvironment } from "~/environments/primary/primaryFetch";
+import { resolvePrimaryEnvironmentHttpUrl } from "~/environments/primary/target";
 import { m } from "~/i18n/messages";
 
 const STORAGE_KEY = "t3code:local-inference-composer";
@@ -75,12 +77,15 @@ export type SparkFleetResult =
 
 export async function loadSparkFleet(): Promise<SparkFleetResult> {
   try {
-    const response = await fetch("/api/local-inference/spark", { credentials: "include" });
+    const response = await fetchPrimaryEnvironment(
+      resolvePrimaryEnvironmentHttpUrl("/api/local-inference/spark"),
+    );
     const body = (await response.json().catch(() => null)) as
       | (SparkFleetSnapshot & { readonly error?: string })
       | null;
     if (!response.ok || body === null || body.ok !== true) {
-      return { ok: false, error: m(msg`The Spark dashboard could not be read.`) };
+      const detail = body !== null && typeof body.error === "string" ? body.error : null;
+      return { ok: false, error: detail ?? m(msg`The Spark dashboard could not be read.`) };
     }
     return { ok: true, snapshot: body };
   } catch {

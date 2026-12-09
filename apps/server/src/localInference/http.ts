@@ -86,7 +86,7 @@ print(json.dumps({
 const readSparkDash = () =>
   new Promise<string>((resolve, reject) => {
     const child = NodeChildProcess.spawn(
-      "ssh",
+      "/usr/bin/ssh",
       ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", HOMESERVER, "python3", "-"],
       { stdio: ["pipe", "pipe", "pipe"] },
     );

@@ -1,40 +1,25 @@
-import {
-  AuthOrchestrationOperateScope,
-  EnvironmentId,
-  ThreadId,
-  type ScheduledTask,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
-import { workStepsFromItems } from "@t3tools/client-runtime/state/bot-chat";
 import * as DateTime from "effect/DateTime";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT } from "gt-react";
 import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
-import { Switch } from "~/components/ui/switch";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useQuietThreadProjection, useQuietThreadShells } from "~/state/entities";
-import { useEnvironmentQuery } from "~/state/query";
-import { serverEnvironment } from "~/state/server";
-import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { useAtomCommand } from "~/state/use-atom-command";
 
-import { scheduleLabel } from "../settings/scheduledTasksSettings.logic";
 import { BotAvatarEditor } from "./BotAvatarEditor.tsx";
 import {
   groupHistoryRows,
   historyRowsForBot,
   historyRowsFromThreadItems,
-  routinesForBot,
   type BotHistoryCandidate,
   type HistoryThreadItem,
 } from "./botInspector.logic.ts";
@@ -42,24 +27,22 @@ import { BotConnectorsPanel } from "./BotConnectorsPanel.tsx";
 import { useBotMachines, type BotCard } from "./botRegistry.ts";
 import { computerAwake } from "./computer/botComputerClient.ts";
 
-type InspectorTab = "activity" | "library" | "computer" | "connectors" | "history";
+type InspectorTab = "computer" | "connectors" | "history";
 
 const TABS = [
-  ["activity", "Activity"],
-  ["library", "Library"],
   ["computer", "Computer"],
   ["connectors", "Connectors"],
   ["history", "History"],
 ] as const satisfies ReadonlyArray<readonly [InspectorTab, string]>;
 
-/** The one right-hand panel: Activity, Library, Computer, and Connectors. */
+/** The one right-hand panel: Computer, Connectors, and History. */
 export function BotInspector(props: {
   readonly bot: BotCard;
   readonly onClose: () => void;
   readonly onOpenComputer: () => void;
 }) {
   const gt = useGT();
-  const [tab, setTab] = useState<InspectorTab>("activity");
+  const [tab, setTab] = useState<InspectorTab>("computer");
   const { bot } = props;
   return (
     <aside
@@ -100,11 +83,7 @@ export function BotInspector(props: {
               )}
               onClick={() => setTab(id)}
             >
-              {label === "Activity" ? (
-                <T>Activity</T>
-              ) : label === "Library" ? (
-                <T>Library</T>
-              ) : label === "Computer" ? (
+              {label === "Computer" ? (
                 <T>Computer</T>
               ) : label === "Connectors" ? (
                 <T>Connectors</T>
@@ -121,8 +100,6 @@ export function BotInspector(props: {
         aria-labelledby={`bot-inspector-${tab}`}
         className="flex min-w-0 flex-col gap-4 px-4 pb-6"
       >
-        {tab === "activity" ? <ActivityTab bot={bot} /> : null}
-        {tab === "library" ? <LibraryTab /> : null}
         {tab === "computer" ? (
           <ComputerTab bot={bot} onOpenComputer={props.onOpenComputer} />
         ) : null}
@@ -144,69 +121,6 @@ function BotHomeLine(props: { readonly bot: BotCard }) {
     <p className="text-xs text-muted-foreground" data-bot-home>
       {gt`Runs on ${{ machine }}`}
     </p>
-  );
-}
-
-function ActivityTab(props: { readonly bot: BotCard }) {
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const parent =
-    props.bot.threadId === null
-      ? null
-      : scopeThreadRef(props.bot.environmentId, ThreadId.make(props.bot.threadId));
-  const projection = useQuietThreadProjection(parent);
-  const steps = workStepsFromItems(
-    (projection?.projection.turnItems ?? []) as Parameters<typeof workStepsFromItems>[0],
-  );
-  return (
-    <>
-      <BotRoutines threadId={props.bot.threadId} />
-      {steps.length === 0 ? (
-        <p className="text-center text-sm text-muted-foreground" data-bot-activity-empty>
-          <T>No work yet</T>
-        </p>
-      ) : (
-        <ul className="m-0 flex list-none flex-col gap-0.5 p-0" data-bot-activity>
-          {steps.map((step) => (
-            <li
-              key={step.id}
-              className="flex items-center gap-2 px-2 py-1.5"
-              data-bot-activity-step
-            >
-              {step.state === "running" ? (
-                <LoaderCircleIcon aria-hidden className="size-3.5 shrink-0 animate-spin" />
-              ) : step.state === "failed" ? (
-                <XIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />
-              ) : (
-                <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              )}
-              <span className="min-w-0 flex-1 truncate text-sm">{step.action}</span>
-              <time
-                dateTime={step.at}
-                className="shrink-0 text-xs text-muted-foreground tabular-nums"
-              >
-                {formatDayAwareTimestamp(step.at, timestampFormat)}
-              </time>
-            </li>
-          ))}
-        </ul>
-      )}
-    </>
-  );
-}
-
-function LibraryTab() {
-  const gt = useGT();
-  return (
-    <>
-      <input
-        aria-label={gt`Search`}
-        placeholder={gt`Search`}
-        className="rounded-lg border border-border px-3 py-2 text-sm"
-      />
-      <p className="text-center text-sm text-muted-foreground">
-        <T>Pages, files, and apps this Bot makes show up here</T>
-      </p>
-    </>
   );
 }
 
@@ -232,90 +146,6 @@ function ComputerTab(props: { readonly bot: BotCard; readonly onOpenComputer: ()
         </span>
       </span>
     </button>
-  );
-}
-
-function BotRoutines(props: { readonly threadId: string | null }) {
-  const environmentId = usePrimaryEnvironmentId();
-  if (environmentId === null || props.threadId === null) return null;
-  return <BotRoutineList environmentId={environmentId} threadId={props.threadId} />;
-}
-
-function BotRoutineList(props: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: string;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
-  const tasksQuery = useEnvironmentQuery(
-    serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} }),
-    m,
-  );
-  const setTaskEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
-    label: "bot routine toggle",
-  });
-  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const routines = routinesForBot(tasksQuery.data?.tasks ?? [], props.threadId);
-  if (tasksQuery.error !== null || routines.length === 0) return null;
-
-  const toggle = async (task: ScheduledTask, enabled: boolean) => {
-    if (
-      busyTaskId !== null ||
-      !readEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope)
-    ) {
-      return;
-    }
-    setBusyTaskId(task.id);
-    setError(null);
-    const result = await setTaskEnabled({
-      environmentId: props.environmentId,
-      input: { id: task.id, enabled },
-    });
-    setBusyTaskId(null);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      setError(gt`Could not update routine`);
-    }
-  };
-
-  return (
-    <section className="flex flex-col gap-2" data-bot-routines>
-      <h2 className="text-xs font-medium text-muted-foreground">
-        <T>Routines</T>
-      </h2>
-      <ul className="m-0 flex list-none flex-col gap-1 p-0">
-        {routines.map((task) => (
-          <li key={task.id} className="flex items-center gap-2 rounded-xl px-2 py-1.5">
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{task.title}</span>
-              <span className="block truncate text-xs text-muted-foreground">
-                {scheduleLabel(
-                  task.schedule,
-                  timestampFormat,
-                  tasksQuery.data?.timeZone,
-                  task.nextRunAt,
-                  m,
-                )}
-              </span>
-            </span>
-            <Switch
-              size="sm"
-              checked={task.enabled}
-              disabled={!canOperate || busyTaskId !== null}
-              aria-label={gt`${{ title: task.title }} routine`}
-              onCheckedChange={(enabled) => void toggle(task, enabled)}
-            />
-          </li>
-        ))}
-      </ul>
-      {error !== null ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </section>
   );
 }
 

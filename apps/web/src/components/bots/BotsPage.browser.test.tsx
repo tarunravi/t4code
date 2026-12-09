@@ -165,15 +165,11 @@ it("shows the bots page as a messenger, with the computer as a dark desktop", as
   expect(page.getByRole("button", { name: "All bot settings" }).query()).toBeNull();
   expect(document.querySelector("[data-bot-header-settings]")).toBeNull();
   expect(page.getByRole("button", { name: "Wren settings" }).query()).toBeNull();
-  await expect.element(inspector.getByRole("tab", { name: "Activity" })).toBeVisible();
-  await expect.element(inspector.getByRole("tab", { name: "Library" })).toBeVisible();
+  expect(inspector.getByRole("tab", { name: "Activity" }).query()).toBeNull();
+  expect(inspector.getByRole("tab", { name: "Library" }).query()).toBeNull();
   await expect.element(inspector.getByRole("tab", { name: "Computer" })).toBeVisible();
   await expect.element(inspector.getByRole("tab", { name: "Connectors" })).toBeVisible();
   expect(inspector.getByRole("heading", { name: "Routines" }).query()).toBeNull();
-  await inspector.getByRole("tab", { name: "Library" }).click();
-  await expect
-    .element(inspector.getByText("Pages, files, and apps this Bot makes show up here"))
-    .toBeVisible();
   await inspector.getByRole("tab", { name: "Connectors" }).click();
   await expect.element(inspector.getByText("Model")).toBeVisible();
   expect(inspector.element().textContent).not.toContain("Character Mode");
