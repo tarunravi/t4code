@@ -140,26 +140,14 @@ export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
       }
       return;
     }
-    const created = result.value.bot;
+    const created = { ...result.value.bot, environmentId };
     setCreateForm(null);
     registry.refresh(botListAtom(environmentId));
-    const thread = await createThread({
-      environmentId,
-      input: { handle: created.handle },
-    });
-    if (thread._tag === "Failure") {
-      if (!isAtomCommandInterrupted(thread)) {
-        Dialog.alert(gt`Could not start a chat with ${{ name: created.name }}`);
-      }
+    if (created.threadId !== null) {
+      openChat(created, created.threadId);
       return;
     }
-    navigation.dispatch(
-      StackActions.push("BotChat", {
-        environmentId,
-        handle: created.handle,
-        threadId: thread.value.threadId,
-      }),
-    );
+    await startChat(created);
   };
 
   const beginCreate = () => {

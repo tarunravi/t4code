@@ -139,20 +139,19 @@ const botComputerMediaTicketAtom = Atom.family((environmentId: EnvironmentId) =>
 );
 
 /** The environment origin plus the media credential a WebView can actually send. */
-export function useBotComputerMediaAccess(environmentId: EnvironmentId, viewer: string) {
+export function useBotComputerMediaAccess(environmentId: EnvironmentId, viewer: string | null) {
   const prepared = usePreparedConnection(environmentId);
   const authorization = prepared._tag === "Some" ? prepared.value.httpAuthorization : null;
   const bearerToken = authorization?._tag === "Bearer" ? authorization.token : null;
   const needsMediaTicket = authorization?._tag === "Dpop";
   const query = useEnvironmentQuery(
-    needsMediaTicket ? botComputerMediaTicketAtom(environmentId)(viewer) : null,
+    needsMediaTicket && viewer !== null ? botComputerMediaTicketAtom(environmentId)(viewer) : null,
   );
   return {
     httpBaseUrl: prepared._tag === "Some" ? prepared.value.httpBaseUrl : null,
     bearerToken,
     documentTicket: needsMediaTicket ? (query.data ?? null) : null,
-    pending: needsMediaTicket && query.isPending,
+    pending: needsMediaTicket && (query.data === null || query.isPending),
     error: needsMediaTicket ? query.error : null,
-    refresh: query.refresh,
   };
 }

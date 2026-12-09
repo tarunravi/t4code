@@ -90,7 +90,11 @@ function BotComputerScreen(props: {
   const resolve = useMessages();
   const insets = useSafeAreaInsets();
   const [attempt, setAttempt] = useState(0);
-  const access = useBotComputerMediaAccess(props.environmentId, String(attempt));
+  const [phase, setPhase] = useState<ViewerPhase>({ kind: "starting" });
+  const viewer = phase.kind === "watching" || phase.kind === "control" ? phase.viewer : null;
+  const access = useBotComputerMediaAccess(props.environmentId, viewer?.url ?? null);
+  const { httpBaseUrl } = access;
+  const connectionAttempt = httpBaseUrl === null ? null : `${httpBaseUrl}|${attempt}`;
   const roster = useEnvironmentQuery(botListAtom(props.environmentId));
   const bot = roster.data?.bots.find((entry) => entry.handle === props.handle);
   const canOperate = useEnvironmentScope(props.environmentId, AuthPreviewOperateScope);
@@ -98,7 +102,6 @@ function BotComputerScreen(props: {
   const take = useAtomCommand(takeBotComputerControl, { reportFailure: false });
   const stop = useAtomCommand(stopBotComputerControl, { reportFailure: false });
   const skipHelp = useAtomCommand(skipBotComputerHelp, { reportFailure: false });
-  const [phase, setPhase] = useState<ViewerPhase>({ kind: "starting" });
   const [helpReason, setHelpReason] = useState<string | null>(null);
   const [helpUrl, setHelpUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -108,22 +111,12 @@ function BotComputerScreen(props: {
   const generationRef = useRef<number | null>(null);
   const ownership: ComputerOwnership = phase.kind === "control" ? "control" : "watching";
   const pill = computerPill(ownership, resolve);
-  const credentialKey =
-    access.pending || access.httpBaseUrl === null
-      ? null
-      : access.error !== null
-        ? `error:${access.error}`
-        : `${attempt}|${access.httpBaseUrl}|${access.documentTicket ?? ""}|${access.bearerToken ?? ""}`;
-
   const shown: ViewerPhase =
-    access.error !== null && phase.kind === "starting"
-      ? { kind: "error", message: access.error }
-      : phase;
+    access.error === null ? phase : { kind: "error", message: access.error };
 
-  // Read status, attach if detached, and mint the viewer session when credentials settle.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the viewer ticket from the environment when this screen's credential changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the computer when its environment connects or the user reconnects
   useEffect(() => {
-    if (credentialKey === null || credentialKey.startsWith("error:")) return;
+    if (connectionAttempt === null) return;
     let cancelled = false;
     const fail = (message: string) => {
       if (cancelled) return;
@@ -187,7 +180,6 @@ function BotComputerScreen(props: {
         setPhase({ kind: "waking" });
       }
       if (snapshot !== null) {
-        generationRef.current = snapshot.generation;
         const pending = snapshot.pendingTakeover;
         setHelpReason(
           snapshot.controlState === "awaiting_help" ||
@@ -206,6 +198,7 @@ function BotComputerScreen(props: {
         );
         if (cancelled) return;
         if (controlResult._tag === "Success") {
+          generationRef.current = snapshot.generation;
           ownershipRef.current = "control";
           setPhase({ kind: "control", viewer: controlResult.value.viewer });
           return;
@@ -219,6 +212,7 @@ function BotComputerScreen(props: {
       );
       if (cancelled) return;
       if (watchResult._tag === "Success") {
+        generationRef.current = snapshot?.generation ?? null;
         ownershipRef.current = "watching";
         setPhase({ kind: "watching", viewer: watchResult.value.viewer });
         return;
@@ -233,13 +227,14 @@ function BotComputerScreen(props: {
     return () => {
       cancelled = true;
     };
-  }, [credentialKey, props.environmentId, props.handle, registry]);
+  }, [connectionAttempt, props.environmentId, props.handle, registry]);
 
   // Poll server computer status while watching so bot help requests and generation changes surface live.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls server status on a timer while watching
   useEffect(() => {
-    if (phase.kind !== "watching" || busy || access.httpBaseUrl === null) return;
+    if (phase.kind !== "watching" || busy || httpBaseUrl === null || access.error !== null) return;
     let cancelled = false;
+    let polling = false;
     const poll = async () => {
       const statusResult = await runAtomCommand(
         registry,
@@ -257,7 +252,6 @@ function BotComputerScreen(props: {
       setHelpReason(awaitingHelp ? (snapshot.pendingTakeover?.reason ?? "") : null);
       setHelpUrl(awaitingHelp ? (snapshot.pendingTakeover?.url ?? null) : null);
       if (generationRef.current !== null && snapshot.generation !== generationRef.current) {
-        generationRef.current = snapshot.generation;
         const refreshed = await runAtomCommand(
           registry,
           mintBotComputerViewer,
@@ -265,16 +259,23 @@ function BotComputerScreen(props: {
           { reportFailure: false },
         );
         if (cancelled || refreshed._tag !== "Success") return;
+        generationRef.current = snapshot.generation;
         ownershipRef.current = "watching";
         setPhase({ kind: "watching", viewer: refreshed.value.viewer });
       }
     };
-    const timer = setInterval(() => void poll(), STATUS_POLL_INTERVAL_MS);
+    const timer = setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void poll().finally(() => {
+        polling = false;
+      });
+    }, STATUS_POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [access.httpBaseUrl, busy, phase.kind, props.environmentId, props.handle, registry]);
+  }, [access.error, busy, httpBaseUrl, phase.kind, props.environmentId, props.handle, registry]);
 
   // Leaving the screen while driving the desktop hands it back, or the bot stays locked out.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases computer control when this screen unmounts
@@ -301,7 +302,6 @@ function BotComputerScreen(props: {
     setPhase({ kind: "starting" });
     setHelpReason(null);
     setHelpUrl(null);
-    access.refresh();
     setAttempt((current) => current + 1);
   };
   const onUnauthorized = () => {
@@ -403,9 +403,11 @@ function BotComputerScreen(props: {
   };
 
   const source =
-    access.httpBaseUrl !== null && (shown.kind === "watching" || shown.kind === "control")
+    !access.pending &&
+    httpBaseUrl !== null &&
+    (shown.kind === "watching" || shown.kind === "control")
       ? botComputerViewerSource({
-          httpBaseUrl: access.httpBaseUrl,
+          httpBaseUrl,
           url: shown.viewer.url,
           hash: shown.viewer.hash,
           bearerToken: access.bearerToken,

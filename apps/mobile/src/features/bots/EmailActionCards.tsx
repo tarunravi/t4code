@@ -137,6 +137,11 @@ export function EmailDraftCard(props: {
         <AppText style={{ color: muted, fontSize: 14 }}>
           {gt`To`} · {to}
         </AppText>
+        {props.action.cc.length > 0 ? (
+          <AppText style={{ color: muted, fontSize: 14 }}>
+            {gt`Cc`} · {props.action.cc.join(", ")}
+          </AppText>
+        ) : null}
       </View>
       <View style={{ backgroundColor: border, height: StyleSheet.hairlineWidth }} />
       <AppText style={{ color: foreground, fontSize: 16, lineHeight: 22 }}>
