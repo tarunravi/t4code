@@ -75,7 +75,9 @@ function MainBotStar() {
 
 function NewBotForm(props: {
   readonly machines: readonly BotMachineChoice[];
+  readonly initialError?: string | null;
   readonly onDone: (bot: BotCard | null) => void;
+  readonly onFailed: (error: string) => void;
 }) {
   const gt = useGT();
   const primaryId = usePrimaryEnvironmentId();
@@ -90,7 +92,7 @@ function NewBotForm(props: {
   const [color, setColor] = useState<string>(
     () => BOT_COLORS[Math.floor(Math.random() * BOT_COLORS.length)]!.id,
   );
-  const [error, setError] = useState<string | null>(null);
+  const error = props.initialError ?? null;
   const [saving, setSaving] = useState(false);
   const chosen =
     props.machines.find((machine) => machine.environmentId === environmentId)?.environmentId ??
@@ -98,26 +100,29 @@ function NewBotForm(props: {
 
   const create = async () => {
     if (name.trim() === "" || saving || chosen === undefined) return;
-    setSaving(true);
     const directory = workDirectory.trim();
-    const result = await createBot(
-      {
-        name: name.trim(),
-        shape,
-        color,
-        characterMode: false,
-        character: "custom",
-        ...(directory === "" ? {} : { workDirectory: directory }),
-      },
-      chosen,
-    );
-    if ("error" in result) {
-      setSaving(false);
-      setError(result.error);
-      return;
+    const input = {
+      name: name.trim(),
+      shape,
+      color,
+      characterMode: false as const,
+      character: "custom" as const,
+      ...(directory === "" ? {} : { workDirectory: directory }),
+    };
+    const environmentId = chosen;
+    setSaving(true);
+    // Creating the bot and its chat takes a few seconds. Close this form now.
+    props.onDone(null);
+    try {
+      const result = await createBot(input, environmentId);
+      if ("error" in result) {
+        props.onFailed(result.error);
+        return;
+      }
+      props.onDone(result.bot);
+    } catch (caught) {
+      props.onFailed(caught instanceof Error ? caught.message : String(caught));
     }
-    // Unmount before any later render from the refreshed bot list can keep the form up.
-    props.onDone(result.bot);
   };
 
   return (
@@ -202,7 +207,9 @@ export function BotsSidebarSection(props: {
   const canCreate = writable.length > 0;
   const [open, setOpen] = useLocalStorage(BOTS_SECTION_EXPANDED_KEY, true, Schema.Boolean);
   const [creating, setCreating] = useState(false);
-  const listed = mainFirst(bots);
+  const [createError, setCreateError] = useState<string | null>(null);
+  // A bot with no chat is a dead row: clicking it cannot open anything.
+  const listed = mainFirst(bots).filter((bot) => bot.threadId !== null);
   const activityIndex = indexBotActivity(threads);
   const listedBotIds = new Set(bots.map((bot) => `${bot.environmentId}:${bot.id}`));
   const unlistedBotIds = [
@@ -273,9 +280,18 @@ export function BotsSidebarSection(props: {
       {canCreate && creating ? (
         <NewBotForm
           machines={writable}
+          initialError={createError}
+          onFailed={(message) => {
+            setCreateError(message);
+            setCreating(true);
+          }}
           onDone={(bot) => {
             setCreating(false);
-            if (bot === null) return;
+            if (bot === null) {
+              setCreateError(null);
+              return;
+            }
+            setCreateError(null);
             setOpen(true);
             openBot(bot);
           }}

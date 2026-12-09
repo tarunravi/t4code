@@ -11,8 +11,10 @@ import {
   type Project,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 
 import * as ServerConfig from "../config.ts";
@@ -60,6 +62,29 @@ describe("bot creation and threads", () => {
         const store = yield* BotStore.BotStore;
         assert.deepStrictEqual(yield* store.list(), []);
         assert.strictEqual(yield* Ref.get(creates), 0);
+      }),
+    );
+
+    it.effect("archives the bot when its chat thread is deleted", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-deleted-thread-" });
+        const store = yield* BotStore.BotStore;
+        const bot = yield* store.create({
+          handle: "grok",
+          name: "Grok",
+          rolePrompt: "Help.",
+          main: false,
+          character: "custom",
+          memoryRoot: path.join(root, "grok"),
+        });
+        const threadId = ThreadId.make("bot-main:grok");
+        yield* store.update(bot.id, { mainThreadId: threadId });
+        assert.isTrue(yield* BotRuntime.archiveDeletedBotThread(threadId));
+        assert.ok((yield* store.get(bot.id))?.archivedAt);
+        assert.deepStrictEqual(yield* store.list(), []);
+        assert.isFalse(yield* BotRuntime.archiveDeletedBotThread(ThreadId.make("someone-else")));
       }),
     );
 

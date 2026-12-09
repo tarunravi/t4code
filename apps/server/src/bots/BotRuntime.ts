@@ -787,26 +787,46 @@ const billTurn = Effect.fn("BotRuntime.billTurn")(function* (
   });
 });
 
+/** A bot whose only chat was deleted is gone. Helper threads do not match `findByThread`. */
+export const archiveDeletedBotThread = Effect.fn("BotRuntime.archiveDeletedBotThread")(function* (
+  threadId: ThreadId,
+) {
+  const store = yield* BotStore.BotStore;
+  const bot = yield* store.findByThread(threadId);
+  if (bot === null) return false;
+  return yield* store.archive(bot.handle);
+});
+
 const observeCompletedTurns = Effect.fn("BotRuntime.observeCompletedTurns")(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* forkParked(
-    Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-      event.type === "provider-turn.updated"
-        ? billTurn(event).pipe(
-            Effect.tapCause((cause) =>
-              Effect.logWarning("Could not record bot token use.", { cause }),
-            ),
-            Effect.ignore,
-          )
-        : event.type === "run.updated" && TERMINAL_RUN_STATUSES.has(event.payload.status)
-          ? releaseComputerDriverIfIdle(event.payload.threadId, event.payload.id).pipe(
-              Effect.tapCause((cause) =>
-                Effect.logWarning("Could not release the bot computer driver.", { cause }),
-              ),
-              Effect.ignore,
-            )
-          : Effect.void,
-    ).pipe(
+    Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+      if (event.type === "thread.deleted") {
+        return archiveDeletedBotThread(event.threadId).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Could not archive the bot after its chat was deleted.", { cause }),
+          ),
+          Effect.ignore,
+        );
+      }
+      if (event.type === "provider-turn.updated") {
+        return billTurn(event).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Could not record bot token use.", { cause }),
+          ),
+          Effect.ignore,
+        );
+      }
+      if (event.type === "run.updated" && TERMINAL_RUN_STATUSES.has(event.payload.status)) {
+        return releaseComputerDriverIfIdle(event.payload.threadId, event.payload.id).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logWarning("Could not release the bot computer driver.", { cause }),
+          ),
+          Effect.ignore,
+        );
+      }
+      return Effect.void;
+    }).pipe(
       Effect.tapCause((cause) => Effect.logWarning("The bot token listener stopped.", { cause })),
       Effect.ignore,
     ),

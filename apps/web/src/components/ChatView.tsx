@@ -3550,22 +3550,9 @@ export default function ChatView(props: ChatViewProps) {
   const { characterChat } = useBotView();
   const characterLayout = botStageMode === "character" && botChat !== null;
   const characterMain = characterLayout && characterChat === false;
-  // The bot's character opens as a right-panel tab the first time its chat shows on this panel.
-  // A narrow window would lay the panel over the chat, so there it waits for the panel toggle.
-  // Character Mode uses the main area instead, so it does not also open that tab.
-  const botChatThreadRef =
-    botChat === null || shouldUsePlanSidebarSheet || characterLayout ? null : activeThreadRef;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- adds the character tab to the panel store when a bot chat opens
-  useEffect(() => {
-    if (botChatThreadRef === null) return;
-    const panels = useRightPanelStore.getState();
-    const current = selectThreadRightPanelState(panels.byThreadKey, botChatThreadRef);
-    if (current.surfaces.some((surface) => surface.kind === "character")) return;
-    panels.open(botChatThreadRef, "character");
-  }, [botChatThreadRef]);
-  const closeRightPanelForBot =
-    botChat !== null && (characterLayout || botChrome.inspector) ? activeThreadRef : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps Character Mode and BotInspector from leaving ChatRightPanel open in a 3-column layout
+  // A bot chat is only the conversation. The character side panel and its toggle stay closed.
+  const closeRightPanelForBot = botChat !== null ? activeThreadRef : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes a side panel a bot chat used to open beside the conversation
   useEffect(() => {
     if (closeRightPanelForBot === null) return;
     const panels = useRightPanelStore.getState();
@@ -3587,18 +3574,6 @@ export default function ChatView(props: ChatViewProps) {
     });
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- resubscribes when this bot's thread changes; the composer ref is read when the request arrives
   }, [botChat?.threadId, embedded, scheduleComposerFocusStable]);
-  // In a narrow window the panel is a sheet over the chat and composer, so the bot chat starts
-  // with it closed; the panel toggle still opens it.
-  const narrowBotChatThreadRef =
-    botChat !== null && shouldUsePlanSidebarSheet ? activeThreadRef : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the character sheet when a bot chat shows in a narrow window
-  useEffect(() => {
-    if (narrowBotChatThreadRef === null) return;
-    const panels = useRightPanelStore.getState();
-    const current = selectThreadRightPanelState(panels.byThreadKey, narrowBotChatThreadRef);
-    const active = current.surfaces.find((surface) => surface.id === current.activeSurfaceId);
-    if (current.isOpen && active?.kind === "character") panels.close(narrowBotChatThreadRef);
-  }, [narrowBotChatThreadRef]);
   // Words heard in bot voice mode go out as their own message; the typed draft is left alone.
   const sendVoiceText = (text: string) => {
     const sendContext = composerRef.current?.getSendContext();
@@ -3972,7 +3947,7 @@ export default function ChatView(props: ChatViewProps) {
       }}
     />
   ) : null;
-  const hideRightPanelForBot = botChat !== null && (botChrome.inspector || characterLayout);
+  const hideRightPanelForBot = botChat !== null;
   const toggleBotAwareRightPanel = () => {
     if (botChat !== null) closeBotInspector();
     toggleRightPanelStable();
@@ -3999,11 +3974,10 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
-      // A bot chat has no workspace details or terminal; its panel holds the character.
-      // Character Mode swaps the main area instead, so it needs no right-panel icon.
+      // A bot chat is the conversation only: no details, terminal, or side panel.
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar && botChat === null}
       showTerminalControl={botChat === null}
-      showRightPanelControl={!characterLayout}
+      showRightPanelControl={botChat === null}
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;

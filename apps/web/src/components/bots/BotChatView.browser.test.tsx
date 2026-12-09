@@ -144,18 +144,14 @@ it("shows a bot's thread as a chat beside its character, and a normal thread as 
   // The workspace details card and its toggle belong to normal threads.
   expect(page.getByText("Add project script").query()).toBeNull();
   expect(page.getByRole("button", { name: "Toggle thread details panel" }).query()).toBeNull();
-  // The character opens as a right-panel tab beside the chat.
-  await expect.element(page.getByRole("region", { name: "Lumi's character" })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Character", exact: true })).toBeVisible();
+  // A bot chat has no side panel beside the conversation, and no control that opens one.
+  expect(page.getByRole("region", { name: "Lumi's character" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "Character", exact: true }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "Toggle right panel" }).query()).toBeNull();
 
-  // Opening the inspector closes the character right panel so both never form 3 columns.
   await page.getByRole("button", { name: "Lumi", exact: true }).click();
   await expect.element(page.getByRole("complementary", { name: "Lumi" })).toBeVisible();
   expect(page.getByRole("region", { name: "Lumi's character" }).query()).toBeNull();
-  // Toggling the right panel closes the inspector and restores the character panel.
-  await page.getByRole("button", { name: "Toggle right panel" }).click();
-  expect(page.getByRole("complementary", { name: "Lumi" }).query()).toBeNull();
-  await expect.element(page.getByRole("region", { name: "Lumi's character" })).toBeVisible();
 
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${normal.id}` as never });
   await expect.element(page.getByText("Answer 0 for plain-thread.")).toBeVisible();
