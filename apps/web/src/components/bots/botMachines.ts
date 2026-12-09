@@ -20,6 +20,8 @@ export type BotEndpoint =
   | { readonly kind: "bot"; readonly handle: string }
   | { readonly kind: "connectors"; readonly handle: string }
   | { readonly kind: "email"; readonly handle: string }
+  | { readonly kind: "connector-connect"; readonly handle: string; readonly connectorId: string }
+  | { readonly kind: "connector-disconnect"; readonly handle: string; readonly connectorId: string }
   | { readonly kind: "actions"; readonly handle: string; readonly threadId: string }
   | { readonly kind: "action-send"; readonly handle: string; readonly actionId: string }
   | { readonly kind: "action-decline"; readonly handle: string; readonly actionId: string }

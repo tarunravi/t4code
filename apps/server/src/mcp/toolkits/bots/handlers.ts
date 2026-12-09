@@ -1,4 +1,4 @@
-import { parseEmailDraft } from "@t3tools/bots/connectorActions";
+import { parseEmailDraft, parseStripeRefundDraft } from "@t3tools/bots/connectorActions";
 import { parseConnectorWrite, presentConnectors } from "@t3tools/bots/connectors";
 import { parseBotSettingsPatch, parseNewBotInput } from "@t3tools/bots/settings";
 import { OrchestratorMcpFailure, RunId, ThreadId } from "@t3tools/contracts";
@@ -9,6 +9,20 @@ import * as BotMessaging from "../../../bots/BotMessaging.ts";
 import * as BotRuntime from "../../../bots/BotRuntime.ts";
 import * as BotStore from "../../../bots/BotStore.ts";
 import * as BotTurnContext from "../../../bots/BotTurnContext.ts";
+import {
+  cloudflareListDnsRecords,
+  cloudflareListWorkers,
+  cloudflareListZones,
+  listGmailMessages,
+  readAllBuiltinConnectorStatus,
+  readGmailMessage,
+  revenueCatGetOverview,
+  revenueCatGetSubscriber,
+  stripeGetBalance,
+  stripeListCharges,
+  stripeListCustomers,
+  tailscaleListDevices,
+} from "../../../bots/connectorClients.ts";
 import { presentBot } from "../../../bots/http.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -375,16 +389,59 @@ const handlers = {
         {
           name: input.name,
           ...(input.description === undefined ? {} : { description: input.description }),
+          ...(input.transport === undefined ? {} : { transport: input.transport }),
+          ...(input.endpointUrl === undefined ? {} : { endpointUrl: input.endpointUrl }),
+          ...(input.command === undefined ? {} : { command: input.command }),
+          ...(input.headerName === undefined ? {} : { headerName: input.headerName }),
           ...(input.connected === undefined ? {} : { connected: input.connected }),
         },
         existing,
       );
       if (!parsed.ok) return yield* fail("invalid_request", parsed.error);
       yield* store.saveConnector(bot.id, parsed.row).pipe(Effect.mapError(storeFailure));
+      const builtinStatus = yield* readAllBuiltinConnectorStatus();
       const connectors = presentConnectors(
         yield* store.listConnectors(bot.id).pipe(Effect.mapError(storeFailure)),
+        builtinStatus,
       );
       return { connectors };
+    }),
+  ),
+  email_list: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      return yield* listGmailMessages({
+        ...(input.query === undefined ? {} : { query: input.query }),
+        ...(input.maxResults === undefined ? {} : { maxResults: input.maxResults }),
+        ...(input.labelIds === undefined ? {} : { labelIds: input.labelIds }),
+      }).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+    }),
+  ),
+  email_search: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      return yield* listGmailMessages({
+        query: input.query,
+        ...(input.maxResults === undefined ? {} : { maxResults: input.maxResults }),
+      }).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+    }),
+  ),
+  email_read: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      return yield* readGmailMessage(input.messageId).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
     }),
   ),
   email_send: McpToolAccess.reads((input) =>
@@ -413,6 +470,143 @@ const handlers = {
         message:
           "The draft is in the chat. It sends only when the user clicks Send email. You cannot send it.",
       };
+    }),
+  ),
+  stripe_balance: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const balance = yield* stripeGetBalance().pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { balance };
+    }),
+  ),
+  stripe_customers: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const customers = yield* stripeListCustomers({
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+        ...(input.email === undefined ? {} : { email: input.email }),
+      }).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { customers };
+    }),
+  ),
+  stripe_charges: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const charges = yield* stripeListCharges({
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+        ...(input.customer === undefined ? {} : { customer: input.customer }),
+      }).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { charges };
+    }),
+  ),
+  stripe_refund: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const draft = parseStripeRefundDraft(input);
+      if (!draft.ok) return yield* fail("invalid_request", draft.error);
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const threadId = scope.thread?.threadId;
+      if (threadId === undefined) {
+        return yield* fail("invalid_request", "Propose a Stripe refund from the bot's chat.");
+      }
+      const store = yield* BotStore.BotStore;
+      const bot = yield* store.findByThread(threadId).pipe(Effect.mapError(storeFailure));
+      if (bot === null) {
+        return yield* fail("invalid_request", "Propose a Stripe refund from the bot's chat.");
+      }
+      const proposed = yield* store
+        .proposeStripeRefund(bot.id, threadId, draft.draft)
+        .pipe(Effect.mapError(storeFailure));
+      return {
+        status: "pending" as const,
+        actionId: proposed.id,
+        message:
+          "The Stripe refund proposal is saved pending human approval. You cannot execute refunds directly.",
+      };
+    }),
+  ),
+  revenuecat_overview: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const overview = yield* revenueCatGetOverview().pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { overview };
+    }),
+  ),
+  revenuecat_subscriber: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const subscriber = yield* revenueCatGetSubscriber(input.customerId).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { subscriber };
+    }),
+  ),
+  tailscale_devices: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const devices = yield* tailscaleListDevices().pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { devices };
+    }),
+  ),
+  cloudflare_zones: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const zones = yield* cloudflareListZones(
+        input.name === undefined ? {} : { name: input.name },
+      ).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { zones };
+    }),
+  ),
+  cloudflare_dns_records: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const records = yield* cloudflareListDnsRecords({
+        zoneId: input.zoneId,
+        ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.type === undefined ? {} : { type: input.type }),
+      }).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { records };
+    }),
+  ),
+  cloudflare_workers: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      yield* readCaller();
+      const workers = yield* cloudflareListWorkers().pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
+      return { workers };
     }),
   ),
   t3_bot_update: McpToolAccess.writesEnvironment(({ bot: target, ...patch }) =>

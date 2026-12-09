@@ -11,13 +11,23 @@ import {
   type BotComputerToolError,
 } from "@t3tools/bots/computer";
 import {
+  CONNECTOR_SECRETS,
   EMAIL_OAUTH_CLIENT_SECRETS,
   EMAIL_SIGN_IN_EXPIRED,
+  connectorIdForName,
+  customConnectorSecretName,
   emailCallbackCode,
   emailOAuthClient,
   emailProviderOf,
   emailTokenRequest,
+  isBuiltinConnectorId,
+  isLoopbackRedirectUri,
+  parseCloudflareConnectInput,
   parseConnectorWrite,
+  parseCustomConnectorConnectInput,
+  parseRevenueCatConnectInput,
+  parseStripeConnectInput,
+  parseTailscaleConnectInput,
   presentConnectors,
   readEmailCallback,
   readEmailTokenResponse,
@@ -59,7 +69,20 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BotAvatarFiles from "./BotAvatarFiles.ts";
+import {
+  disconnectBuiltinConnector,
+  fetchGmailProfileEmail,
+  readAllBuiltinConnectorStatus,
+  readConnectorSecret,
+  removeCustomConnectorSecret,
+  verifyAndConnectCloudflare,
+  verifyAndConnectRevenueCat,
+  verifyAndConnectStripe,
+  verifyAndConnectTailscale,
+  writeConnectorSecret,
+} from "./connectorClients.ts";
 import { commitEmailAction } from "./emailAction.ts";
+import { startEphemeralGmailLoopback } from "./gmailOAuthLoopback.ts";
 import { deliverGmailDraft } from "./gmailSend.ts";
 import * as BotRuntime from "./BotRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -227,6 +250,8 @@ const handle = Effect.gen(function* () {
     route.kind === "transcribe" ||
     route.kind === "avatar-error" ||
     route.kind === "email-connect" ||
+    route.kind === "connector-connect" ||
+    route.kind === "connector-disconnect" ||
     route.kind === "action-send" ||
     route.kind === "action-decline"
   ) {
@@ -652,22 +677,16 @@ const reportAvatarError = Effect.fn("BotHttp.reportAvatarError")(function* (
   return HttpServerResponse.empty({ status: 204, headers: NO_STORE });
 });
 
-const readSecret = Effect.fn("BotHttp.readSecret")(function* (name: string) {
-  const secrets = yield* ServerSecretStore.ServerSecretStore;
-  const value = yield* secrets.get(name).pipe(Effect.orElseSucceed(() => Option.none()));
-  return Option.isNone(value) || value.value.byteLength === 0
-    ? null
-    : new TextDecoder().decode(value.value);
-});
+const readSecret = readConnectorSecret;
 
-/** Gmail counts as connected once the server holds the refresh token from a finished sign-in. */
+/** Every built-in connector counts as connected ONLY when verified secrets exist in ServerSecretStore. */
 const connectorsResponse = Effect.fn("BotHttp.connectorsResponse")(function* (
   bot: BotStore.StoredBot,
 ) {
   const store = yield* BotStore.BotStore;
-  const granted = (yield* readSecret(EMAIL_OAUTH_CLIENT_SECRETS.gmail.refreshToken)) !== null;
+  const builtinStatus = yield* readAllBuiltinConnectorStatus();
   return yield* HttpServerResponse.json(
-    { connectors: presentConnectors(yield* store.listConnectors(bot.id), granted) },
+    { connectors: presentConnectors(yield* store.listConnectors(bot.id), builtinStatus) },
     { headers: NO_STORE },
   );
 });
@@ -678,9 +697,10 @@ interface PendingEmailSignIn {
   readonly codeVerifier: string;
   readonly redirectUri: string;
   readonly expiresAt: number;
+  readonly closeLoopback?: () => void;
 }
 
-// Google's codes last minutes, and the desktop listener gives up after five.
+// Google's codes last minutes, and the loopback listener gives up after five.
 const EMAIL_SIGN_IN_LIFETIME_MS = 10 * 60_000;
 const MAX_PENDING_EMAIL_SIGN_INS = 16;
 const pendingEmailSignIns = new Map<string, PendingEmailSignIn>();
@@ -688,69 +708,42 @@ const pendingEmailSignIns = new Map<string, PendingEmailSignIn>();
 const emailFailureResponse = (failure: EmailConnectFailure, status = 400) =>
   HttpServerResponse.json(failure, { status, headers: NO_STORE });
 
-/** PKCE: the verifier stays here, keyed by `state`. Google sees only its S256 challenge. */
-const startGmailSignIn = Effect.fn("BotHttp.startGmailSignIn")(function* (
-  bot: BotStore.StoredBot,
-  provider: EmailProviderId,
-  client: EmailOAuthClient,
-) {
-  const now = yield* Clock.currentTimeMillis;
-  for (const [state, entry] of pendingEmailSignIns) {
-    if (entry.expiresAt <= now) pendingEmailSignIns.delete(state);
-  }
-  while (pendingEmailSignIns.size >= MAX_PENDING_EMAIL_SIGN_INS) {
-    pendingEmailSignIns.delete(pendingEmailSignIns.keys().next().value!);
-  }
-  const state = Base64Url.encode(SecureRandom.randomBytesUnsafe(32));
-  const codeVerifier = Base64Url.encode(SecureRandom.randomBytesUnsafe(48));
-  const digest = yield* Digest.Digest;
-  const codeChallenge = Base64Url.encode(
-    yield* digest.digest(Digest.sha256, new TextEncoder().encode(codeVerifier)),
-  );
-  pendingEmailSignIns.set(state, {
-    botId: bot.id,
-    provider,
-    codeVerifier,
-    redirectUri: client.redirectUri,
-    expiresAt: now + EMAIL_SIGN_IN_LIFETIME_MS,
-  });
-  return yield* HttpServerResponse.json(
-    startEmailConnect(provider, client, { state, codeChallenge }),
-    { headers: NO_STORE },
-  );
-}, Effect.provide(Digest.layerWebCrypto));
-
 /**
- * Exchanges the code the desktop's loopback listener received for a refresh token, with the
- * client secret, and stores the token. Neither the code nor a secret is logged or returned.
+ * Exchanges Google's code for a refresh token, reads the connected Gmail address, and persists
+ * everything in ServerSecretStore. Used by both desktop callback POST and server-side loopback.
  */
-const finishGmailSignIn = Effect.fn("BotHttp.finishGmailSignIn")(function* (
+const completeGmailSignIn = Effect.fn("BotHttp.completeGmailSignIn")(function* (
   bot: BotStore.StoredBot,
   provider: EmailProviderId,
   client: EmailOAuthClient,
   callbackUrl: unknown,
-) {
+  closePendingLoopback = true,
+): Effect.fn.Return<
+  { readonly status: number; readonly body: EmailConnectCompleted | EmailConnectFailure },
+  never,
+  HttpClient.HttpClient | ServerSecretStore.ServerSecretStore
+> {
   const callback = readEmailCallback(callbackUrl);
-  if (!callback.ok) return yield* emailFailureResponse(callback);
+  if (!callback.ok) return { status: 400, body: callback };
   const pending = pendingEmailSignIns.get(callback.state);
   pendingEmailSignIns.delete(callback.state);
+  if (closePendingLoopback) pending?.closeLoopback?.();
   if (
     pending === undefined ||
     pending.botId !== bot.id ||
     pending.provider !== provider ||
     pending.expiresAt <= (yield* Clock.currentTimeMillis)
   ) {
-    return yield* emailFailureResponse({
-      ok: false,
-      connected: false,
-      error: EMAIL_SIGN_IN_EXPIRED,
-    });
+    return {
+      status: 400,
+      body: { ok: false, connected: false, error: EMAIL_SIGN_IN_EXPIRED },
+    };
   }
   const code = emailCallbackCode(callback.url, pending.redirectUri);
-  if (!code.ok) return yield* emailFailureResponse(code);
+  if (!code.ok) return { status: 400, body: code };
   const exchange = emailTokenRequest(
     provider,
-    { ...client, redirectUri: pending.redirectUri },
+    { ...client, redirectUri: code.redirectUri },
     code.code,
     pending.codeVerifier,
   );
@@ -775,39 +768,288 @@ const finishGmailSignIn = Effect.fn("BotHttp.finishGmailSignIn")(function* (
       Effect.orElseSucceed(() => null),
     );
   if (answer === null) {
-    return yield* emailFailureResponse(
-      {
+    return {
+      status: 502,
+      body: {
         ok: false,
         connected: false,
         error: "Google's token endpoint did not answer. The mailbox stays disconnected.",
       },
-      502,
-    );
+    };
   }
   const token = readEmailTokenResponse(answer.status, answer.json);
-  if (!token.ok) return yield* emailFailureResponse(token);
-  const secrets = yield* ServerSecretStore.ServerSecretStore;
-  const saved = yield* secrets
-    .set(
-      EMAIL_OAUTH_CLIENT_SECRETS[provider].refreshToken,
-      new TextEncoder().encode(token.refreshToken),
-    )
-    .pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
-    );
+  if (!token.ok) return { status: 400, body: token };
+  const saved = yield* writeConnectorSecret(
+    EMAIL_OAUTH_CLIENT_SECRETS[provider].refreshToken,
+    token.refreshToken,
+  );
   if (!saved) {
-    return yield* emailFailureResponse(
-      {
+    return {
+      status: 500,
+      body: {
         ok: false,
         connected: false,
         error: "The Gmail grant was not saved. The mailbox stays disconnected.",
       },
-      500,
+    };
+  }
+  const email =
+    token.accessToken !== null ? yield* fetchGmailProfileEmail(token.accessToken) : null;
+  if (email !== null) {
+    yield* writeConnectorSecret(CONNECTOR_SECRETS.email.accountEmail, email);
+  }
+  if (token.scopes.length > 0) {
+    yield* writeConnectorSecret(CONNECTOR_SECRETS.email.scopes, token.scopes.join(" "));
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      connected: true,
+      email,
+      scopes: [...token.scopes],
+    },
+  };
+});
+
+/** PKCE: the verifier stays here, keyed by `state`. Google sees only its S256 challenge. */
+const startGmailSignIn = Effect.fn("BotHttp.startGmailSignIn")(function* (
+  bot: BotStore.StoredBot,
+  provider: EmailProviderId,
+  client: EmailOAuthClient,
+  loopbackMode: "desktop" | "server" = "desktop",
+) {
+  const now = yield* Clock.currentTimeMillis;
+  for (const [state, entry] of pendingEmailSignIns) {
+    if (entry.expiresAt <= now) {
+      entry.closeLoopback?.();
+      pendingEmailSignIns.delete(state);
+    }
+  }
+  while (pendingEmailSignIns.size >= MAX_PENDING_EMAIL_SIGN_INS) {
+    const oldestKey = pendingEmailSignIns.keys().next().value!;
+    pendingEmailSignIns.get(oldestKey)?.closeLoopback?.();
+    pendingEmailSignIns.delete(oldestKey);
+  }
+  const state = Base64Url.encode(SecureRandom.randomBytesUnsafe(32));
+  const codeVerifier = Base64Url.encode(SecureRandom.randomBytesUnsafe(48));
+  const digest = yield* Digest.Digest;
+  const codeChallenge = Base64Url.encode(
+    yield* digest.digest(Digest.sha256, new TextEncoder().encode(codeVerifier)),
+  );
+
+  // For desktop loopback clients, always send bare loopback or ephemeral port so occupied
+  // hardcoded ports (e.g. 8765) can never break sign-in.
+  let effectiveRedirectUri = client.redirectUri;
+  let closeLoopback: (() => void) | undefined;
+
+  if (loopbackMode === "server" && isLoopbackRedirectUri(client.redirectUri)) {
+    const services = yield* Effect.context<
+      HttpClient.HttpClient | ServerSecretStore.ServerSecretStore
+    >();
+    const loopback = yield* Effect.tryPromise({
+      try: () =>
+        startEphemeralGmailLoopback({
+          state,
+          onCallback: async (callbackUrl) => {
+            const outcome = await Effect.runPromiseWith(services)(
+              completeGmailSignIn(bot, provider, client, callbackUrl, false),
+            );
+            return outcome.body.ok
+              ? { ok: true, message: "Gmail connected." }
+              : { ok: false, message: outcome.body.error };
+          },
+        }),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (loopback === null) {
+      return yield* emailFailureResponse(
+        {
+          ok: false,
+          connected: false,
+          error:
+            "Could not open a local 127.0.0.1 callback port on this server. The mailbox stays disconnected.",
+        },
+        500,
+      );
+    }
+    effectiveRedirectUri = loopback.redirectUri;
+    closeLoopback = loopback.close;
+  }
+
+  pendingEmailSignIns.set(state, {
+    botId: bot.id,
+    provider,
+    codeVerifier,
+    redirectUri: effectiveRedirectUri,
+    expiresAt: now + EMAIL_SIGN_IN_LIFETIME_MS,
+    ...(closeLoopback === undefined ? {} : { closeLoopback }),
+  });
+  return yield* HttpServerResponse.json(
+    startEmailConnect(
+      provider,
+      { ...client, redirectUri: effectiveRedirectUri },
+      { state, codeChallenge },
+      loopbackMode,
+    ),
+    { headers: NO_STORE },
+  );
+}, Effect.provide(Digest.layerWebCrypto));
+
+/**
+ * Exchanges the code the desktop's loopback listener received for a refresh token, with the
+ * client secret, and stores the token. Neither the code nor a secret is logged or returned.
+ */
+const finishGmailSignIn = Effect.fn("BotHttp.finishGmailSignIn")(function* (
+  bot: BotStore.StoredBot,
+  provider: EmailProviderId,
+  client: EmailOAuthClient,
+  callbackUrl: unknown,
+) {
+  const outcome = yield* completeGmailSignIn(bot, provider, client, callbackUrl);
+  return yield* HttpServerResponse.json(outcome.body, {
+    status: outcome.status,
+    headers: NO_STORE,
+  });
+});
+
+/** Validates credentials against the upstream API, stores secrets in ServerSecretStore only. */
+const connectBotConnector = Effect.fn("BotHttp.connectBotConnector")(function* (
+  bot: BotStore.StoredBot,
+  connectorId: string,
+  body: unknown,
+) {
+  const store = yield* BotStore.BotStore;
+  const fail = (error: string, status = 400) =>
+    HttpServerResponse.json({ ok: false, connected: false, error }, { status, headers: NO_STORE });
+
+  if (connectorId === "stripe") {
+    const parsed = parseStripeConnectInput(body);
+    if (!parsed.ok) return yield* fail(parsed.error);
+    const result = yield* verifyAndConnectStripe(parsed.value);
+    if (!result.ok) return yield* fail(result.error, result.status);
+    const builtinStatus = yield* readAllBuiltinConnectorStatus();
+    return yield* HttpServerResponse.json(
+      {
+        ok: true,
+        connected: true,
+        account: result.account,
+        connectors: presentConnectors(yield* store.listConnectors(bot.id), builtinStatus),
+      },
+      { headers: NO_STORE },
     );
   }
-  const completed: EmailConnectCompleted = { ok: true, connected: true };
-  return yield* HttpServerResponse.json(completed, { headers: NO_STORE });
+  if (connectorId === "revenuecat") {
+    const parsed = parseRevenueCatConnectInput(body);
+    if (!parsed.ok) return yield* fail(parsed.error);
+    const result = yield* verifyAndConnectRevenueCat(parsed.value);
+    if (!result.ok) return yield* fail(result.error, result.status);
+    const builtinStatus = yield* readAllBuiltinConnectorStatus();
+    return yield* HttpServerResponse.json(
+      {
+        ok: true,
+        connected: true,
+        account: result.account,
+        connectors: presentConnectors(yield* store.listConnectors(bot.id), builtinStatus),
+      },
+      { headers: NO_STORE },
+    );
+  }
+  if (connectorId === "tailscale") {
+    const parsed = parseTailscaleConnectInput(body);
+    if (!parsed.ok) return yield* fail(parsed.error);
+    const result = yield* verifyAndConnectTailscale(parsed.value);
+    if (!result.ok) return yield* fail(result.error, result.status);
+    const builtinStatus = yield* readAllBuiltinConnectorStatus();
+    return yield* HttpServerResponse.json(
+      {
+        ok: true,
+        connected: true,
+        account: result.account,
+        connectors: presentConnectors(yield* store.listConnectors(bot.id), builtinStatus),
+      },
+      { headers: NO_STORE },
+    );
+  }
+  if (connectorId === "cloudflare") {
+    const parsed = parseCloudflareConnectInput(body);
+    if (!parsed.ok) return yield* fail(parsed.error);
+    const result = yield* verifyAndConnectCloudflare(parsed.value);
+    if (!result.ok) return yield* fail(result.error, result.status);
+    const builtinStatus = yield* readAllBuiltinConnectorStatus();
+    return yield* HttpServerResponse.json(
+      {
+        ok: true,
+        connected: true,
+        account: result.account,
+        connectors: presentConnectors(yield* store.listConnectors(bot.id), builtinStatus),
+      },
+      { headers: NO_STORE },
+    );
+  }
+  if (connectorId === "custom") {
+    const parsed = parseCustomConnectorConnectInput(body);
+    if (!parsed.ok) return yield* fail(parsed.error);
+    const existing = yield* store.listConnectors(bot.id);
+    const prior = existing.find(
+      (row) =>
+        row.kind === "custom" && row.name.trim().toLowerCase() === parsed.value.name.toLowerCase(),
+    );
+    const taken = new Set(existing.map((row) => row.id));
+    const id = prior?.id ?? connectorIdForName(parsed.value.name, taken);
+    if (parsed.value.secretValue !== null) {
+      const saved = yield* writeConnectorSecret(
+        customConnectorSecretName(id),
+        parsed.value.secretValue,
+      );
+      if (!saved) return yield* fail("Could not save connector secret in the secret store.", 500);
+    }
+    const row = {
+      id,
+      name: parsed.value.name,
+      description: parsed.value.description,
+      kind: "custom" as const,
+      connected: true,
+      transport: parsed.value.transport,
+      ...(parsed.value.endpointUrl !== null ? { endpointUrl: parsed.value.endpointUrl } : {}),
+      ...(parsed.value.command !== null ? { command: parsed.value.command } : {}),
+      ...(parsed.value.headerName !== null ? { headerName: parsed.value.headerName } : {}),
+      hasSecret: parsed.value.secretValue !== null || prior?.hasSecret === true,
+    };
+    yield* store.saveConnector(bot.id, row);
+    const builtinStatus = yield* readAllBuiltinConnectorStatus();
+    return yield* HttpServerResponse.json(
+      {
+        ok: true,
+        connected: true,
+        connector: row,
+        connectors: presentConnectors(yield* store.listConnectors(bot.id), builtinStatus),
+      },
+      { headers: NO_STORE },
+    );
+  }
+  return yield* fail("Unknown connector.");
+});
+
+const disconnectBotConnector = Effect.fn("BotHttp.disconnectBotConnector")(function* (
+  bot: BotStore.StoredBot,
+  connectorId: string,
+) {
+  const store = yield* BotStore.BotStore;
+  if (isBuiltinConnectorId(connectorId)) {
+    yield* disconnectBuiltinConnector(connectorId);
+  } else {
+    yield* removeCustomConnectorSecret(connectorId);
+    yield* store.deleteConnector(bot.id, connectorId);
+  }
+  const builtinStatus = yield* readAllBuiltinConnectorStatus();
+  return yield* HttpServerResponse.json(
+    {
+      ok: true,
+      connectors: presentConnectors(yield* store.listConnectors(bot.id), builtinStatus),
+    },
+    { headers: NO_STORE },
+  );
 });
 
 const COMPUTER_POST_ACTIONS = new Set([
@@ -891,11 +1133,32 @@ const createThread = Effect.gen(function* () {
     if (!ready.ok) {
       return yield* HttpServerResponse.json(ready, { status: 400, headers: NO_STORE });
     }
-    const callbackUrl = (body as Record<string, unknown>).callbackUrl;
+    const record = body as Record<string, unknown>;
+    const callbackUrl = record.callbackUrl;
+    const loopbackMode = record.loopback === "server" ? "server" : "desktop";
     // The authorization URL is not a grant. Only a refresh token from the callback connects.
     return yield* callbackUrl === undefined
-      ? startGmailSignIn(bot, requested.provider, ready.client)
+      ? startGmailSignIn(bot, requested.provider, ready.client, loopbackMode)
       : finishGmailSignIn(bot, requested.provider, ready.client, callbackUrl);
+  }
+  if (route?.kind === "connector-connect") {
+    if (!session.value.scopes.includes(AuthSettingsWriteScope)) return unauthorized;
+    const store = yield* BotStore.BotStore;
+    const bot = yield* store.getByHandle(route.handle);
+    if (bot === null) {
+      return HttpServerResponse.text("Not Found", { status: 404, headers: NO_STORE });
+    }
+    const body = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
+    return yield* connectBotConnector(bot, route.connectorId, body);
+  }
+  if (route?.kind === "connector-disconnect") {
+    if (!session.value.scopes.includes(AuthSettingsWriteScope)) return unauthorized;
+    const store = yield* BotStore.BotStore;
+    const bot = yield* store.getByHandle(route.handle);
+    if (bot === null) {
+      return HttpServerResponse.text("Not Found", { status: 404, headers: NO_STORE });
+    }
+    return yield* disconnectBotConnector(bot, route.connectorId);
   }
   if (route?.kind === "connectors") {
     if (!session.value.scopes.includes(AuthSettingsWriteScope)) return unauthorized;

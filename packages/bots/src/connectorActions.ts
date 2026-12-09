@@ -4,7 +4,57 @@ import * as Schema from "effect/Schema";
  * A connector side effect. An agent tool may only propose one. The server
  * performs it when the user clicks the button, and no tool parameter can skip that.
  */
-export const GATED_CONNECTOR_ACTIONS = [{ connector: "email", action: "send" }] as const;
+export const GATED_CONNECTOR_ACTIONS = [
+  { connector: "email", action: "send" },
+  { connector: "stripe", action: "refund" },
+] as const;
+
+export interface StripeRefundDraft {
+  readonly chargeId: string;
+  readonly amountCents: number | null;
+  readonly reason: "duplicate" | "fraudulent" | "requested_by_customer" | null;
+}
+
+export type StripeRefundDraftResult =
+  | { readonly ok: true; readonly draft: StripeRefundDraft }
+  | { readonly ok: false; readonly error: string };
+
+const STRIPE_REFUND_REASONS = new Set(["duplicate", "fraudulent", "requested_by_customer"]);
+
+/** A Stripe refund a bot may propose. The server executes it only on explicit human approval. */
+export function parseStripeRefundDraft(value: unknown): StripeRefundDraftResult {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { ok: false, error: "The Stripe refund request is missing." };
+  }
+  const record = value as Record<string, unknown>;
+  const chargeId = typeof record.chargeId === "string" ? record.chargeId.trim() : "";
+  if (!/^(?:ch|py)_[A-Za-z0-9]+$/u.test(chargeId)) {
+    return { ok: false, error: "chargeId must be a valid Stripe charge id (ch_... or py_...)." };
+  }
+  let amountCents: number | null = null;
+  if (record.amountCents !== undefined && record.amountCents !== null) {
+    if (
+      typeof record.amountCents !== "number" ||
+      !Number.isInteger(record.amountCents) ||
+      record.amountCents <= 0 ||
+      record.amountCents > 100_000_000
+    ) {
+      return { ok: false, error: "amountCents must be a positive integer." };
+    }
+    amountCents = record.amountCents;
+  }
+  let reason: StripeRefundDraft["reason"] = null;
+  if (record.reason !== undefined && record.reason !== null && record.reason !== "") {
+    if (typeof record.reason !== "string" || !STRIPE_REFUND_REASONS.has(record.reason)) {
+      return {
+        ok: false,
+        error: "reason must be duplicate, fraudulent, or requested_by_customer.",
+      };
+    }
+    reason = record.reason as StripeRefundDraft["reason"];
+  }
+  return { ok: true, draft: { chargeId, amountCents, reason } };
+}
 
 const ADDRESS =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/iu;

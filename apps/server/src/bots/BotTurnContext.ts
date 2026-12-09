@@ -101,7 +101,8 @@ const make = Effect.gen(function* () {
         ? "To see bots on this or linked machines, use `t3_bot_list` (and `t3_environment_links`). To message a bot on another machine, use `t3_bot_send` with its `environmentId`."
         : `To ask a bot here, use \`message_bot\`; its reply comes back in your turn. Local bots: ${others.join(", ")}. Use \`t3_bot_list\` (and \`t3_environment_links\`) to see bots on linked machines, and \`t3_bot_send\` with \`environmentId\` to message them.`,
       "When the user asks for a durable new bot, create it with `t3_bot_create`; it returns the bot id, handle, threadId and projectId. Do not create bots speculatively.",
-      "To send email, call `email_send`. That only saves a draft. You cannot send it. The user sends it with the Send email button.",
+      "To read or search Gmail use `email_list`, `email_search`, and `email_read`. To send email, call `email_send`. That only saves a draft. You cannot send it. The user sends it with the Send email button.",
+      "Connected integrations expose read tools (`stripe_balance`, `stripe_customers`, `stripe_charges`, `revenuecat_overview`, `revenuecat_subscriber`, `tailscale_devices`, `cloudflare_zones`, `cloudflare_dns_records`, `cloudflare_workers`). Mutating actions like `stripe_refund` only save a pending approval request. Use `t3_bot_add_connector` to configure custom connectors (never ask the user to paste secrets in chat; secrets go in the Connectors setup form).",
       "A message another bot's thread sent you came through `message_bot`: your final reply goes back to that bot.",
     ]
       .filter((part) => part !== null)

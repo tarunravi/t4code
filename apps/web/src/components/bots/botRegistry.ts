@@ -129,6 +129,16 @@ const botHttpCommand = createEnvironmentCommand(connectionAtomRuntime, {
           case "email":
             signed.url = urls.connectEmail({ params });
             break;
+          case "connector-connect":
+            signed.url = urls.connectConnector({
+              params: { ...params, connectorId: call.endpoint.connectorId },
+            });
+            break;
+          case "connector-disconnect":
+            signed.url = urls.disconnectConnector({
+              params: { ...params, connectorId: call.endpoint.connectorId },
+            });
+            break;
           case "actions":
             signed.url = urls.connectorActions({
               params,
@@ -425,7 +435,9 @@ function emailConnectFallback(): EmailConnectResponse {
   return {
     ok: false,
     connected: false,
-    error: m(msg`This connection needs a Google or Microsoft app. The mailbox stays disconnected.`),
+    error: m(
+      msg`This connection needs a Google OAuth Desktop app. The mailbox stays disconnected.`,
+    ),
   };
 }
 
@@ -434,6 +446,7 @@ export async function startBotEmailConnect(
   handle: string,
   provider: EmailProviderId,
   environmentId?: EnvironmentId,
+  loopback: "desktop" | "server" = "desktop",
 ): Promise<EmailConnectResponse> {
   const target = resolveEnvironment(handle, environmentId);
   if (target === null) return emailConnectFallback();
@@ -442,7 +455,7 @@ export async function startBotEmailConnect(
       environmentId: target,
       method: "POST",
       endpoint: { kind: "email", handle },
-      body: { provider },
+      body: { provider, loopback },
     });
     const body = result.json as Partial<EmailConnectResponse> | null;
     if (
@@ -450,7 +463,12 @@ export async function startBotEmailConnect(
       body.connected === false &&
       typeof body.authorizationUrl === "string"
     ) {
-      return { ok: true, connected: false, authorizationUrl: body.authorizationUrl };
+      return {
+        ok: true,
+        connected: false,
+        authorizationUrl: body.authorizationUrl,
+        ...(body.loopbackMode !== undefined ? { loopbackMode: body.loopbackMode } : {}),
+      };
     }
     if (body?.ok === false && body.connected === false && typeof body.error === "string") {
       return { ok: false, connected: false, error: body.error };
@@ -463,7 +481,7 @@ export async function startBotEmailConnect(
 
 /**
  * Sends Google's redirect URL, which the desktop received on 127.0.0.1, to the bot's machine.
- * That machine exchanges the code and stores the refresh token; only `connected` comes back.
+ * That machine exchanges the code and stores the refresh token; only `connected` (plus email/scopes) comes back.
  */
 export async function finishBotEmailConnect(
   handle: string,
@@ -487,8 +505,21 @@ export async function finishBotEmailConnect(
       endpoint: { kind: "email", handle },
       body: { provider, callbackUrl },
     });
-    const body = result.json as Partial<{ ok: boolean; connected: boolean; error: string }> | null;
-    if (body?.ok === true && body.connected === true) return { ok: true, connected: true };
+    const body = result.json as Partial<{
+      ok: boolean;
+      connected: boolean;
+      email: string | null;
+      scopes: string[];
+      error: string;
+    }> | null;
+    if (body?.ok === true && body.connected === true) {
+      return {
+        ok: true,
+        connected: true,
+        ...(body.email !== undefined ? { email: body.email } : {}),
+        ...(Array.isArray(body.scopes) ? { scopes: body.scopes } : {}),
+      };
+    }
     if (body?.ok === false && typeof body.error === "string") {
       return { ok: false, connected: false, error: body.error };
     }
@@ -496,6 +527,81 @@ export async function finishBotEmailConnect(
   } catch {
     return failed;
   }
+}
+
+/** Validates credentials against the connector's real API and stores secrets in ServerSecretStore. */
+export async function connectBotConnector(
+  handle: string,
+  connectorId: string,
+  payload: Record<string, unknown>,
+  environmentId?: EnvironmentId,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly account: string | null;
+      readonly connectors: readonly BotConnector[];
+    }
+  | { readonly ok: false; readonly error: string }
+> {
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return { ok: false, error: m(msg`No machine is connected.`) };
+  const result = await connectedBotHttp({
+    environmentId: target,
+    method: "POST",
+    endpoint: { kind: "connector-connect", handle, connectorId },
+    body: payload,
+    timeoutMs: 20_000,
+  });
+  const body = result.json as Partial<{
+    ok: boolean;
+    account: string | null;
+    connectors: BotConnector[];
+    error: string;
+  }> | null;
+  if (!result.ok || body?.ok !== true || !Array.isArray(body.connectors)) {
+    return {
+      ok: false,
+      error: body?.error ?? result.error ?? m(msg`Could not verify and connect.`),
+    };
+  }
+  return {
+    ok: true,
+    account: typeof body.account === "string" ? body.account : null,
+    connectors: presentServerConnectors(body.connectors),
+  };
+}
+
+/** Removes credentials for a built-in connector or deletes a custom connector. */
+export async function disconnectBotConnector(
+  handle: string,
+  connectorId: string,
+  environmentId?: EnvironmentId,
+): Promise<
+  | { readonly ok: true; readonly connectors: readonly BotConnector[] }
+  | { readonly ok: false; readonly error: string }
+> {
+  const target = resolveEnvironment(handle, environmentId);
+  if (target === null) return { ok: false, error: m(msg`No machine is connected.`) };
+  const result = await connectedBotHttp({
+    environmentId: target,
+    method: "POST",
+    endpoint: { kind: "connector-disconnect", handle, connectorId },
+  });
+  const body = result.json as Partial<{
+    ok: boolean;
+    connectors: BotConnector[];
+    error: string;
+  }> | null;
+  if (!result.ok || body?.ok !== true || !Array.isArray(body.connectors)) {
+    return {
+      ok: false,
+      error: body?.error ?? result.error ?? m(msg`Could not disconnect connector.`),
+    };
+  }
+  return {
+    ok: true,
+    connectors: presentServerConnectors(body.connectors),
+  };
 }
 
 /** `POST /api/bots` on the chosen machine. Resolves to the new bot, or an error message. */

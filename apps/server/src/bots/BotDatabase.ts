@@ -144,7 +144,7 @@ const bootstrap = Effect.fn("BotDatabase.bootstrap")(function* (sql: SqlClient.S
       CREATE INDEX IF NOT EXISTS bot_connector_actions_thread
       ON bot_connector_actions (bot_id, thread_id, created_at)
     `;
-  // Enabled connectors for one bot. The row is a flag, never a token or secret.
+  // Enabled connectors for one bot. Never stores tokens or secrets (secrets live in ServerSecretStore).
   yield* sql`
       CREATE TABLE IF NOT EXISTS bot_connectors (
         bot_id TEXT NOT NULL,
@@ -153,9 +153,18 @@ const bootstrap = Effect.fn("BotDatabase.bootstrap")(function* (sql: SqlClient.S
         description TEXT NOT NULL,
         kind TEXT NOT NULL,
         connected INTEGER NOT NULL,
+        config_json TEXT,
         PRIMARY KEY (bot_id, id)
       )
     `;
+  const connectorColumns = new Set(
+    (yield* sql<{ readonly name: string }>`PRAGMA table_info(bot_connectors)`).map(
+      (column) => column.name,
+    ),
+  );
+  if (!connectorColumns.has("config_json")) {
+    yield* sql.unsafe(`ALTER TABLE bot_connectors ADD COLUMN config_json TEXT`);
+  }
 });
 
 const bootstrapped = Layer.effect(

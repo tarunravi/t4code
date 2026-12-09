@@ -91,6 +91,11 @@ export function EmailActionCards(props: {
               <p className="text-muted-foreground">
                 {gt`To`} {to}
               </p>
+              {action.cc.length > 0 ? (
+                <p className="text-muted-foreground">
+                  {gt`Cc`} {action.cc.join(", ")}
+                </p>
+              ) : null}
               <p className="whitespace-pre-wrap">{action.body}</p>
               {action.error === null ? null : (
                 <p className="text-destructive" data-email-action-error>

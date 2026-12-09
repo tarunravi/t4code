@@ -199,8 +199,16 @@ describe("bot store", () => {
           connected: true,
         });
         const listed = presentConnectors(yield* store.listConnectors(bot.id));
-        assert.strictEqual(listed.find((connector) => connector.id === "stripe")?.connected, true);
+        // Built-in connectors never show connected from a stored boolean row; only verified secret-store status connects them.
+        assert.strictEqual(listed.find((connector) => connector.id === "stripe")?.connected, false);
         assert.strictEqual(listed.find((connector) => connector.id === "email")?.connected, false);
+        const verified = presentConnectors(yield* store.listConnectors(bot.id), {
+          stripe: { connected: true, account: "Test" },
+        });
+        assert.strictEqual(
+          verified.find((connector) => connector.id === "stripe")?.connected,
+          true,
+        );
         assert.deepStrictEqual(
           listed.find((connector) => connector.id === "notion"),
           {

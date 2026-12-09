@@ -6,10 +6,20 @@ export interface LoopbackAuthRequest {
   readonly authorizationUrl: string;
   readonly redirectUri: string;
   readonly state: string;
+  /** Port to bind on 127.0.0.1. `0` asks the OS for a guaranteed-free ephemeral port. */
   readonly port: number;
   /** Throws unless the browser's request is this sign-in's answer. */
   readonly callbackUrl: (value: string) => URL;
   readonly bindError: (code: string | undefined) => string;
+  /**
+   * Optional hook run once `server.listen` succeeds (e.g. for `port: 0` ephemeral loopback).
+   * Returns the updated authorization URL, redirect URI, and callback validator bound to the actual port.
+   */
+  readonly onBound?: (port: number) => {
+    readonly authorizationUrl: string;
+    readonly redirectUri: string;
+    readonly callbackUrl: (value: string) => URL;
+  };
 }
 
 const listeners = new Map<string, AbortController>();
@@ -34,12 +44,15 @@ export async function receiveLoopbackAuthCallback(
   const callback = Promise.withResolvers<string>();
   // Keep early open/bind failures from leaving an unobserved rejection behind.
   void callback.promise.catch(() => undefined);
+  let activeAuthorizationUrl = request.authorizationUrl;
+  let activeRedirectUri = request.redirectUri;
+  let activeCallbackUrl = request.callbackUrl;
   const server = NodeHttp.createServer((incoming, response) => {
     try {
       if (incoming.method !== "GET") throw new Error("method");
-      const url = request
-        .callbackUrl(new URL(incoming.url ?? "/", request.redirectUri).toString())
-        .toString();
+      const url = activeCallbackUrl(
+        new URL(incoming.url ?? "/", activeRedirectUri).toString(),
+      ).toString();
       const returnUrl = destination?.(url);
       response.setHeader("cache-control", "no-store");
       response.setHeader("referrer-policy", "no-referrer");
@@ -77,8 +90,15 @@ export async function receiveLoopbackAuthCallback(
       );
       server.listen(request.port, "127.0.0.1", resolve);
     });
+    const address = server.address();
+    if (request.onBound !== undefined && address !== null && typeof address !== "string") {
+      const bound = request.onBound(address.port);
+      activeAuthorizationUrl = bound.authorizationUrl;
+      activeRedirectUri = bound.redirectUri;
+      activeCallbackUrl = bound.callbackUrl;
+    }
     if (abort.signal.aborted) throw new Error("Sign-in cancelled on this computer.");
-    const opened = await Promise.race([openBrowser(request.authorizationUrl), callback.promise]);
+    const opened = await Promise.race([openBrowser(activeAuthorizationUrl), callback.promise]);
     if (!opened) throw new Error("Could not open your sign-in browser.");
     return await callback.promise;
   } finally {

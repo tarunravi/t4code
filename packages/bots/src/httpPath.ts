@@ -18,6 +18,8 @@ export type BotHttpRoute =
   | { readonly kind: "avatar-error"; readonly handle: string }
   | { readonly kind: "connectors"; readonly handle: string }
   | { readonly kind: "email-connect"; readonly handle: string }
+  | { readonly kind: "connector-connect"; readonly handle: string; readonly connectorId: string }
+  | { readonly kind: "connector-disconnect"; readonly handle: string; readonly connectorId: string }
   | { readonly kind: "actions"; readonly handle: string }
   | { readonly kind: "action-send"; readonly handle: string; readonly actionId: string }
   | { readonly kind: "action-decline"; readonly handle: string; readonly actionId: string };
@@ -100,6 +102,22 @@ export function parseBotHttpPath(pathname: string): BotHttpRoute | null {
   const emailConnect = /^\/api\/bots\/([^/]+)\/connectors\/email\/?$/u.exec(path);
   if (emailConnect?.[1] !== undefined && HANDLE.test(emailConnect[1])) {
     return { kind: "email-connect", handle: emailConnect[1] };
+  }
+  const connectorOp =
+    /^\/api\/bots\/([^/]+)\/connectors\/([a-z0-9][a-z0-9-]{0,31})\/(connect|disconnect)\/?$/u.exec(
+      path,
+    );
+  if (
+    connectorOp?.[1] !== undefined &&
+    connectorOp[2] !== undefined &&
+    connectorOp[3] !== undefined &&
+    HANDLE.test(connectorOp[1])
+  ) {
+    return {
+      kind: connectorOp[3] === "connect" ? "connector-connect" : "connector-disconnect",
+      handle: connectorOp[1],
+      connectorId: connectorOp[2],
+    };
   }
   const actionId = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   const actionSend = new RegExp(`^/api/bots/([^/]+)/actions/(${actionId})/send$`, "u").exec(path);

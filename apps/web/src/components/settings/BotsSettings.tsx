@@ -362,6 +362,7 @@ function BotDetail({ bot }: { readonly bot: BotCard }) {
         key={`${bot.environmentId}:${bot.handle}`}
         handle={bot.handle}
         botName={bot.name}
+        threadId={bot.threadId}
         environmentId={bot.environmentId}
       />
       <BotDeleteSection key={bot.id} bot={bot} onDeleted={back} />

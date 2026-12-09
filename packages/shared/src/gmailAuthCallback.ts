@@ -13,8 +13,10 @@ export function isGmailAuthorizationUrl(value: string) {
 }
 
 /**
- * Google consent for a Desktop client. Its redirect is http://127.0.0.1, at the port it
- * names or 80. The server keeps the client secret and the PKCE verifier.
+ * Google consent for a Desktop client (RFC 8252 §7.3). Google accepts any ephemeral loopback
+ * port on `http://127.0.0.1:<port>`, so we bind port `0` (OS-assigned free port) and rewrite
+ * `redirect_uri` to that bound port before opening the browser. The server keeps the client
+ * secret and the PKCE verifier.
  */
 export function gmailAuthorizationRequest(value: string) {
   const url = new URL(value);
@@ -42,7 +44,7 @@ export function gmailAuthorizationRequest(value: string) {
     throw new Error("Invalid Gmail sign-in request.");
   single("client_id");
   const redirect = new URL(redirectUri);
-  const port = Number(redirect.port || 80);
+  const parsedPort = redirect.port === "" ? 0 : Number(redirect.port);
   if (
     redirect.protocol !== "http:" ||
     redirect.hostname !== "127.0.0.1" ||
@@ -50,19 +52,28 @@ export function gmailAuthorizationRequest(value: string) {
     redirect.password ||
     redirect.search ||
     redirect.hash ||
-    port > 65_535
+    !Number.isInteger(parsedPort) ||
+    parsedPort < 0 ||
+    parsedPort > 65_535
   )
     throw new Error(
-      "Gmail Connect listens on http://127.0.0.1 on this computer. Set bot-gmail-oauth-redirect-uri to an http://127.0.0.1 address.",
+      "Gmail Connect listens on http://127.0.0.1 on this computer. Set bot-gmail-oauth-redirect-uri to http://127.0.0.1 (or omit it for automatic loopback).",
     );
-  return { authorizationUrl: url.toString(), redirectUri, state, port };
+  return {
+    authorizationUrl: url.toString(),
+    redirectUri,
+    redirectPath: redirect.pathname,
+    state,
+    // Always bind ephemeral port 0 on 127.0.0.1 so occupied ports (e.g. 8765) never cause EADDRINUSE.
+    port: 0,
+  };
 }
 
 export function cancelGmailAuthCallback(authorizationUrl: string) {
   cancelLoopbackAuthCallback(gmailAuthorizationRequest(authorizationUrl).state);
 }
 
-/** Listens on this computer, where the browser is, and returns Google's redirect URL. */
+/** Listens on an OS-assigned free 127.0.0.1 port on this computer, opens Google, and returns Google's redirect URL. */
 export async function receiveGmailAuthCallback(
   authorizationUrl: string,
   openBrowser: (url: string) => Promise<boolean>,
@@ -73,8 +84,18 @@ export async function receiveGmailAuthCallback(
     {
       ...request,
       callbackUrl: (value) => oauthCallbackUrl(value, request.redirectUri, request.state),
+      onBound: (boundPort) => {
+        const boundRedirectUri = `http://127.0.0.1:${boundPort}${request.redirectPath}`;
+        const boundAuthUrl = new URL(request.authorizationUrl);
+        boundAuthUrl.searchParams.set("redirect_uri", boundRedirectUri);
+        return {
+          authorizationUrl: boundAuthUrl.toString(),
+          redirectUri: boundRedirectUri,
+          callbackUrl: (value) => oauthCallbackUrl(value, boundRedirectUri, request.state),
+        };
+      },
       bindError: (code) =>
-        `Could not listen on 127.0.0.1:${request.port} on this computer (${code ?? "unknown error"}). Set bot-gmail-oauth-redirect-uri to a different http://127.0.0.1 port.`,
+        `Could not listen on a local 127.0.0.1 port on this computer (${code ?? "unknown error"}).`,
     },
     openBrowser,
     undefined,

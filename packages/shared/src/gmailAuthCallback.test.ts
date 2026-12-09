@@ -30,33 +30,55 @@ function consent(redirectUri: string, state = "s".repeat(43)) {
 }
 
 describe("Gmail loopback callback", () => {
-  it("listens on 127.0.0.1 at the redirect's port and returns only this sign-in's answer", async () => {
-    const port = await freePort();
-    const redirect = `http://127.0.0.1:${port}`;
-    const answer = `${redirect}/?state=${"s".repeat(43)}&code=4%2Ffake-code&scope=gmail.readonly`;
-    const received = await receiveGmailAuthCallback(consent(redirect), async () => {
-      const foreign = await fetch(`${redirect}/?state=foreign&code=x`);
-      expect(foreign.status).toBe(400);
-      const page = await fetch(answer);
-      expect(page.headers.get("cache-control")).toBe("no-store");
-      expect(await page.text()).not.toContain("fake-code");
-      return true;
-    });
-    expect(received).toBe(answer);
+  it("binds an OS-assigned ephemeral port on 127.0.0.1 and updates redirect_uri before opening the browser", async () => {
+    const state = "s".repeat(43);
+    let openedRedirect = "";
+    const received = await receiveGmailAuthCallback(
+      consent("http://127.0.0.1"),
+      async (openedUrl) => {
+        const parsed = new URL(openedUrl);
+        openedRedirect = parsed.searchParams.get("redirect_uri") ?? "";
+        expect(openedRedirect).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/u);
+        const foreign = await fetch(`${openedRedirect}?state=foreign&code=x`);
+        expect(foreign.status).toBe(400);
+        const answer = `${openedRedirect}?state=${state}&code=4%2Ffake-code&scope=gmail.readonly`;
+        const page = await fetch(answer);
+        expect(page.headers.get("cache-control")).toBe("no-store");
+        expect(await page.text()).not.toContain("fake-code");
+        return true;
+      },
+    );
+    expect(received).toBe(
+      `${openedRedirect}?state=${state}&code=4%2Ffake-code&scope=gmail.readonly`,
+    );
   });
 
-  it("names the port and the reason when it cannot listen", async ({ onTestFinished }) => {
-    const port = await freePort();
+  it("never collides when the configured loopback port is already occupied (EADDRINUSE eliminated)", async ({
+    onTestFinished,
+  }) => {
+    const occupiedPort = await freePort();
     const busy = NodeHttp.createServer();
-    await new Promise<void>((resolve) => busy.listen(port, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => busy.listen(occupiedPort, "127.0.0.1", resolve));
     onTestFinished(() => new Promise<void>((resolve) => busy.close(() => resolve())));
-    await expect(
-      receiveGmailAuthCallback(consent(`http://127.0.0.1:${port}`), async () => true),
-    ).rejects.toThrow(`Could not listen on 127.0.0.1:${port} on this computer (EADDRINUSE).`);
+    const state = "b".repeat(43);
+    let boundPort = 0;
+    const received = await receiveGmailAuthCallback(
+      consent(`http://127.0.0.1:${occupiedPort}`, state),
+      async (openedUrl) => {
+        const redirect = new URL(new URL(openedUrl).searchParams.get("redirect_uri") ?? "");
+        boundPort = Number(redirect.port);
+        expect(boundPort).toBeGreaterThan(0);
+        expect(boundPort).not.toBe(occupiedPort);
+        await fetch(`${redirect.origin}${redirect.pathname}?state=${state}&code=4%2Fok`);
+        return true;
+      },
+    );
+    expect(received).toBe(`http://127.0.0.1:${boundPort}/?state=${state}&code=4%2Fok`);
   });
 
-  it("uses port 80 for a redirect without one, and refuses a redirect off this computer", () => {
-    expect(gmailAuthorizationRequest(consent("http://127.0.0.1")).port).toBe(80);
+  it("uses port 0 for any loopback redirect, and refuses a redirect off this computer", () => {
+    expect(gmailAuthorizationRequest(consent("http://127.0.0.1")).port).toBe(0);
+    expect(gmailAuthorizationRequest(consent("http://127.0.0.1:8765")).port).toBe(0);
     expect(() => gmailAuthorizationRequest(consent("https://example.test/cb"))).toThrow(
       /listens on http:\/\/127\.0\.0\.1/u,
     );

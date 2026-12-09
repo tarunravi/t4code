@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-/** Default connectors setup can offer. A switch records that the bot enabled it, except email. */
+/** Built-in connectors offered in setup. None can be connected by a boolean switch. */
 export const BUILTIN_CONNECTOR_IDS = [
   "email",
   "stripe",
@@ -10,13 +10,15 @@ export const BUILTIN_CONNECTOR_IDS = [
 ] as const;
 export type BuiltinConnectorId = (typeof BUILTIN_CONNECTOR_IDS)[number];
 
-/** Gmail is the mailbox this app can start. A grant is not a connector flag. */
+/** Gmail is the only email provider. A grant is stored in the secret store, never as a flag. */
 export const EMAIL_PROVIDER_IDS = ["gmail"] as const;
 export type EmailProviderId = (typeof EMAIL_PROVIDER_IDS)[number];
 
+export const CUSTOM_CONNECTOR_TRANSPORTS = ["mcp-http", "http-api", "stdio"] as const;
+export type CustomConnectorTransport = (typeof CUSTOM_CONNECTOR_TRANSPORTS)[number];
+
 /**
- * OAuth client id and redirect for one provider. A later mailbox grant uses the secret store
- * under a different name. These names are not tokens, and nothing here is written to bots.sqlite.
+ * Secret store keys for Gmail OAuth. Nothing here is written to bots.sqlite.
  */
 export const EMAIL_OAUTH_CLIENT_SECRETS = {
   gmail: {
@@ -24,15 +26,47 @@ export const EMAIL_OAUTH_CLIENT_SECRETS = {
     clientSecret: "bot-gmail-oauth-client-secret",
     redirectUri: "bot-gmail-oauth-redirect-uri",
     refreshToken: "bot-gmail-oauth-refresh-token",
+    accountEmail: "bot-gmail-oauth-email",
+    scopes: "bot-gmail-oauth-scopes",
   },
 } as const;
 
+/** Secret store keys for every built-in connector. Secrets never live in bots.sqlite. */
+export const CONNECTOR_SECRETS = {
+  email: EMAIL_OAUTH_CLIENT_SECRETS.gmail,
+  stripe: {
+    apiKey: "bot-stripe-restricted-key",
+    accountLabel: "bot-stripe-account-label",
+  },
+  revenuecat: {
+    apiKey: "bot-revenuecat-v2-secret-key",
+    projectId: "bot-revenuecat-project-id",
+    accountLabel: "bot-revenuecat-account-label",
+  },
+  tailscale: {
+    apiKey: "bot-tailscale-api-key",
+    oauthClientId: "bot-tailscale-oauth-client-id",
+    oauthClientSecret: "bot-tailscale-oauth-client-secret",
+    tailnet: "bot-tailscale-tailnet",
+    accountLabel: "bot-tailscale-account-label",
+  },
+  cloudflare: {
+    apiToken: "bot-cloudflare-api-token",
+    accountId: "bot-cloudflare-account-id",
+    accountLabel: "bot-cloudflare-account-label",
+  },
+} as const;
+
+export function customConnectorSecretName(connectorId: string): string {
+  return `bot-custom-connector-${connectorId}-secret`;
+}
+
 export const CONNECTOR_SWITCH_ERROR = {
   email: "Email is not connected by a switch. Connect Gmail.",
-  stripe: "Stripe is not connected by a switch. Create a restricted key in Stripe.",
-  revenuecat: "RevenueCat is not connected by a switch. Create a v2 secret API key.",
-  tailscale: "Tailscale is not connected by a switch. Create an OAuth client.",
-  cloudflare: "Cloudflare is not connected by a switch. Create an API token.",
+  stripe: "Stripe is not connected by a switch. Enter and verify a Stripe API key.",
+  revenuecat: "RevenueCat is not connected by a switch. Enter and verify a v2 secret API key.",
+  tailscale: "Tailscale is not connected by a switch. Enter and verify a Tailscale credential.",
+  cloudflare: "Cloudflare is not connected by a switch. Enter and verify an API token.",
 } as const;
 
 export const EMAIL_SWITCH_ERROR = CONNECTOR_SWITCH_ERROR.email;
@@ -40,28 +74,28 @@ export const EMAIL_SWITCH_ERROR = CONNECTOR_SWITCH_ERROR.email;
 export const BUILTIN_BOT_CONNECTORS = [
   {
     id: "email",
-    name: "Email",
-    description: "Gmail. A switch does not open a mailbox.",
+    name: "Gmail",
+    description: "Read, search, and draft emails (human-approved send).",
   },
   {
     id: "stripe",
     name: "Stripe",
-    description: "Payments and customers.",
+    description: "Payments, balances, customers, and charges.",
   },
   {
     id: "revenuecat",
     name: "RevenueCat",
-    description: "Subscriptions and entitlements.",
+    description: "Subscriptions, revenue metrics, and subscribers.",
   },
   {
     id: "tailscale",
     name: "Tailscale",
-    description: "This bot on your private network.",
+    description: "Tailnet devices and private network status.",
   },
   {
     id: "cloudflare",
     name: "Cloudflare",
-    description: "DNS, tunnels, and the edge.",
+    description: "Zones, DNS records, and Workers.",
   },
 ] as const satisfies ReadonlyArray<{
   readonly id: BuiltinConnectorId;
@@ -80,8 +114,7 @@ export function isBuiltinConnectorId(value: string): value is BuiltinConnectorId
 }
 
 /**
- * A connector row. `description` is the one-line label for a custom connector
- * and the catalog line for a built-in. Tokens are not a field.
+ * A connector row returned by the server. Never contains tokens or API keys.
  */
 export const BotConnector = Schema.Struct({
   id: Schema.String,
@@ -89,10 +122,17 @@ export const BotConnector = Schema.Struct({
   description: Schema.String,
   kind: Schema.Literals(["builtin", "custom"]),
   connected: Schema.Boolean,
+  account: Schema.optional(Schema.NullOr(Schema.String)),
+  scopes: Schema.optional(Schema.Array(Schema.String)),
+  transport: Schema.optional(Schema.NullOr(Schema.Literals(CUSTOM_CONNECTOR_TRANSPORTS))),
+  endpointUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  command: Schema.optional(Schema.NullOr(Schema.String)),
+  headerName: Schema.optional(Schema.NullOr(Schema.String)),
+  hasSecret: Schema.optional(Schema.Boolean),
 });
 export type BotConnector = typeof BotConnector.Type;
 
-/** `POST /api/bots/:handle/connectors`: toggle one row, or add a custom connector by name. */
+/** `POST /api/bots/:handle/connectors`: toggle a custom connector, or add one by name. */
 export const BotConnectorWrite = Schema.Union([
   Schema.Struct({
     id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32)),
@@ -101,16 +141,32 @@ export const BotConnectorWrite = Schema.Union([
   Schema.Struct({
     name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(40)),
     description: Schema.optional(Schema.String.check(Schema.isMaxLength(160))),
+    transport: Schema.optional(Schema.Literals(CUSTOM_CONNECTOR_TRANSPORTS)),
+    endpointUrl: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
+    command: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
+    headerName: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
   }),
 ]);
 export type BotConnectorWrite = typeof BotConnectorWrite.Type;
+
+export interface BuiltinConnectorStatus {
+  readonly connected: boolean;
+  readonly account?: string | null;
+  readonly scopes?: readonly string[];
+}
+
+export type BuiltinConnectorStatusMap = Partial<Record<BuiltinConnectorId, BuiltinConnectorStatus>>;
 
 const MAX_CONNECTOR_NAME = 40;
 const MAX_CONNECTOR_DESCRIPTION = 160;
 const SECRET_KEY =
   /^(?:token|secret|password|passwd|api[-_]?key|access[-_]?token|refresh[-_]?token|credentials?|authorization)$/iu;
 
-export function builtinConnectorRow(id: BuiltinConnectorId, connected: boolean): BotConnector {
+export function builtinConnectorRow(
+  id: BuiltinConnectorId,
+  connected: boolean,
+  meta?: { readonly account?: string | null; readonly scopes?: readonly string[] },
+): BotConnector {
   const builtin = BUILTIN_BY_ID[id];
   return {
     id: builtin.id,
@@ -118,21 +174,37 @@ export function builtinConnectorRow(id: BuiltinConnectorId, connected: boolean):
     description: builtin.description,
     kind: "builtin",
     connected,
+    ...(meta?.account !== undefined ? { account: meta.account } : {}),
+    ...(meta?.scopes !== undefined && meta.scopes.length > 0 ? { scopes: [...meta.scopes] } : {}),
   };
 }
 
 /**
- * The five defaults, then custom rows. A missing built-in is shown disconnected.
- * A stored email row only records that setup picked email, so Email is connected only when
- * the server passes `emailConnected` for a Gmail refresh token in its secret store.
+ * The five defaults, then custom rows. Built-in connectors NEVER become connected from a stored
+ * boolean row: they are connected only when the server passes verified secret-store status.
  */
 export function presentConnectors(
   rows: readonly BotConnector[],
-  emailConnected = false,
+  statusOrEmailConnected: boolean | BuiltinConnectorStatusMap = false,
 ): readonly BotConnector[] {
-  const builtins = BUILTIN_BOT_CONNECTORS.map((builtin) =>
-    builtinConnectorRow(builtin.id, builtin.id === "email" && emailConnected),
-  );
+  const statusMap: BuiltinConnectorStatusMap =
+    typeof statusOrEmailConnected === "boolean"
+      ? { email: { connected: statusOrEmailConnected } }
+      : statusOrEmailConnected;
+  const builtins = BUILTIN_BOT_CONNECTORS.map((builtin) => {
+    const status = statusMap[builtin.id];
+    const connected = status?.connected === true;
+    return builtinConnectorRow(
+      builtin.id,
+      connected,
+      connected
+        ? {
+            ...(status?.account !== undefined ? { account: status.account } : {}),
+            ...(status?.scopes !== undefined ? { scopes: status.scopes } : {}),
+          }
+        : undefined,
+    );
+  });
   const custom = rows
     .filter((row) => row.kind === "custom" && !isBuiltinConnectorId(row.id))
     .map((row) => ({
@@ -141,17 +213,30 @@ export function presentConnectors(
       description: row.description,
       kind: "custom" as const,
       connected: row.connected,
+      ...(row.account !== undefined ? { account: row.account } : {}),
+      ...(row.transport !== undefined ? { transport: row.transport } : {}),
+      ...(row.endpointUrl !== undefined ? { endpointUrl: row.endpointUrl } : {}),
+      ...(row.command !== undefined ? { command: row.command } : {}),
+      ...(row.headerName !== undefined ? { headerName: row.headerName } : {}),
+      ...(row.hasSecret !== undefined ? { hasSecret: row.hasSecret } : {}),
     }))
     .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   return [...builtins, ...custom];
 }
 
-/** A list the server already presented keeps the server's Email state. */
+/** A list the server already presented keeps the server's verified state for every built-in. */
 export function presentServerConnectors(rows: readonly BotConnector[]): readonly BotConnector[] {
-  return presentConnectors(
-    rows,
-    rows.some((row) => row.kind === "builtin" && row.id === "email" && row.connected),
-  );
+  const statusMap: Partial<Record<BuiltinConnectorId, BuiltinConnectorStatus>> = {};
+  for (const row of rows) {
+    if (row.kind === "builtin" && isBuiltinConnectorId(row.id)) {
+      statusMap[row.id] = {
+        connected: row.connected,
+        ...(row.account !== undefined ? { account: row.account } : {}),
+        ...(row.scopes !== undefined ? { scopes: row.scopes } : {}),
+      };
+    }
+  }
+  return presentConnectors(rows, statusMap);
 }
 
 export type ConnectorWriteResult =
@@ -185,6 +270,7 @@ function refuseBuiltinSwitch(
 
 function builtinFromLabel(name: string) {
   const key = name.toLowerCase();
+  if (key === "email" || key === "gmail") return BUILTIN_BY_ID.email;
   return (
     BUILTIN_BOT_CONNECTORS.find((entry) => entry.id === key || entry.name.toLowerCase() === key) ??
     null
@@ -200,7 +286,7 @@ export function connectorIdForName(name: string, taken: ReadonlySet<string>): st
     .slice(0, 24)
     .replace(/-+$/u, "");
   let base = slug.length === 0 ? "custom" : slug;
-  if (isBuiltinConnectorId(base)) base = `custom-${base}`.slice(0, 32);
+  if (isBuiltinConnectorId(base) || base === "gmail") base = `custom-${base}`.slice(0, 32);
   if (!taken.has(base)) return base;
   for (let suffix = 2; suffix < 100; suffix += 1) {
     const next = `${base}-${suffix}`.slice(0, 32);
@@ -209,10 +295,23 @@ export function connectorIdForName(name: string, taken: ReadonlySet<string>): st
   return `${base}-x`.slice(0, 32);
 }
 
+function parseHttpUrl(value: unknown): string | null {
+  const line = oneLine(value, 512);
+  if (line === null) return null;
+  try {
+    const url = new URL(line);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Turns one settings or bot call into a row. A built-in id or its name connects
- * that default. Any other name adds a custom connector. Secret fields are refused
- * and never copied onto the row.
+ * Turns one settings or bot call into a connector row. Built-in connectors cannot be toggled
+ * connected via a boolean switch. Secret fields are always refused and never copied onto a row.
  */
 export function parseConnectorWrite(
   body: unknown,
@@ -224,7 +323,17 @@ export function parseConnectorWrite(
   }
   const input = body as Record<string, unknown>;
   const unknown = Object.keys(input).filter(
-    (key) => !["id", "name", "description", "connected"].includes(key),
+    (key) =>
+      ![
+        "id",
+        "name",
+        "description",
+        "connected",
+        "transport",
+        "endpointUrl",
+        "command",
+        "headerName",
+      ].includes(key),
   );
   if (unknown.length > 0) return { ok: false, error: `Unknown field: ${unknown.join(", ")}.` };
   const hasId = "id" in input;
@@ -286,6 +395,42 @@ export function parseConnectorWrite(
     description = trimmed;
   }
 
+  let transport: CustomConnectorTransport | undefined;
+  if ("transport" in input && input.transport !== undefined) {
+    if (
+      typeof input.transport !== "string" ||
+      !CUSTOM_CONNECTOR_TRANSPORTS.includes(input.transport as CustomConnectorTransport)
+    ) {
+      return { ok: false, error: "transport must be mcp-http, http-api, or stdio." };
+    }
+    transport = input.transport as CustomConnectorTransport;
+  }
+
+  let endpointUrl: string | undefined;
+  if ("endpointUrl" in input && input.endpointUrl !== undefined && input.endpointUrl !== "") {
+    const parsedUrl = parseHttpUrl(input.endpointUrl);
+    if (parsedUrl === null) {
+      return { ok: false, error: "endpointUrl must be an http:// or https:// URL." };
+    }
+    endpointUrl = parsedUrl;
+  }
+
+  let command: string | undefined;
+  if ("command" in input && input.command !== undefined && input.command !== "") {
+    const parsedCmd = oneLine(input.command, 512);
+    if (parsedCmd === null) return { ok: false, error: "command must be one line." };
+    command = parsedCmd;
+  }
+
+  let headerName: string | undefined;
+  if ("headerName" in input && input.headerName !== undefined && input.headerName !== "") {
+    const parsedHeader = oneLine(input.headerName, 64);
+    if (parsedHeader === null || !/^[A-Za-z0-9-]+$/u.test(parsedHeader)) {
+      return { ok: false, error: "headerName must be a valid HTTP header name." };
+    }
+    headerName = parsedHeader;
+  }
+
   const prior = existing.find(
     (row) => row.kind === "custom" && row.name.trim().toLowerCase() === name.toLowerCase(),
   );
@@ -296,6 +441,10 @@ export function parseConnectorWrite(
         ...prior,
         description: description ?? prior.description,
         connected,
+        ...(transport !== undefined ? { transport } : {}),
+        ...(endpointUrl !== undefined ? { endpointUrl } : {}),
+        ...(command !== undefined ? { command } : {}),
+        ...(headerName !== undefined ? { headerName } : {}),
       },
     };
   }
@@ -308,14 +457,217 @@ export function parseConnectorWrite(
       description: description ?? "",
       kind: "custom",
       connected,
+      ...(transport !== undefined ? { transport } : {}),
+      ...(endpointUrl !== undefined ? { endpointUrl } : {}),
+      ...(command !== undefined ? { command } : {}),
+      ...(headerName !== undefined ? { headerName } : {}),
     },
   };
 }
+
+// ─── Credential connect input parsers (server-side validation before secret store) ──
+
+export type StripeConnectInput = { readonly apiKey: string };
+export type RevenueCatConnectInput = { readonly apiKey: string; readonly projectId: string };
+export type TailscaleConnectInput =
+  | { readonly mode: "apiKey"; readonly apiKey: string; readonly tailnet: string }
+  | {
+      readonly mode: "oauth";
+      readonly clientId: string;
+      readonly clientSecret: string;
+      readonly tailnet: string;
+    };
+export type CloudflareConnectInput = {
+  readonly apiToken: string;
+  readonly accountId: string | null;
+};
+export type CustomConnectorConnectInput = {
+  readonly name: string;
+  readonly description: string;
+  readonly transport: CustomConnectorTransport;
+  readonly endpointUrl: string | null;
+  readonly command: string | null;
+  readonly headerName: string | null;
+  readonly secretValue: string | null;
+};
+
+type ParseResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: string };
+
+function secretText(value: unknown, max = 512): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > max || /[\u0000-\u001f\u007f]/u.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function parseStripeConnectInput(body: unknown): ParseResult<StripeConnectInput> {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Send a JSON object." };
+  }
+  const apiKey = secretText((body as Record<string, unknown>).apiKey, 256);
+  if (apiKey === null || !/^(?:sk|rk)_(?:live|test)_[A-Za-z0-9]+$/u.test(apiKey)) {
+    return {
+      ok: false,
+      error: "Enter a Stripe key starting with rk_live_, rk_test_, sk_live_, or sk_test_.",
+    };
+  }
+  return { ok: true, value: { apiKey } };
+}
+
+export function parseRevenueCatConnectInput(body: unknown): ParseResult<RevenueCatConnectInput> {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Send a JSON object." };
+  }
+  const input = body as Record<string, unknown>;
+  const apiKey = secretText(input.apiKey, 256);
+  if (apiKey === null || apiKey.length < 8) {
+    return { ok: false, error: "Enter a RevenueCat v2 secret API key." };
+  }
+  const projectId = oneLine(input.projectId, 128);
+  if (projectId === null || !/^[A-Za-z0-9_-]+$/u.test(projectId)) {
+    return { ok: false, error: "Enter your RevenueCat Project ID (for example proj1a2b3c4d)." };
+  }
+  return { ok: true, value: { apiKey, projectId } };
+}
+
+export function parseTailscaleConnectInput(body: unknown): ParseResult<TailscaleConnectInput> {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Send a JSON object." };
+  }
+  const input = body as Record<string, unknown>;
+  const rawTailnet = input.tailnet;
+  let tailnet = "-";
+  if (typeof rawTailnet === "string" && rawTailnet.trim().length > 0) {
+    const cleaned = oneLine(rawTailnet, 128);
+    if (cleaned === null || /[/\\?&#\s]/u.test(cleaned)) {
+      return {
+        ok: false,
+        error: "Tailnet must be a tailnet name or '-' for your default tailnet.",
+      };
+    }
+    tailnet = cleaned;
+  }
+  const apiKey = secretText(input.apiKey, 256);
+  const clientId = secretText(input.oauthClientId, 256);
+  const clientSecret = secretText(input.oauthClientSecret, 256);
+  if (apiKey !== null) {
+    return { ok: true, value: { mode: "apiKey", apiKey, tailnet } };
+  }
+  if (clientId !== null && clientSecret !== null) {
+    return { ok: true, value: { mode: "oauth", clientId, clientSecret, tailnet } };
+  }
+  return {
+    ok: false,
+    error: "Enter either a Tailscale API key or both an OAuth Client ID and Client Secret.",
+  };
+}
+
+export function parseCloudflareConnectInput(body: unknown): ParseResult<CloudflareConnectInput> {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Send a JSON object." };
+  }
+  const input = body as Record<string, unknown>;
+  const apiToken = secretText(input.apiToken, 512);
+  if (apiToken === null || apiToken.length < 16) {
+    return { ok: false, error: "Enter a Cloudflare API token." };
+  }
+  let accountId: string | null = null;
+  if (typeof input.accountId === "string" && input.accountId.trim().length > 0) {
+    const cleaned = oneLine(input.accountId, 64);
+    if (cleaned === null || !/^[A-Za-z0-9_-]+$/u.test(cleaned)) {
+      return { ok: false, error: "Cloudflare Account ID must contain only letters and numbers." };
+    }
+    accountId = cleaned;
+  }
+  return { ok: true, value: { apiToken, accountId } };
+}
+
+export function parseCustomConnectorConnectInput(
+  body: unknown,
+): ParseResult<CustomConnectorConnectInput> {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Send a JSON object." };
+  }
+  const input = body as Record<string, unknown>;
+  const name = oneLine(input.name, MAX_CONNECTOR_NAME);
+  if (name === null) {
+    return { ok: false, error: `Name must be 1 to ${MAX_CONNECTOR_NAME} characters on one line.` };
+  }
+  if (builtinFromLabel(name) !== null) {
+    return { ok: false, error: `${name} is a built-in connector. Set it up from its own card.` };
+  }
+  const description =
+    typeof input.description === "string"
+      ? input.description.trim().slice(0, MAX_CONNECTOR_DESCRIPTION)
+      : "";
+  const rawTransport = input.transport ?? "mcp-http";
+  if (
+    typeof rawTransport !== "string" ||
+    !CUSTOM_CONNECTOR_TRANSPORTS.includes(rawTransport as CustomConnectorTransport)
+  ) {
+    return { ok: false, error: "Transport must be mcp-http, http-api, or stdio." };
+  }
+  const transport = rawTransport as CustomConnectorTransport;
+  let endpointUrl: string | null = null;
+  let command: string | null = null;
+  if (transport === "stdio") {
+    command = oneLine(input.command, 512);
+    if (command === null) {
+      return { ok: false, error: "Enter the command to launch this stdio connector." };
+    }
+  } else {
+    endpointUrl = parseHttpUrl(input.endpointUrl);
+    if (endpointUrl === null) {
+      return { ok: false, error: "Enter a valid http:// or https:// endpoint URL." };
+    }
+  }
+  let headerName: string | null = null;
+  if (typeof input.headerName === "string" && input.headerName.trim().length > 0) {
+    const parsedHeader = oneLine(input.headerName, 64);
+    if (parsedHeader === null || !/^[A-Za-z0-9-]+$/u.test(parsedHeader)) {
+      return {
+        ok: false,
+        error: "Auth header name must contain only letters, digits, and hyphens.",
+      };
+    }
+    headerName = parsedHeader;
+  }
+  const secretValue =
+    typeof input.secretValue === "string" && input.secretValue.trim().length > 0
+      ? secretText(input.secretValue, 1024)
+      : null;
+  if (
+    typeof input.secretValue === "string" &&
+    input.secretValue.trim().length > 0 &&
+    secretValue === null
+  ) {
+    return { ok: false, error: "Auth secret must be one line (up to 1024 characters)." };
+  }
+  return {
+    ok: true,
+    value: {
+      name,
+      description,
+      transport,
+      endpointUrl,
+      command,
+      headerName: secretValue !== null ? (headerName ?? "Authorization") : headerName,
+      secretValue,
+    },
+  };
+}
+
+// ─── Gmail OAuth (RFC 8252 §7.3 dynamic loopback port) ───────────────────────
 
 export const EmailConnectSuccess = Schema.Struct({
   ok: Schema.Literal(true),
   connected: Schema.Literal(false),
   authorizationUrl: Schema.String,
+  loopbackMode: Schema.optional(Schema.Literals(["desktop", "server"])),
 });
 export type EmailConnectSuccess = typeof EmailConnectSuccess.Type;
 
@@ -331,6 +683,8 @@ export type EmailConnectResponse = EmailConnectSuccess | EmailConnectFailure;
 export const EmailConnectCompleted = Schema.Struct({
   ok: Schema.Literal(true),
   connected: Schema.Literal(true),
+  email: Schema.optional(Schema.NullOr(Schema.String)),
+  scopes: Schema.optional(Schema.Array(Schema.String)),
 });
 export type EmailConnectCompleted = typeof EmailConnectCompleted.Type;
 export type EmailCallbackResponse = EmailConnectCompleted | EmailConnectFailure;
@@ -339,7 +693,7 @@ export type EmailCallbackResponse = EmailConnectCompleted | EmailConnectFailure;
 export interface EmailOAuthSecrets {
   readonly clientId: string | null;
   readonly clientSecret: string | null;
-  readonly redirectUri: string | null;
+  readonly redirectUri?: string | null;
 }
 
 export interface EmailOAuthClient {
@@ -354,15 +708,20 @@ export interface EmailPkce {
   readonly codeChallenge: string;
 }
 
+export const GMAIL_OAUTH_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/gmail.send",
+] as const;
+
 const EMAIL_OAUTH = {
   gmail: {
     authorize: "https://accounts.google.com/o/oauth2/v2/auth",
     token: "https://oauth2.googleapis.com/token",
-    scope:
-      "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+    scope: GMAIL_OAUTH_SCOPES.join(" "),
   },
 } as const;
 
+const DEFAULT_GMAIL_LOOPBACK_REDIRECT = "http://127.0.0.1";
 const STAYS_DISCONNECTED = "The mailbox stays disconnected.";
 const NOT_GOOGLE_CALLBACK = `This is not Google's answer to the Gmail sign-in. ${STAYS_DISCONNECTED}`;
 export const EMAIL_SIGN_IN_EXPIRED = `This Gmail sign-in expired or was already used. Connect again. ${STAYS_DISCONNECTED}`;
@@ -380,6 +739,15 @@ function oauthErrorCode(value: unknown): string | null {
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
+export function isLoopbackRedirectUri(redirectUri: string): boolean {
+  try {
+    const url = new URL(redirectUri);
+    return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function emailProviderOf(
   body: unknown,
 ): { readonly ok: true; readonly provider: EmailProviderId } | EmailConnectFailure {
@@ -390,9 +758,6 @@ export function emailProviderOf(
     return { ok: false, connected: false, error: "Send a JSON object." };
   }
   const provider = (body as Record<string, unknown>).provider;
-  if (provider === "outlook") {
-    return { ok: false, connected: false, error: "Outlook is not a connector." };
-  }
   if (provider !== "gmail") {
     return { ok: false, connected: false, error: "Unknown email provider." };
   }
@@ -400,7 +765,8 @@ export function emailProviderOf(
 }
 
 /**
- * A Desktop app client redirects to loopback over http, so that is accepted next to https.
+ * A Desktop app client redirects to loopback over http (RFC 8252 §7.3), so `redirectUri` is
+ * optional and defaults to `http://127.0.0.1` (ephemeral port bound at connect time).
  * Errors name the secret, never its value.
  */
 export function emailOAuthClient(
@@ -410,11 +776,10 @@ export function emailOAuthClient(
   const names = EMAIL_OAUTH_CLIENT_SECRETS[provider];
   const id = secrets.clientId?.trim() ?? "";
   const secret = secrets.clientSecret?.trim() ?? "";
-  const redirect = secrets.redirectUri?.trim() ?? "";
+  const rawRedirect = secrets.redirectUri?.trim() ?? "";
   const missing = [
     ...(id.length === 0 ? [names.clientId] : []),
     ...(secret.length === 0 ? [names.clientSecret] : []),
-    ...(redirect.length === 0 ? [names.redirectUri] : []),
   ];
   if (missing.length > 0) {
     return emailFailure(
@@ -429,6 +794,7 @@ export function emailOAuthClient(
       `${names.clientSecret} is not an OAuth client secret. ${STAYS_DISCONNECTED}`,
     );
   }
+  const redirect = rawRedirect.length === 0 ? DEFAULT_GMAIL_LOOPBACK_REDIRECT : rawRedirect;
   let url: URL | null = null;
   try {
     url = new URL(redirect);
@@ -447,14 +813,14 @@ export function emailOAuthClient(
 }
 
 /**
- * Starts Gmail sign-in. A missing client is an error and `connected` stays false.
- * Returning an authorization URL is not a completed grant, so that stays false too.
- * Offline access with forced consent is what makes Google return a refresh token.
+ * Starts Gmail sign-in. Returning an authorization URL is not a completed grant, so `connected`
+ * stays false. Offline access with forced consent ensures Google returns a refresh token.
  */
 export function startEmailConnect(
   provider: EmailProviderId,
   client: EmailOAuthClient,
   pkce: EmailPkce,
+  loopbackMode?: "desktop" | "server",
 ): EmailConnectSuccess {
   const known = EMAIL_OAUTH[provider];
   const url = new URL(known.authorize);
@@ -467,7 +833,12 @@ export function startEmailConnect(
   url.searchParams.set("state", pkce.state);
   url.searchParams.set("code_challenge", pkce.codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
-  return { ok: true, connected: false, authorizationUrl: url.toString() };
+  return {
+    ok: true,
+    connected: false,
+    authorizationUrl: url.toString(),
+    ...(loopbackMode === undefined ? {} : { loopbackMode }),
+  };
 }
 
 /** The redirect URL the browser landed on, with the `state` that finds its sign-in. */
@@ -486,18 +857,27 @@ export function readEmailCallback(
   return { ok: true, url, state: states[0] };
 }
 
-/** Google's code from a callback to the redirect this sign-in sent, or why there is none. */
+/**
+ * Google's code from a callback to the redirect this sign-in sent, or why there is none.
+ * For loopback redirects (`http://127.0.0.1`), RFC 8252 §7.3 allows any ephemeral port on the
+ * same loopback host and pathname, and returns the exact `redirectUri` to send to Google's token
+ * endpoint so authorization and token-exchange redirect URIs match byte-for-byte.
+ */
 export function emailCallbackCode(
   callback: URL,
   redirectUri: string,
-): { readonly ok: true; readonly code: string } | EmailConnectFailure {
+):
+  | { readonly ok: true; readonly code: string; readonly redirectUri: string }
+  | EmailConnectFailure {
   const expected = new URL(redirectUri);
-  if (
-    callback.origin !== expected.origin ||
-    callback.pathname !== expected.pathname ||
-    callback.username ||
-    callback.password
-  ) {
+  const exactMatch = callback.origin === expected.origin && callback.pathname === expected.pathname;
+  const loopbackDynamicPortMatch =
+    expected.protocol === "http:" &&
+    LOOPBACK_HOSTS.has(expected.hostname) &&
+    callback.protocol === "http:" &&
+    callback.hostname === expected.hostname &&
+    callback.pathname === expected.pathname;
+  if (callback.username || callback.password || (!exactMatch && !loopbackDynamicPortMatch)) {
     return emailFailure(NOT_GOOGLE_CALLBACK);
   }
   const errors = callback.searchParams.getAll("error");
@@ -509,7 +889,8 @@ export function emailCallbackCode(
   if (codes.length !== 1 || !codes[0] || codes[0].length > 2048) {
     return emailFailure(`Google sent no code. ${STAYS_DISCONNECTED}`);
   }
-  return { ok: true, code: codes[0] };
+  const effectiveRedirectUri = exactMatch ? redirectUri : `${callback.origin}${callback.pathname}`;
+  return { ok: true, code: codes[0], redirectUri: effectiveRedirectUri };
 }
 
 /** The form for Google's token endpoint. It carries the client secret, so it is never logged. */
@@ -532,11 +913,18 @@ export function emailTokenRequest(
   };
 }
 
-/** The refresh token from Google's answer. Only Google's error code is ever repeated. */
+/** The refresh token (plus optional access token & scopes) from Google's answer. Only Google's error code is ever repeated. */
 export function readEmailTokenResponse(
   status: number,
   body: unknown,
-): { readonly ok: true; readonly refreshToken: string } | EmailConnectFailure {
+):
+  | {
+      readonly ok: true;
+      readonly refreshToken: string;
+      readonly accessToken: string | null;
+      readonly scopes: readonly string[];
+    }
+  | EmailConnectFailure {
   const record =
     typeof body === "object" && body !== null && !Array.isArray(body)
       ? (body as Record<string, unknown>)
@@ -549,5 +937,16 @@ export function readEmailTokenResponse(
   if (typeof token !== "string" || token.length === 0 || token.length > 4096) {
     return emailFailure(`Google returned no refresh token. ${STAYS_DISCONNECTED}`);
   }
-  return { ok: true, refreshToken: token };
+  const accessToken =
+    typeof record.access_token === "string" && record.access_token.length > 0
+      ? record.access_token
+      : null;
+  const scopes =
+    typeof record.scope === "string"
+      ? record.scope
+          .split(/\s+/u)
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0)
+      : [...GMAIL_OAUTH_SCOPES];
+  return { ok: true, refreshToken: token, accessToken, scopes };
 }

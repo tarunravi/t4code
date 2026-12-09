@@ -12,13 +12,16 @@ import {
   type Project,
   type RuntimeMode,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientResponse } from "effect/http";
 
+import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as BotMemory from "../../../bots/BotMemory.ts";
 import * as BotStore from "../../../bots/BotStore.ts";
@@ -47,6 +50,8 @@ interface World {
   readonly running: Set<string>;
   wait: Pick<OrchestratorMcpThreadWaitResult, "status" | "timedOut">;
   reply: string;
+  readonly secrets?: Record<string, string>;
+  readonly upstream?: (url: string, method: string, auth: string | undefined) => Response;
 }
 
 type Caller =
@@ -187,6 +192,27 @@ const harness = (
         Effect.succeed({ created: true, project: { id: projectId } as Project }),
     }),
     extraLayer,
+    Layer.effect(
+      ServerSecretStore.ServerSecretStore,
+      Effect.gen(function* () {
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        for (const [name, value] of Object.entries(world.secrets ?? {})) {
+          yield* secretStore.set(name, new TextEncoder().encode(value)).pipe(Effect.orDie);
+        }
+        return secretStore;
+      }),
+    ).pipe(Layer.provide(ServerSecretStore.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)))),
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.sync(() => {
+          const response = world.upstream
+            ? world.upstream(request.url, request.method, request.headers.authorization)
+            : new Response(null, { status: 404 });
+          return HttpClientResponse.fromWeb(request, response);
+        }),
+      ),
+    ),
   ).pipe(
     Layer.provideMerge(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-bots-mcp-" }).pipe(
@@ -597,5 +623,153 @@ it.layer(NodeServices.layer)("bot MCP tools", (it) => {
         expect(forwarded.some((entry) => entry.tool === "t3_bot_send")).toBe(true);
       }),
     ),
+  );
+
+  it.effect(
+    "runs real Gmail read/search, Stripe, RevenueCat, Tailscale, Cloudflare tools and gates refunds",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const world: World = {
+            ...(yield* newWorld),
+            secrets: {
+              "bot-gmail-oauth-client-id": "cid",
+              "bot-gmail-oauth-client-secret": "csec",
+              "bot-gmail-oauth-refresh-token": "1//refresh",
+              "bot-stripe-restricted-key": "rk_test_abc123456",
+              "bot-revenuecat-v2-secret-key": "sk_rc_secret_12345",
+              "bot-revenuecat-project-id": "proj_123",
+              "bot-tailscale-api-key": "tskey-api-12345",
+              "bot-tailscale-tailnet": "example.ts.net",
+              "bot-cloudflare-api-token": "cf-token-1234567890123456",
+              "bot-cloudflare-account-id": "acc_1",
+            },
+            upstream: (url, method, auth) => {
+              if (url === "https://oauth2.googleapis.com/token") {
+                return Response.json({ access_token: "ya29.test" });
+              }
+              if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages?")) {
+                return Response.json({ messages: [{ id: "m1" }] });
+              }
+              if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages/m1?")) {
+                return Response.json({
+                  id: "m1",
+                  threadId: "t1",
+                  snippet: "Claim update",
+                  labelIds: ["INBOX"],
+                  payload: {
+                    mimeType: "text/plain",
+                    headers: [
+                      { name: "From", value: "alice@example.com" },
+                      { name: "To", value: "tarunvravi@gmail.com" },
+                      { name: "Subject", value: "Claim status" },
+                      { name: "Date", value: "Tue, 8 Dec 2026 12:00:00 -0500" },
+                    ],
+                    body: { data: Buffer.from("Your claim is approved.").toString("base64url") },
+                  },
+                });
+              }
+              if (
+                url === "https://api.stripe.com/v1/balance" &&
+                auth === "Bearer rk_test_abc123456"
+              ) {
+                return Response.json({ available: [{ amount: 4200, currency: "usd" }] });
+              }
+              if (url.startsWith("https://api.stripe.com/v1/customers")) {
+                return Response.json({ data: [{ id: "cus_1", email: "buyer@example.com" }] });
+              }
+              if (url.startsWith("https://api.stripe.com/v1/charges")) {
+                return Response.json({ data: [{ id: "ch_123", amount: 1500 }] });
+              }
+              if (url === "https://api.stripe.com/v1/refunds" && method === "POST") {
+                throw new Error("stripe_refund tool must NEVER call Stripe refunds API directly!");
+              }
+              if (url === "https://api.revenuecat.com/v2/projects/proj_123/metrics/overview") {
+                return Response.json({ metrics: [{ id: "mrr", value: 1200 }] });
+              }
+              if (url === "https://api.revenuecat.com/v2/projects/proj_123/customers/user_42") {
+                return Response.json({ id: "user_42", active_entitlements: { items: [] } });
+              }
+              if (url === "https://api.tailscale.com/api/v2/tailnet/example.ts.net/devices") {
+                return Response.json({ devices: [{ name: "spark-t1" }] });
+              }
+              if (url.startsWith("https://api.cloudflare.com/client/v4/zones?")) {
+                return Response.json({
+                  success: true,
+                  result: [{ id: "z1", name: "example.com" }],
+                });
+              }
+              if (url === "https://api.cloudflare.com/client/v4/zones") {
+                return Response.json({
+                  success: true,
+                  result: [{ id: "z1", name: "example.com" }],
+                });
+              }
+              if (url.startsWith("https://api.cloudflare.com/client/v4/zones/z1/dns_records")) {
+                return Response.json({
+                  success: true,
+                  result: [{ id: "r1", type: "A", name: "example.com" }],
+                });
+              }
+              if (url === "https://api.cloudflare.com/client/v4/accounts/acc_1/workers/scripts") {
+                return Response.json({ success: true, result: [{ id: "edge-worker" }] });
+              }
+              return new Response(null, { status: 404 });
+            },
+          };
+          const setup = yield* session(world, { kind: "client", access: "full-access" });
+          const bot = yield* setup.call("t3_bot_create", { name: "Wren" });
+          const asBot = yield* session(world, { kind: "bot", threadId: bot.threadId as string });
+
+          const emails = (yield* asBot.call("email_search", { query: "claim" })) as {
+            messages: Array<{ id: string; subject: string }>;
+          };
+          expect(emails.messages).toHaveLength(1);
+          expect(emails.messages[0]).toMatchObject({ id: "m1", subject: "Claim status" });
+
+          const msg = yield* asBot.call("email_read", { messageId: "m1" });
+          expect(msg).toMatchObject({ id: "m1", body: "Your claim is approved." });
+
+          expect(yield* asBot.call("stripe_balance", {})).toMatchObject({
+            balance: { available: [{ amount: 4200, currency: "usd" }] },
+          });
+          expect(
+            yield* asBot.call("stripe_customers", { email: "buyer@example.com" }),
+          ).toMatchObject({
+            customers: { data: [{ id: "cus_1" }] },
+          });
+          expect(yield* asBot.call("stripe_charges", { limit: 5 })).toMatchObject({
+            charges: { data: [{ id: "ch_123" }] },
+          });
+          // Refund MUST only propose pending approval, never execute directly!
+          const refund = yield* asBot.call("stripe_refund", {
+            chargeId: "ch_123",
+            amountCents: 500,
+            reason: "requested_by_customer",
+          });
+          expect(refund).toMatchObject({ status: "pending" });
+
+          expect(yield* asBot.call("revenuecat_overview", {})).toMatchObject({
+            overview: { metrics: [{ id: "mrr", value: 1200 }] },
+          });
+          expect(
+            yield* asBot.call("revenuecat_subscriber", { customerId: "user_42" }),
+          ).toMatchObject({
+            subscriber: { id: "user_42" },
+          });
+          expect(yield* asBot.call("tailscale_devices", {})).toMatchObject({
+            devices: { devices: [{ name: "spark-t1" }] },
+          });
+          expect(yield* asBot.call("cloudflare_zones", {})).toMatchObject({
+            zones: { result: [{ id: "z1" }] },
+          });
+          expect(yield* asBot.call("cloudflare_dns_records", { zoneId: "z1" })).toMatchObject({
+            records: { result: [{ id: "r1" }] },
+          });
+          expect(yield* asBot.call("cloudflare_workers", {})).toMatchObject({
+            workers: { result: [{ id: "edge-worker" }] },
+          });
+        }),
+      ),
   );
 });

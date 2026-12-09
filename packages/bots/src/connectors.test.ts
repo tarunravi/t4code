@@ -8,8 +8,14 @@ import {
   builtinConnectorRow,
   emailCallbackCode,
   emailOAuthClient,
+  emailProviderOf,
   emailTokenRequest,
+  parseCloudflareConnectInput,
   parseConnectorWrite,
+  parseCustomConnectorConnectInput,
+  parseRevenueCatConnectInput,
+  parseStripeConnectInput,
+  parseTailscaleConnectInput,
   presentConnectors,
   presentServerConnectors,
   readEmailCallback,
@@ -28,7 +34,22 @@ describe("bot connectors", () => {
     );
     assert.strictEqual(listed.find((connector) => connector.id === "stripe")?.connected, false);
     assert.strictEqual(listed.find((connector) => connector.id === "email")?.connected, false);
-    assert.strictEqual(listed[1]?.description, "Payments and customers.");
+    assert.strictEqual(listed[1]?.description, "Payments, balances, customers, and charges.");
+  });
+
+  it("removes Outlook completely from email providers and connector catalog", () => {
+    assert.deepStrictEqual(emailProviderOf({ provider: "outlook" }), {
+      ok: false,
+      connected: false,
+      error: "Unknown email provider.",
+    });
+    const listed = presentConnectors([]);
+    assert.strictEqual(
+      listed.some((connector) =>
+        /outlook/iu.test(`${connector.id} ${connector.name} ${connector.description}`),
+      ),
+      false,
+    );
   });
 
   it("does not connect email by a boolean write", () => {
@@ -49,23 +70,23 @@ describe("bot connectors", () => {
     assert.strictEqual(JSON.stringify(listed).includes("token"), false);
   });
 
-  it("names the missing secret and does not report a mailbox connected", () => {
+  it("names the missing secret, defaults loopback redirect, and does not report a mailbox connected", () => {
     const empty = { clientId: null, clientSecret: null, redirectUri: null };
     assert.deepStrictEqual(emailOAuthClient("gmail", empty), {
       ok: false,
       connected: false,
       error:
-        "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret, bot-gmail-oauth-redirect-uri. The mailbox stays disconnected.",
+        "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret. The mailbox stays disconnected.",
     });
     const noRedirect = emailOAuthClient("gmail", {
       clientId: "google-client",
       clientSecret: "client-secret-value",
       redirectUri: "  ",
     });
-    assert.strictEqual(noRedirect.ok, false);
-    if (noRedirect.ok) return;
-    assert.match(noRedirect.error, /: bot-gmail-oauth-redirect-uri\./);
-    assert.strictEqual(noRedirect.error.includes("client-secret-value"), false);
+    assert.strictEqual(noRedirect.ok, true);
+    if (noRedirect.ok) {
+      assert.strictEqual(noRedirect.client.redirectUri, "http://127.0.0.1");
+    }
 
     const remote = emailOAuthClient("gmail", {
       clientId: "google-client",
@@ -134,13 +155,20 @@ describe("bot connectors", () => {
       connected: false,
       error: "Google did not grant access (access_denied). The mailbox stays disconnected.",
     });
-    const foreign = read("http://127.0.0.1:9999/?state=abc&code=the-code");
-    assert.strictEqual(foreign.ok, false);
-    if (foreign.ok) return;
-    assert.strictEqual(foreign.error.includes("the-code"), false);
+    const dynamicLoopback = read("http://127.0.0.1:54321/?state=abc&code=the-code");
+    assert.deepStrictEqual(dynamicLoopback, {
+      ok: true,
+      code: "the-code",
+      redirectUri: "http://127.0.0.1:54321/",
+    });
+    const foreignHost = read("https://evil.example/?state=abc&code=the-code");
+    assert.strictEqual(foreignHost.ok, false);
+    if (foreignHost.ok) return;
+    assert.strictEqual(foreignHost.error.includes("the-code"), false);
     assert.deepStrictEqual(read(`${redirect}?state=abc&code=the-code`), {
       ok: true,
       code: "the-code",
+      redirectUri: redirect,
     });
     assert.strictEqual(readEmailCallback("not a url").ok, false);
     assert.strictEqual(readEmailCallback(`${redirect}?code=the-code`).ok, false);
@@ -165,6 +193,11 @@ describe("bot connectors", () => {
     assert.deepStrictEqual(readEmailTokenResponse(200, { refresh_token: "1//refresh" }), {
       ok: true,
       refreshToken: "1//refresh",
+      accessToken: null,
+      scopes: [
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.send",
+      ],
     });
     assert.deepStrictEqual(readEmailTokenResponse(200, { access_token: "ya29.access" }), {
       ok: false,
@@ -304,5 +337,92 @@ describe("bot connectors", () => {
     assert.strictEqual(parseNewBotInput({ name: "Nova", connectors: ["paypal"] }).ok, false);
     const sample: BotConnector = builtinConnectorRow("cloudflare", false);
     assert.strictEqual(sample.kind, "builtin");
+  });
+
+  it("parses and validates credential connect payloads for Stripe, RevenueCat, Tailscale, Cloudflare, and Custom", () => {
+    assert.strictEqual(parseStripeConnectInput({ apiKey: "not-a-key" }).ok, false);
+    assert.deepStrictEqual(parseStripeConnectInput({ apiKey: "rk_test_1234567890" }), {
+      ok: true,
+      value: { apiKey: "rk_test_1234567890" },
+    });
+
+    assert.strictEqual(
+      parseRevenueCatConnectInput({ apiKey: "sk_123", projectId: "proj1" }).ok,
+      false,
+    );
+    assert.deepStrictEqual(
+      parseRevenueCatConnectInput({ apiKey: "sk_revenuecat_secret_key", projectId: "proj_123" }),
+      { ok: true, value: { apiKey: "sk_revenuecat_secret_key", projectId: "proj_123" } },
+    );
+
+    assert.strictEqual(parseTailscaleConnectInput({}).ok, false);
+    assert.deepStrictEqual(
+      parseTailscaleConnectInput({ apiKey: "tskey-api-12345", tailnet: "example.com" }),
+      { ok: true, value: { mode: "apiKey", apiKey: "tskey-api-12345", tailnet: "example.com" } },
+    );
+    assert.deepStrictEqual(
+      parseTailscaleConnectInput({ oauthClientId: "k123", oauthClientSecret: "tskey-client-xyz" }),
+      {
+        ok: true,
+        value: { mode: "oauth", clientId: "k123", clientSecret: "tskey-client-xyz", tailnet: "-" },
+      },
+    );
+
+    assert.strictEqual(parseCloudflareConnectInput({ apiToken: "short" }).ok, false);
+    assert.deepStrictEqual(
+      parseCloudflareConnectInput({
+        apiToken: "cf-valid-token-value-123456",
+        accountId: "acc123",
+      }),
+      {
+        ok: true,
+        value: { apiToken: "cf-valid-token-value-123456", accountId: "acc123" },
+      },
+    );
+
+    assert.strictEqual(
+      parseCustomConnectorConnectInput({
+        name: "My MCP",
+        transport: "mcp-http",
+        endpointUrl: "ftp://bad",
+      }).ok,
+      false,
+    );
+    assert.strictEqual(
+      parseCustomConnectorConnectInput({
+        name: "My MCP",
+        description: "Custom tools",
+        transport: "mcp-http",
+        endpointUrl: "https://mcp.example.com/v1",
+        secretValue: "Bearer secret-123",
+      }).ok,
+      true,
+    );
+
+    assert.deepStrictEqual(parseBotHttpPath("/api/bots/kai/connectors/stripe/connect"), {
+      kind: "connector-connect",
+      handle: "kai",
+      connectorId: "stripe",
+    });
+    assert.deepStrictEqual(parseBotHttpPath("/api/bots/kai/connectors/email/disconnect"), {
+      kind: "connector-disconnect",
+      handle: "kai",
+      connectorId: "email",
+    });
+  });
+
+  it("preserves verified status for all built-in connectors in presentServerConnectors", () => {
+    const presented = presentConnectors([], {
+      email: { connected: true, account: "tarunvravi@gmail.com", scopes: ["gmail.readonly"] },
+      stripe: { connected: true, account: "Acme Corp" },
+      cloudflare: { connected: true, account: "Active token" },
+    });
+    const roundTripped = presentServerConnectors(presented);
+    assert.strictEqual(roundTripped.find((c) => c.id === "email")?.connected, true);
+    assert.strictEqual(roundTripped.find((c) => c.id === "email")?.account, "tarunvravi@gmail.com");
+    assert.strictEqual(roundTripped.find((c) => c.id === "stripe")?.connected, true);
+    assert.strictEqual(roundTripped.find((c) => c.id === "stripe")?.account, "Acme Corp");
+    assert.strictEqual(roundTripped.find((c) => c.id === "revenuecat")?.connected, false);
+    assert.strictEqual(roundTripped.find((c) => c.id === "cloudflare")?.connected, true);
   });
 });

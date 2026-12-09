@@ -1,7 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - Bot ids are random UUIDs, not a filesystem API.
 import * as NodeCrypto from "node:crypto";
 
-import type { ConnectorActionView, EmailDraft } from "@t3tools/bots/connectorActions";
+import type {
+  ConnectorActionView,
+  EmailDraft,
+  StripeRefundDraft,
+} from "@t3tools/bots/connectorActions";
 import { parseEmailDraft } from "@t3tools/bots/connectorActions";
 import type { BotConnector } from "@t3tools/bots/connectors";
 import { admitTokens } from "@t3tools/bots/policy";
@@ -248,6 +252,13 @@ export class BotStore extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<BotConnector>, BotStoreError>;
     /** Insert or replace one connector. The row has no token column. */
     readonly saveConnector: (botId: BotId, row: BotConnector) => Effect.Effect<void, BotStoreError>;
+    readonly deleteConnector: (botId: BotId, id: string) => Effect.Effect<void, BotStoreError>;
+    /** Saves a Stripe refund proposal. Stays `pending`; never executes without human approval. */
+    readonly proposeStripeRefund: (
+      botId: BotId,
+      threadId: string,
+      draft: StripeRefundDraft,
+    ) => Effect.Effect<{ readonly id: string; readonly status: "pending" }, BotStoreError>;
     /** Saves a draft. The row stays `pending`; this does not send. */
     readonly proposeEmailSend: (
       botId: BotId,
@@ -878,14 +889,30 @@ const make = Effect.gen(function* () {
       readonly description: string;
       readonly kind: string;
       readonly connected: number;
+      readonly config_json: string | null;
     }>`
-        SELECT id, name, description, kind, connected
+        SELECT id, name, description, kind, connected, config_json
         FROM bot_connectors
         WHERE bot_id = ${botId}
         ORDER BY id
       `.pipe(Effect.mapError(fail("list connectors")));
     return rows.flatMap((row): BotConnector[] => {
       if (row.kind !== "builtin" && row.kind !== "custom") return [];
+      let config: Record<string, unknown> | null = null;
+      if (row.config_json !== null && row.config_json !== "") {
+        try {
+          const parsed = JSON.parse(row.config_json);
+          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+            config = parsed as Record<string, unknown>;
+          }
+        } catch {}
+      }
+      const transport =
+        config?.transport === "mcp-http" ||
+        config?.transport === "http-api" ||
+        config?.transport === "stdio"
+          ? config.transport
+          : undefined;
       return [
         {
           id: row.id,
@@ -893,6 +920,11 @@ const make = Effect.gen(function* () {
           description: row.description,
           kind: row.kind,
           connected: Number(row.connected) !== 0,
+          ...(transport !== undefined ? { transport } : {}),
+          ...(typeof config?.endpointUrl === "string" ? { endpointUrl: config.endpointUrl } : {}),
+          ...(typeof config?.command === "string" ? { command: config.command } : {}),
+          ...(typeof config?.headerName === "string" ? { headerName: config.headerName } : {}),
+          ...(typeof config?.hasSecret === "boolean" ? { hasSecret: config.hasSecret } : {}),
         },
       ];
     });
@@ -1061,15 +1093,65 @@ const make = Effect.gen(function* () {
     row: BotConnector,
   ) {
     const connected = row.connected ? 1 : 0;
+    const configPayload =
+      row.kind === "custom"
+        ? JSON.stringify({
+            ...(row.transport !== undefined && row.transport !== null
+              ? { transport: row.transport }
+              : {}),
+            ...(row.endpointUrl !== undefined && row.endpointUrl !== null
+              ? { endpointUrl: row.endpointUrl }
+              : {}),
+            ...(row.command !== undefined && row.command !== null ? { command: row.command } : {}),
+            ...(row.headerName !== undefined && row.headerName !== null
+              ? { headerName: row.headerName }
+              : {}),
+            ...(row.hasSecret !== undefined ? { hasSecret: row.hasSecret } : {}),
+          })
+        : null;
     yield* sql`
-        INSERT INTO bot_connectors (bot_id, id, name, description, kind, connected)
-        VALUES (${botId}, ${row.id}, ${row.name}, ${row.description}, ${row.kind}, ${connected})
+        INSERT INTO bot_connectors (bot_id, id, name, description, kind, connected, config_json)
+        VALUES (${botId}, ${row.id}, ${row.name}, ${row.description}, ${row.kind}, ${connected}, ${configPayload})
         ON CONFLICT(bot_id, id) DO UPDATE SET
           name = ${row.name},
           description = ${row.description},
           kind = ${row.kind},
-          connected = ${connected}
+          connected = ${connected},
+          config_json = ${configPayload}
       `.pipe(Effect.mapError(fail("save a connector")));
+  });
+
+  const deleteConnector = Effect.fn("BotStore.deleteConnector")(function* (
+    botId: BotId,
+    id: string,
+  ) {
+    yield* sql`
+        DELETE FROM bot_connectors WHERE bot_id = ${botId} AND id = ${id}
+      `.pipe(Effect.mapError(fail("delete a connector")));
+  });
+
+  const proposeStripeRefund = Effect.fn("BotStore.proposeStripeRefund")(function* (
+    botId: BotId,
+    threadId: string,
+    draft: StripeRefundDraft,
+  ) {
+    const id = NodeCrypto.randomUUID();
+    const now = yield* nowIso();
+    const payload = yield* encodeUnknown({
+      chargeId: draft.chargeId,
+      amountCents: draft.amountCents,
+      reason: draft.reason,
+    }).pipe(Effect.mapError((cause) => fail("save a stripe refund proposal")(cause)));
+    yield* sql`
+        INSERT INTO bot_connector_actions (
+          id, bot_id, thread_id, connector, action, status, payload_json, error, from_address, sent_at, created_at
+        )
+        VALUES (
+          ${id}, ${botId}, ${threadId}, 'stripe', 'refund', 'pending', ${payload},
+          NULL, NULL, NULL, ${now}
+        )
+      `.pipe(Effect.mapError(fail("save a stripe refund proposal")));
+    return { id, status: "pending" as const };
   });
 
   return BotStore.of({
@@ -1108,6 +1190,8 @@ const make = Effect.gen(function* () {
     resetComputerContinuation,
     listConnectors,
     saveConnector,
+    deleteConnector,
+    proposeStripeRefund,
     proposeEmailSend,
     listEmailActions,
     claimEmailAction,

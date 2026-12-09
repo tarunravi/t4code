@@ -99,7 +99,14 @@ const serveBots = (
   secrets: Readonly<Record<string, string>> = {},
   google: {
     readonly token?: (form: URLSearchParams) => Response;
+    readonly upstream?: (
+      url: string,
+      method: string,
+      body: string,
+      auth: string | undefined,
+    ) => Response;
     readonly secretWrites?: Array<string>;
+    readonly secretRemoves?: Array<string>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -116,6 +123,10 @@ const serveBots = (
           set: (name: string, value: Uint8Array) => {
             google.secretWrites?.push(name);
             return secretStore.set(name, value);
+          },
+          remove: (name: string) => {
+            google.secretRemoves?.push(name);
+            return secretStore.remove(name);
           },
         };
       }),
@@ -155,7 +166,14 @@ const serveBots = (
             const response =
               request.url === "https://oauth2.googleapis.com/token" && google.token
                 ? google.token(new URLSearchParams(body))
-                : new Response(null, { status: 599 });
+                : google.upstream
+                  ? google.upstream(
+                      request.url,
+                      request.method,
+                      body,
+                      request.headers.authorization,
+                    )
+                  : new Response(null, { status: 599 });
             return HttpClientResponse.fromWeb(request, response);
           }),
         ),
@@ -199,9 +217,18 @@ const serveBots = (
         const body = (await response.json().catch(() => null)) as {
           readonly bot?: PresentedBot;
           readonly bots?: ReadonlyArray<PresentedBot>;
-          readonly connectors?: ReadonlyArray<{ readonly id: string; readonly connected: boolean }>;
+          readonly connectors?: ReadonlyArray<{
+            readonly id: string;
+            readonly connected: boolean;
+            readonly account?: string | null;
+            readonly scopes?: ReadonlyArray<string>;
+            readonly endpointUrl?: string | null;
+            readonly hasSecret?: boolean;
+          }>;
           readonly error?: string;
           readonly connected?: boolean;
+          readonly email?: string | null;
+          readonly account?: string | null;
           readonly authorizationUrl?: string;
           readonly ok?: boolean;
         } | null;
@@ -327,7 +354,7 @@ it.live("does not connect Gmail when no OAuth client is configured", () =>
     assert.strictEqual(connect.body?.authorizationUrl, undefined);
     assert.strictEqual(
       connect.body?.error,
-      "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret, bot-gmail-oauth-redirect-uri. The mailbox stays disconnected.",
+      "Missing from the secret store: bot-gmail-oauth-client-id, bot-gmail-oauth-client-secret. The mailbox stays disconnected.",
     );
     const toggled = yield* request(
       "/api/bots/wren/connectors",
@@ -435,8 +462,8 @@ it.live("stores Google's refresh token and shows Gmail connected", () =>
       post({ provider: "gmail", callbackUrl: `http://127.0.0.1/?state=${state}&code=4/fake-code` }),
     );
     assert.strictEqual(finish.status, 200);
-    assert.deepStrictEqual(finish.body, { ok: true, connected: true });
-    assert.deepStrictEqual(secretWrites, ["bot-gmail-oauth-refresh-token"]);
+    assert.deepInclude(finish.body, { ok: true, connected: true });
+    assert.include(secretWrites, "bot-gmail-oauth-refresh-token");
     const form = forms[0];
     assert.strictEqual(form?.get("grant_type"), "authorization_code");
     assert.strictEqual(form?.get("code"), "4/fake-code");
@@ -451,6 +478,204 @@ it.live("stores Google's refresh token and shows Gmail connected", () =>
     assert.strictEqual(challenge, consent.searchParams.get("code_challenge"));
     assert.strictEqual(emailConnected((yield* request("/api/bots/wren/connectors")).body), true);
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live(
+  "completes Gmail OAuth over an OS-assigned ephemeral loopback port (server mode) and supports disconnect",
+  () =>
+    Effect.gen(function* () {
+      const secretWrites: Array<string> = [];
+      const secretRemoves: Array<string> = [];
+      const forms: Array<URLSearchParams> = [];
+      const request = yield* serveBots(
+        [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+        BotStore.layer,
+        desktopClient,
+        {
+          secretWrites,
+          secretRemoves,
+          token: (form) => {
+            forms.push(form);
+            return Response.json({
+              access_token: "ya29.live",
+              refresh_token: "1//ephemeral-refresh",
+              scope:
+                "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+            });
+          },
+          upstream: (url) =>
+            url.endsWith("/gmail/v1/users/me/profile")
+              ? Response.json({ emailAddress: "tarunvravi@gmail.com" })
+              : new Response(null, { status: 404 }),
+        },
+      );
+      assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
+      const start = yield* request(
+        "/api/bots/wren/connectors/email",
+        post({ provider: "gmail", loopback: "server" }),
+      );
+      assert.strictEqual(start.status, 200);
+      const authUrl = new URL(start.body?.authorizationUrl ?? "");
+      const boundRedirect = authUrl.searchParams.get("redirect_uri") ?? "";
+      assert.match(boundRedirect, /^http:\/\/127\.0\.0\.1:\d+\/$/u);
+      const state = authUrl.searchParams.get("state") ?? "";
+
+      // Hit the actual server-bound ephemeral loopback port as Google's redirect would.
+      const callbackRes = yield* Effect.promise(() =>
+        fetch(`${boundRedirect}?state=${encodeURIComponent(state)}&code=4/ephemeral-code`),
+      );
+      assert.strictEqual(callbackRes.status, 200);
+      assert.strictEqual(forms[0]?.get("redirect_uri"), boundRedirect);
+
+      const afterConnect = yield* request("/api/bots/wren/connectors");
+      const gmail = afterConnect.body?.connectors?.find((c) => c.id === "email");
+      assert.strictEqual(gmail?.connected, true);
+      assert.strictEqual(gmail?.account, "tarunvravi@gmail.com");
+      assert.include(secretWrites, "bot-gmail-oauth-refresh-token");
+
+      const disc = yield* request("/api/bots/wren/connectors/email/disconnect", post({}));
+      assert.strictEqual(disc.status, 200);
+      assert.strictEqual(disc.body?.connectors?.find((c) => c.id === "email")?.connected, false);
+      assert.include(secretRemoves, "bot-gmail-oauth-refresh-token");
+    }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live(
+  "verifies Stripe, RevenueCat, Tailscale, Cloudflare, and Custom connectors before marking connected",
+  () =>
+    Effect.gen(function* () {
+      const secretWrites: Array<string> = [];
+      const secretRemoves: Array<string> = [];
+      const request = yield* serveBots(
+        [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+        BotStore.layer,
+        {},
+        {
+          secretWrites,
+          secretRemoves,
+          upstream: (url, _method, body, auth) => {
+            if (url === "https://api.stripe.com/v1/account") {
+              return auth === "Bearer rk_test_validkey123456"
+                ? Response.json({ id: "acct_123", business_profile: { name: "Tarun Labs" } })
+                : Response.json({ error: { message: "Invalid API Key" } }, { status: 401 });
+            }
+            if (url === "https://api.revenuecat.com/v2/projects/proj_abc/metrics/overview") {
+              return auth === "Bearer sk_rc_valid_secret_key"
+                ? Response.json({ metrics: [] })
+                : Response.json({ message: "Unauthorized" }, { status: 401 });
+            }
+            if (url === "https://api.tailscale.com/api/v2/oauth/token") {
+              return body.includes("good-secret")
+                ? Response.json({ access_token: "ts-access-ok" })
+                : Response.json({ error: "invalid_client" }, { status: 401 });
+            }
+            if (url === "https://api.tailscale.com/api/v2/tailnet/-/devices") {
+              return auth === "Bearer ts-access-ok"
+                ? Response.json({ devices: [{ name: "spark-t1" }, { name: "macbook" }] })
+                : Response.json({ message: "Unauthorized" }, { status: 401 });
+            }
+            if (url === "https://api.cloudflare.com/client/v4/user/tokens/verify") {
+              return auth === "Bearer cf-valid-token-1234567890"
+                ? Response.json({ success: true, result: { status: "active" } })
+                : Response.json(
+                    { success: false, errors: [{ message: "Invalid token" }] },
+                    { status: 401 },
+                  );
+            }
+            return new Response(null, { status: 404 });
+          },
+        },
+      );
+      assert.strictEqual((yield* request("/api/bots", post({ name: "Wren" }))).status, 201);
+
+      // Invalid keys must be rejected and stay disconnected without writing secrets.
+      const badStripe = yield* request(
+        "/api/bots/wren/connectors/stripe/connect",
+        post({ apiKey: "rk_test_invalid99999" }),
+      );
+      assert.strictEqual(badStripe.status, 400);
+      assert.strictEqual(badStripe.body?.connected, false);
+      assert.deepStrictEqual(secretWrites, []);
+
+      const badCf = yield* request(
+        "/api/bots/wren/connectors/cloudflare/connect",
+        post({ apiToken: "cf-bad-token-1234567890" }),
+      );
+      assert.strictEqual(badCf.status, 400);
+      assert.strictEqual(badCf.body?.connected, false);
+      assert.deepStrictEqual(secretWrites, []);
+
+      // Valid keys verify and connect.
+      const okStripe = yield* request(
+        "/api/bots/wren/connectors/stripe/connect",
+        post({ apiKey: "rk_test_validkey123456" }),
+      );
+      assert.strictEqual(okStripe.status, 200);
+      assert.strictEqual(okStripe.body?.connected, true);
+      assert.strictEqual(okStripe.body?.account, "Tarun Labs");
+
+      const okRc = yield* request(
+        "/api/bots/wren/connectors/revenuecat/connect",
+        post({ apiKey: "sk_rc_valid_secret_key", projectId: "proj_abc" }),
+      );
+      assert.strictEqual(okRc.status, 200);
+      assert.strictEqual(okRc.body?.connected, true);
+
+      const okTs = yield* request(
+        "/api/bots/wren/connectors/tailscale/connect",
+        post({ oauthClientId: "k123", oauthClientSecret: "good-secret", tailnet: "-" }),
+      );
+      assert.strictEqual(okTs.status, 200);
+      assert.strictEqual(okTs.body?.account, "Default tailnet (2 devices)");
+
+      const okCf = yield* request(
+        "/api/bots/wren/connectors/cloudflare/connect",
+        post({ apiToken: "cf-valid-token-1234567890", accountId: "acc999" }),
+      );
+      assert.strictEqual(okCf.status, 200);
+      assert.strictEqual(okCf.body?.account, "Account acc999");
+
+      // Custom connector saves secret in ServerSecretStore only and never returns it in GET.
+      const okCustom = yield* request(
+        "/api/bots/wren/connectors/custom/connect",
+        post({
+          name: "Linear MCP",
+          description: "Issue tracker",
+          transport: "mcp-http",
+          endpointUrl: "https://mcp.linear.app/sse",
+          headerName: "Authorization",
+          secretValue: "Bearer lin_secret_do_not_leak",
+        }),
+      );
+      assert.strictEqual(okCustom.status, 200);
+      const listed = yield* request("/api/bots/wren/connectors");
+      assert.strictEqual(JSON.stringify(listed.body).includes("lin_secret_do_not_leak"), false);
+      assert.strictEqual(JSON.stringify(listed.body).includes("rk_test_validkey123456"), false);
+      const linear = listed.body?.connectors?.find((c) => c.id === "linear-mcp");
+      assert.strictEqual(linear?.connected, true);
+      assert.strictEqual(linear?.hasSecret, true);
+      assert.strictEqual(linear?.endpointUrl, "https://mcp.linear.app/sse");
+
+      // Disconnect removes secrets and marks disconnected.
+      const discStripe = yield* request("/api/bots/wren/connectors/stripe/disconnect", post({}));
+      assert.strictEqual(discStripe.status, 200);
+      assert.strictEqual(
+        discStripe.body?.connectors?.find((c) => c.id === "stripe")?.connected,
+        false,
+      );
+      assert.include(secretRemoves, "bot-stripe-restricted-key");
+
+      const discCustom = yield* request(
+        "/api/bots/wren/connectors/linear-mcp/disconnect",
+        post({}),
+      );
+      assert.strictEqual(discCustom.status, 200);
+      assert.strictEqual(
+        discCustom.body?.connectors?.some((c) => c.id === "linear-mcp"),
+        false,
+      );
+      assert.include(secretRemoves, "bot-custom-connector-linear-mcp-secret");
+    }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.live("names Google's refusal without the code or the client secret", () =>
