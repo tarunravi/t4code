@@ -1,5 +1,6 @@
 import { msg, useGT } from "gt-react-native";
 import {
+  useEffect,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
@@ -14,6 +15,22 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { m } from "../../i18n/messages";
+import { inlineBotComputerViewer, listBotComputerViewerAssets } from "./viewerRequest";
+
+class ViewerAssetError extends Error {
+  constructor(readonly status: number) {
+    super("viewer asset");
+  }
+}
+
+async function readViewerAsset(url: string, headers: Readonly<Record<string, string>> | undefined) {
+  const response = await fetch(url, {
+    headers: headers === undefined ? undefined : { ...headers },
+    credentials: "omit",
+  });
+  if (!response.ok) throw new ViewerAssetError(response.status);
+  return response.text();
+}
 
 export interface BotComputerStreamRef {
   paste: (text: string) => void;
@@ -57,6 +74,8 @@ export function BotComputerWebView({
   const bootstrapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [status, setStatus] = useState<"connecting" | "streaming" | "error">("connecting");
   const [error, setError] = useState<string | null>(null);
+  const [documentHtml, setDocumentHtml] = useState<string | null>(null);
+  const authorization = props.headers?.Authorization ?? "";
   const clearBootstrapTimer = () => {
     if (bootstrapTimer.current === null) return;
     clearTimeout(bootstrapTimer.current);
@@ -73,16 +92,56 @@ export function BotComputerWebView({
   const bootstrapTimedOut = useEffectEvent(() =>
     fail(m(msg("The computer viewer could not start. Reconnect to try again."))),
   );
-  // The stream lives exactly as long as this view.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the bootstrap timeout and stops the computer WebView when this view unmounts
+  const assetsFailed = useEffectEvent((statusCode: number | null) => {
+    if (statusCode === 401 || statusCode === 403) {
+      props.onUnauthorized();
+      return;
+    }
+    fail(m(msg("The computer viewer could not load. Reconnect to try again.")));
+  });
+  // Script tags in the WebView cannot send the document's Authorization header, so the
+  // phone stays on a black page. Fetch the viewer with that header and inline it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads viewer.js with the credential a WebView script tag cannot send
+  useEffect(() => {
+    let cancelled = false;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Authorization and the viewer URL are the refetch signal. The header object is a new literal every render.
+    const headers = props.headers;
+    const documentUrl = props.uri;
+    void (async () => {
+      try {
+        const html = await readViewerAsset(documentUrl, headers);
+        const listed = listBotComputerViewerAssets(html, documentUrl);
+        const assets = new Map<string, string>();
+        await Promise.all(
+          listed.map(async (asset) => {
+            assets.set(asset.url, await readViewerAsset(asset.url, headers));
+          }),
+        );
+        if (cancelled) return;
+        setDocumentHtml(inlineBotComputerViewer({ html, documentUrl, assets }));
+      } catch (cause) {
+        if (cancelled) return;
+        assetsFailed(cause instanceof ViewerAssetError ? cause.status : null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authorization, props.uri]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps asset-load failures reportable until this view unmounts
   useLayoutEffect(() => {
     active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the bootstrap timeout and stops the computer WebView when this view unmounts
+  useLayoutEffect(() => {
     const view = webView.current;
     bootstrapTimer.current = setTimeout(bootstrapTimedOut, 20_000);
     return () => {
       if (bootstrapTimer.current !== null) clearTimeout(bootstrapTimer.current);
       bootstrapTimer.current = null;
-      active.current = false;
       view?.stopLoading();
     };
   }, []);
@@ -99,11 +158,18 @@ export function BotComputerWebView({
       return null;
     }
   })();
+  // Show the ticketed URL immediately. When the inlined document arrives, swap to it so a
+  // phone that cannot attach Authorization to viewer.js does not stay on a black page.
   const source =
-    props.headers === undefined ? { uri: props.uri } : { uri: props.uri, headers: props.headers };
+    documentHtml === null
+      ? props.headers === undefined
+        ? { uri: props.uri }
+        : { uri: props.uri, headers: props.headers }
+      : { html: documentHtml, baseUrl: props.uri };
   return (
     <View className="flex-1" style={{ backgroundColor: COMPUTER_BACKGROUND }}>
       <WebView<object>
+        key={documentHtml === null ? "uri" : "inline"}
         ref={webView}
         source={source}
         originWhitelist={["*"]}
