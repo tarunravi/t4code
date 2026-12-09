@@ -185,6 +185,7 @@ const make = Effect.gen(function* () {
       readonly existingDirs: ReadonlySet<string>;
     },
     markRefreshing: boolean,
+    dirInstances: ReadonlyMap<string, ProviderInstanceId>,
   ): ProviderUsageScan[] => {
     const scanned: ProviderUsageScan[] = [];
     for (const dir of dirs) {
@@ -196,8 +197,10 @@ const make = Effect.gen(function* () {
         !exists && !failed ? null : result.files.filter((file) => file.root === dir);
       const hasRecords =
         filesForDir !== null && filesForDir.some((file) => file.records.length > 0);
+      const instanceId = dirInstances.get(dir);
       scanned.push({
         dir,
+        ...(instanceId === undefined ? {} : { instanceId }),
         files: filesForDir,
         status: failed ? "partial" : "ok",
         ...(failed ? { message: "Some Antigravity history could not be read." } : {}),
@@ -261,7 +264,7 @@ const make = Effect.gen(function* () {
         Effect.provideService(Path.Path, path),
       );
       if (cachedResult.files.some((file) => file.records.length > 0)) {
-        return buildScanned(dirs, cachedResult, true);
+        return buildScanned(dirs, cachedResult, true, dirInstances);
       }
     }
 
@@ -276,7 +279,7 @@ const make = Effect.gen(function* () {
       const cachedResult = yield* readAntigravityUsageFromCache(dirs, windowStartMs, cache).pipe(
         Effect.provideService(Path.Path, path),
       );
-      return buildScanned(dirs, cachedResult, false);
+      return buildScanned(dirs, cachedResult, false, dirInstances);
     }
 
     return yield* scanLock.withPermit(
@@ -294,7 +297,7 @@ const make = Effect.gen(function* () {
             windowStartMs,
             cache,
           ).pipe(Effect.provideService(Path.Path, path));
-          return buildScanned(dirs, cachedResult, false);
+          return buildScanned(dirs, cachedResult, false, dirInstances);
         }
         const result = yield* readAntigravityUsage(dirs, windowStartMs, cache).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -303,7 +306,7 @@ const make = Effect.gen(function* () {
         // Never mark a partial scan fresh; a transient DB lock must retry on the next read.
         cache.lastScannedAtMs = result.errors.length === 0 ? yield* Clock.currentTimeMillis : 0;
         if (cache.dirty) yield* schedulePersist;
-        return buildScanned(dirs, result, false);
+        return buildScanned(dirs, result, false, dirInstances);
       }),
     );
   });

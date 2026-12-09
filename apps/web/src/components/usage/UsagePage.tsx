@@ -936,14 +936,17 @@ function UsageOverview({
               if (chosen !== undefined) setBreakdown(chosen);
             }}
           >
-            {(
-              [
-                { value: "model", label: gt`Model` },
-                { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
-              ] as const
-            ).map((option) => (
-              <Toggle key={option.value} value={option.value}>
-                {option.label}
+            {breakdowns.map((view) => (
+              <Toggle key={view} value={view}>
+                {view === "model"
+                  ? gt`Model`
+                  : view === "account"
+                    ? gt`Account`
+                    : view === "bot"
+                      ? gt`Bot`
+                      : shownHourly
+                        ? gt`Hour`
+                        : gt`Day`}
               </Toggle>
             ))}
           </ToggleGroup>

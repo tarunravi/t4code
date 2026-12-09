@@ -154,9 +154,11 @@ export function useVoiceTranscriptionDestination() {
     grantId: grant?.id ?? null,
     label: device
       ? APPLE_SPEECH_LABEL
-      : provider && environment
-        ? gt`${{ provider: CLOUD_SPEECH_LABELS[provider] }} via ${{ environment: environment.label }}`
-        : (environment?.label ?? null),
+      : codex
+        ? CODEX_SPEECH_LABEL
+        : provider && environment
+          ? gt`${{ provider: CLOUD_SPEECH_LABELS[provider] }} via ${{ environment: environment.label }}`
+          : (environment?.label ?? null),
     prepared: supported && canDictate ? connection : null,
   };
 }

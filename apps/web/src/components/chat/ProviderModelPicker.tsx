@@ -392,7 +392,17 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       modelOptionsByInstance={logicalOptionsByInstance}
       terminalOpen={props.terminalOpen ?? false}
       onRequestClose={() => setIsMenuOpen(false)}
-      {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
+      {...(props.onOpenProviderSetup
+        ? {
+            onOpenProviderSetup: (instanceId: ProviderInstanceId) =>
+              props.onOpenProviderSetup?.(
+                logicalInstanceEntries.find((entry) => entry.instanceId === instanceId)
+                  ?.accountEntries[0]?.instanceId ?? instanceId,
+              ),
+          }
+        : {})}
+      accountOffersModel={accountOffersModel}
+      getAccountDisabledReason={props.getModelDisabledReason}
       {...(props.onAddProvider
         ? {
             onAddProvider: () => {
@@ -404,7 +414,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       getModelDisabledReason={(instanceId, model) =>
         props.disabled
           ? gt`Model picker is disabled`
-          : (props.getModelDisabledReason?.(instanceId, model) ?? null)
+          : (props.getModelDisabledReason?.(resolveSelectionInstance(instanceId, model), model) ??
+            null)
       }
       onInstanceModelChange={handleInstanceModelChange}
       {...(docked

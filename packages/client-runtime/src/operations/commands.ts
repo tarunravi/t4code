@@ -205,14 +205,6 @@ interface StartThreadBootstrap {
     readonly projectId: ProjectId;
     readonly title: string;
   };
-  /**
-   * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
-   * Used only with an explicit `modelSelection`; otherwise the server's current one is read.
-   */
-  readonly existingThread?: {
-    readonly projectId: ProjectId;
-    readonly title: string;
-  };
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;

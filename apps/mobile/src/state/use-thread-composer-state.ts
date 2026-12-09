@@ -77,6 +77,7 @@ import {
   buildThreadFeed,
   createThreadFeedCache,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { picksThreadAccount } from "./thread-outbox-model";
 import {
   acknowledgedThreadMessagesAtom,
   pruneCaughtUpAcknowledgedThreadMessages,
@@ -361,11 +362,13 @@ export function useThreadComposerState(input: {
   const threadDraftSettings = useComposerDraftSettings(selectedThreadKey);
   const selectedThreadQueueCount = selectedThreadQueuedMessages.length;
   const selectedThread = selectedThreadShell;
+  const botChat = selectedThread !== null && isBotManagedThread(selectedThread);
   const serverConfig = selectedEnvironmentRuntime?.serverConfig;
   const threadModelSelection = selectedThread
     ? resolveThreadModelSelection(serverConfig, selectedThread)
     : null;
-  const modelSelection = selectedDraft.modelSelection ?? threadModelSelection;
+  const modelSelection =
+    (botChat ? undefined : selectedDraft.modelSelection) ?? threadModelSelection;
   const pendingHandoff = resolvePendingHandoff(
     selectedThreadProjection?.projection,
     isModelSelectionUnavailable(serverConfig, modelSelection, selectedThread?.projectId ?? null)
@@ -687,7 +690,8 @@ export function useThreadComposerState(input: {
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
     const modelSelection =
-      draft.modelSelection ?? resolveThreadModelSelection(serverConfig, thread);
+      (botChat ? undefined : draft.modelSelection) ??
+      resolveThreadModelSelection(serverConfig, thread);
     const modelUnavailable =
       selectedEnvironmentRuntime?.connectionState === "connected" &&
       isModelSelectionUnavailable(serverConfig, modelSelection, thread.projectId);

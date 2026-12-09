@@ -3,7 +3,6 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle";
 import * as Planetscale from "@alchemy.run/planetscale";
 import * as Alchemy from "alchemy";
-import * as Output from "alchemy/Output";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import * as Context from "effect/Context";
@@ -73,10 +72,6 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
 
   return { branch, database, runtimeRole };
 });
-
-// Created in the PlanetScale dashboard on prod's main branch; Alchemy has no resource for it.
-// A dedicated bouncer runs off the primary node, so pooling no longer competes with Postgres for CPU.
-const RELAY_DEDICATED_PGBOUNCER = "relay";
 
 export const RelayHyperdrive = Effect.gen(function* () {
   const { stage } = yield* Alchemy.Stack;

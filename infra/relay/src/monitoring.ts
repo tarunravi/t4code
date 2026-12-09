@@ -29,10 +29,6 @@ const databaseHealthValue = (field: string) =>
 // an uninterrupted span without an error counts as connected.
 const CONNECTED = `error != true and tostring(['attributes.custom']['effect.fiber.interrupted']) != "true"`;
 
-// A connect cut off by the relay deadline is interrupted, not errored, so only
-// an uninterrupted span without an error counts as connected.
-const CONNECTED = `error != true and tostring(['attributes.custom']['effect.fiber.interrupted']) != "true"`;
-
 // Status codes, not span errors: a request cut off by the relay deadline ends
 // as an interrupted span with no error flag, but still answers 504.
 // Below `minimum` requests the rate reads 0, so a quiet window cannot page.

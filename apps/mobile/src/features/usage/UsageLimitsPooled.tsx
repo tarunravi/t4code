@@ -54,19 +54,6 @@ const PACE_LABEL = {
   under: msg("Under pace"),
 } as const;
 
-function accountName(account: LimitAccount, resolve: MessageResolver) {
-  if (account.displayName) return account.displayName;
-  if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
-  return (
-    emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
-  );
-}
-
-function emailInitials(email: string) {
-  const [local = "", domain = ""] = email.split("@");
-  return `${local[0] ?? ""}${domain[0] ?? ""}`.toUpperCase();
-}
-
 function accountHue(email: string) {
   let hash = 0;
   for (let index = 0; index < email.length; index += 1) {
@@ -287,8 +274,20 @@ function PoolWindowCard({
             accessibilityRole="button"
             accessibilityLabel={
               timeLeft === null
-                ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`
-                : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ timeLeft }}% of the window left`
+                ? gt("Segment {index}, {account}, {remaining}% left", {
+                    index: index + 1,
+                    account: displayName,
+                    remaining: remainingPercent(window),
+                  })
+                : gt(
+                    "Segment {index}, {account}, {remaining}% left, {timeLeft}% of the window left",
+                    {
+                      index: index + 1,
+                      account: displayName,
+                      remaining: remainingPercent(window),
+                      timeLeft,
+                    },
+                  )
             }
             accessibilityHint={gt`Show account details`}
             onPress={() => openAccount(account)}
@@ -381,24 +380,38 @@ function PoolWindowCard({
             accessibilityRole="button"
             accessibilityLabel={
               resetsIn && credits
-                ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}, ${plural(
-                    { credits },
+                ? gt(
+                    "Segment {index}, {account}, {remaining}% left, {resetsIn}, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
                     {
-                      one: part`${{ credits }} reset credit banked`,
-                      other: part`${{ credits }} reset credits banked`,
+                      index: index + 1,
+                      account: displayName,
+                      remaining: remainingPercent(window),
+                      resetsIn,
+                      credits,
                     },
-                  )}`
+                  )
                 : resetsIn
-                  ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}`
+                  ? gt("Segment {index}, {account}, {remaining}% left, {resetsIn}", {
+                      index: index + 1,
+                      account: displayName,
+                      remaining: remainingPercent(window),
+                      resetsIn,
+                    })
                   : credits
-                    ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${plural(
-                        { credits },
+                    ? gt(
+                        "Segment {index}, {account}, {remaining}% left, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
                         {
-                          one: part`${{ credits }} reset credit banked`,
-                          other: part`${{ credits }} reset credits banked`,
+                          index: index + 1,
+                          account: displayName,
+                          remaining: remainingPercent(window),
+                          credits,
                         },
-                      )}`
-                    : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`
+                      )
+                    : gt("Segment {index}, {account}, {remaining}% left", {
+                        index: index + 1,
+                        account: displayName,
+                        remaining: remainingPercent(window),
+                      })
             }
             accessibilityHint={gt`Show account details`}
             onPress={() => openAccount(account)}

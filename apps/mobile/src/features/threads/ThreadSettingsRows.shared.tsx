@@ -124,6 +124,14 @@ export function ModelRowContent(
             ) : null}
             {props.option.poolBlock === "exhausted" ? (
               <Text className="text-xs text-foreground">
+                {gt`Every account is out of usage for this model`}
+              </Text>
+            ) : props.option.poolBlock === "unavailable" ? (
+              <Text className="text-xs text-foreground">
+                {gt`No signed-in account can run this model`}
+              </Text>
+            ) : props.option.isUnavailable ? (
+              <Text className="text-xs text-foreground">
                 {gt({ context: "model cannot be used" })`Unavailable`}
               </Text>
             ) : null}

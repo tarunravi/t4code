@@ -286,6 +286,8 @@ import {
   useComboboxFilter,
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { BotsSidebarSection, SidebarThreadsHeader } from "./bots/BotsSidebarSection";
+import { useBotRegistry } from "./bots/botRegistry";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -1242,6 +1244,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
+  // Bot threads open from the Bots section only, so no grouping, reveal or search lists them.
   const threads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
@@ -3950,7 +3953,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             />
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {threadListShown && showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>

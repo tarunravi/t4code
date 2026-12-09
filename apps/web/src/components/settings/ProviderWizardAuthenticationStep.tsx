@@ -9,6 +9,10 @@ import { Button } from "../ui/button";
 import { WizardFooter, WizardPanel } from "../ui/wizard";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { ProviderSetupSection } from "./ProviderSetupSection";
+import {
+  SIGN_IN_DISCOVERY_TIMEOUT_MS,
+  wizardAuthView,
+} from "./ProviderWizardAuthenticationStep.logic";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
 

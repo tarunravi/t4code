@@ -4,6 +4,8 @@ import {
   moveThreadDetailsBlock,
   resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
+  setThreadDetailsItem,
+  THREAD_DETAILS_ITEMS,
 } from "./threadDetailsItems";
 
 describe("thread details items", () => {

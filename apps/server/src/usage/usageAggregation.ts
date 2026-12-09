@@ -481,7 +481,14 @@ export class UsageAggregator {
     ) {
       return false;
     }
-    const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
+    const bucket = this.#bucketFor(
+      entry.day,
+      -1,
+      entry.provider,
+      entry.model,
+      sourcePath ?? "",
+      "",
+    );
     const totals = bucket.totals;
     totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
     totals.cachedInputTokens += entry.totals.cachedInputTokens;
@@ -613,9 +620,11 @@ export class UsageAggregator {
     for (const [key, bucket] of this.#buckets) {
       const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
       const modelStart = day.length + hourStart.length + provider.length + 3;
-      const sourceSeparator = key.lastIndexOf("\u0000");
+      const botSeparator = key.lastIndexOf("\u0000");
+      const sourceSeparator = key.lastIndexOf("\u0000", botSeparator - 1);
       const model = key.slice(modelStart, sourceSeparator);
-      const sourcePath = key.slice(sourceSeparator + 1);
+      const sourcePath = key.slice(sourceSeparator + 1, botSeparator);
+      const botId = key.slice(botSeparator + 1);
       const category = bucket.categoryCostUsd;
       const fastCostUsd = roundUsd(bucket.fastCostUsd);
       const ultrafastCostUsd = roundUsd(bucket.ultrafastCostUsd);

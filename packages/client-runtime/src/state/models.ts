@@ -139,16 +139,23 @@ export function threadRuntimeIsActive(runtime: ThreadStructureRuntime | null | u
   return runtime !== null && runtime !== undefined && threadRunStatusIsActive(runtime.status);
 }
 
-/** Whether the thread is at work, so its row shows its environment's connection. */
-export function threadFollowsConnection(
-  thread: Pick<EnvironmentThreadShell, "runtime"> & {
-    readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
-  },
-): boolean {
-  return (
-    threadRuntimeIsActive(thread.runtime) ||
-    (thread.runtime?.status === "idle" &&
-      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+type BotWorkingThread = {
+  readonly archivedAt: string | null;
+  readonly deletedAt: string | null;
+  readonly runtime: ThreadStructureRuntime | null | undefined;
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"];
+  readonly source: { readonly managedByBotId?: string | undefined };
+};
+
+/** A bot stays working while one of its live threads has a run or pending subagents. */
+export function botIsWorking(threads: readonly BotWorkingThread[], botId: string): boolean {
+  return threads.some(
+    (thread) =>
+      thread.source.managedByBotId === botId &&
+      thread.archivedAt === null &&
+      thread.deletedAt === null &&
+      (threadRuntimeIsActive(thread.runtime) ||
+        thread.pendingBackgroundTasks?.some((task) => task.kind === "subagent") === true),
   );
 }
 
@@ -305,6 +312,19 @@ export function indexBotActivity(threads: readonly EnvironmentThreadShell[]) {
       };
     },
   };
+}
+
+/** Whether the thread is at work, so its row shows its environment's connection. */
+export function threadFollowsConnection(
+  thread: Pick<EnvironmentThreadShell, "runtime"> & {
+    readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  },
+): boolean {
+  return (
+    threadRuntimeIsActive(thread.runtime) ||
+    (thread.runtime?.status === "idle" &&
+      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+  );
 }
 
 export function resolveThreadConnectionStatus(

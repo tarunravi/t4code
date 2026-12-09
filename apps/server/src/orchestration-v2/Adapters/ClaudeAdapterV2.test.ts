@@ -288,6 +288,20 @@ describe("ClaudeAdapterV2 native resume history", () => {
       ]),
       "completed-tool",
     );
+  });
+});
+
+describe("ClaudeAdapterV2 bot threads", () => {
+  const t3Mcp = { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } };
+  const appendOf = (options: ReturnType<typeof ClaudeAdapterV2.makeClaudeQueryOptions>) =>
+    typeof options.systemPrompt === "object" && "append" in options.systemPrompt
+      ? (options.systemPrompt.append ?? "")
+      : "";
+
+  it("blocks native Agent and Workflow only on a bot's thread", () => {
+    assert.isTrue(
+      ClaudeAdapterV2.claudeBlocksNativeDelegation({ managedByBotId: "bot-lumi" as never }),
+    );
     assert.isFalse(ClaudeAdapterV2.claudeBlocksNativeDelegation({}));
     const bot = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,

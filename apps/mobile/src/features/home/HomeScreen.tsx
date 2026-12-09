@@ -131,6 +131,8 @@ import {
   useThreadListSelection,
   type BulkThreadListHandlers,
 } from "../threads/ThreadListSelectionBar";
+import { belongsOnBotChat } from "../bots/botPresentation";
+import { useBotRoster } from "../../state/bots";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -407,6 +409,22 @@ export function HomeScreen(props: HomeScreenProps) {
   const projectIconFallbacksByKey = useMemo(
     () => homeProjectIconFallbacksByKey(projectScopes),
     [projectScopes],
+  );
+  const hasSearchQuery = props.searchQuery.trim().length > 0;
+  const bots = useBotRoster(props.environments);
+  const botThreadKeys = useMemo(
+    () =>
+      new Set(
+        bots.flatMap(({ environmentId, threadId }) =>
+          threadId === null ? [] : [scopedThreadKey(environmentId, threadId)],
+        ),
+      ),
+    [bots],
+  );
+  // Bot chats live on the Bots tab. Leaving them here would open the thread toolbar.
+  const listThreads = useMemo(
+    () => props.threads.filter((thread) => !belongsOnBotChat(thread, botThreadKeys)),
+    [botThreadKeys, props.threads],
   );
   const projectByKey = (() => {
     const map = new Map<string, EnvironmentProject>();

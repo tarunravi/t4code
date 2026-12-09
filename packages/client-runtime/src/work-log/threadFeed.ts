@@ -1,5 +1,6 @@
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
+import { isMessageBotItem } from "../state/botChat.ts";
 import {
   selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
@@ -1840,6 +1841,7 @@ function presentationRestart(
     previous.display.toolCallVisibility !== display.toolCallVisibility ||
     previous.display.revealedMessageId !== display.revealedMessageId ||
     previous.display.windowsHost !== display.windowsHost ||
+    previous.display.botChat !== display.botChat ||
     !setsEqual(previous.expandedRunIds, expandedRunIds) ||
     !setsEqual(previous.expandedWorkGroupIds, expandedWorkGroupIds)
   ) {
@@ -1906,7 +1908,7 @@ function activityGroupForVisibility(
   if (cached?.visibility === visibility && cached.botChat === botChat) return cached.group;
   const activities = entry.activities.filter((activity) =>
     visibility === "zen"
-      ? zenKeepsActivity(activity)
+      ? zenKeepsActivity(activity, botChat)
       : !workEntryHiddenByToolCallVisibility(activity.workEntry, visibility) ||
         // Keep deferred-turn anchors so their fold stays reachable even when tool calls are hidden.
         activity.projectedItem.item.deferredWork?.deferredTurn === true,
@@ -1953,6 +1955,46 @@ function splitTrailingActivityGroup(entry: ThreadFeedActivityGroup) {
         }));
   trailingActivityGroups.set(entry, split);
   return split;
+}
+
+/** Whether every activity in a group is a `message_bot` call. */
+export function isBotExchangeActivityGroup(
+  entry: Pick<ThreadFeedActivityGroup, "activities">,
+): boolean {
+  return (
+    entry.activities.length > 0 &&
+    entry.activities.every((activity) => isMessageBotItem(activity.projectedItem.item))
+  );
+}
+
+const botExchangeRuns = new WeakMap<ThreadFeedActivityGroup, ThreadFeedActivityGroup[]>();
+
+/**
+ * A group cut into consecutive runs of `message_bot` calls and other activities, so each run
+ * of bot messages renders as its own rows. The first run keeps the group's id.
+ */
+function splitBotExchangeRuns(entry: ThreadFeedActivityGroup): ThreadFeedActivityGroup[] {
+  const cached = botExchangeRuns.get(entry);
+  if (cached !== undefined) return cached;
+  const runs: ThreadFeedActivity[][] = [];
+  let previous: boolean | null = null;
+  for (const activity of entry.activities) {
+    const exchange = isMessageBotItem(activity.projectedItem.item);
+    if (exchange === previous) runs.at(-1)!.push(activity);
+    else runs.push([activity]);
+    previous = exchange;
+  }
+  const groups =
+    runs.length <= 1
+      ? [entry]
+      : runs.map((activities, index) => ({
+          ...entry,
+          id: index === 0 ? entry.id : activities[0]!.id,
+          createdAt: activities[0]!.createdAt,
+          activities,
+        }));
+  botExchangeRuns.set(entry, groups);
+  return groups;
 }
 
 function isSteerMessage(message: ThreadFeedMessage): boolean {
@@ -2121,7 +2163,8 @@ export function deriveThreadFeedPresentation(
     >
   > = [];
   const retainedFeedIndices: number[] = [];
-  const { toolCallVisibility, revealedMessageId } = display;
+  const { botChat = false, revealedMessageId } = display;
+  const toolCallVisibility = botChat ? "zen" : display.toolCallVisibility;
   const windowsHost = display.windowsHost ?? false;
   const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
   const activeRunId = unsettledRunId(latestRun);
@@ -2601,7 +2644,8 @@ function appendPresentedFeedEntry(
       (singleActivity.prominent ||
         (singleActivity.projectedItem.item.type === "error" &&
           singleActivity.projectedItem.item.status === "failed") ||
-        singleActivity.projectedItem.item.type === "notification"))
+        singleActivity.projectedItem.item.type === "notification")) ||
+    (botChat && isBotExchangeActivityGroup(entry))
   ) {
     result.push(entry);
     return;

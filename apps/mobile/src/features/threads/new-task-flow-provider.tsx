@@ -520,22 +520,18 @@ export function NewTaskFlowProvider(
     selectedEnvironmentServerConfig?.providers.find(
       (provider) => provider.instanceId === selectedModel?.instanceId,
     ) ?? null;
-  const setSelectedModelKey = (
-    key: string | null,
+  const setSelectedModel = (
+    pick: ModelSelection,
+    explicitAccount: boolean,
     options?: ReadonlyArray<ProviderOptionSelection>,
   ) => {
-    if (!key || !selectedProjectDraftKey) {
-      return;
-    }
-    const option = modelOptions.find((candidate) => candidate.key === key);
-    if (!option) {
-      return;
-    }
-    const selection = options
-      ? { ...option.selection, options }
-      : withRememberedModelOptions(option.selection);
+    if (!selectedProjectDraftKey) return;
+    const selection = options ? { ...pick, options } : withRememberedModelOptions(pick);
     rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    updateComposerDraftSettings(selectedProjectDraftKey, {
+      modelSelection: selection,
+      explicitAccount,
+    });
     setStickyComposerModelSelection(selection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {

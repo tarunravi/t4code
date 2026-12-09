@@ -35,6 +35,8 @@ CODEX_HOME=~/.codex_personal codex login
 
 To switch accounts mid-thread, pick another compatible Codex instance sharing the same **CODEX_HOME path** from the model picker.
 
+To spread new threads across Codex CLI logins, turn on **Pool accounts** under **Billed from** on any Codex account. Each new thread starts on the login with the most measured headroom, and stays there even when that login hits a usage limit. Managed ChatGPT accounts and ChatGPT account connections don't report usage, so pooling leaves them out. Models set to a specific account always run there.
+
 ## Connect a ChatGPT account
 
 T3 Code can also run its own Codex runtime on a ChatGPT account connection. Open **Settings → Providers → Add provider → Codex** and choose **Connect a ChatGPT account instead**. Connections you made earlier keep working as before.

@@ -53,6 +53,7 @@ import {
   recordVisitForThread,
   resetBrowserHistoryForTests,
   startPreviewTitleRecording,
+  upsertHistoryEntry,
   useBrowserHistoryStore,
 } from "./browserHistoryStore";
 import { applyPreviewServerSnapshot, resetPreviewStateForTests } from "./previewStateStore";

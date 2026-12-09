@@ -83,6 +83,7 @@ export function limitsNotice(
 export function collectLimitNotices(
   presentations: LimitPresentations,
   resolve: M = mFallback,
+  includeNativeProvider: (provider: ServerProvider) => boolean = () => true,
 ): readonly string[] {
   const label = (environmentLabel: string, subject: string) =>
     presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;

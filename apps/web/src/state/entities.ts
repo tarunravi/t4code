@@ -106,6 +106,28 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
   return useAtomValue(environmentProjects.projectsAtom);
 }
 
+/** Keeps an array's identity while its elements stay the same, so readers do not re-render. */
+function stableFilter<T>(predicate: (value: T) => boolean) {
+  let previous: ReadonlyArray<T> = [];
+  return (values: ReadonlyArray<T>): ReadonlyArray<T> => {
+    const next = values.filter(predicate);
+    if (next.length === values.length) return values;
+    if (arrayElementsEqual(previous, next)) return previous;
+    previous = next;
+    return next;
+  };
+}
+
+const listedProjectsAtom = Atom.map(
+  environmentProjects.projectsAtom,
+  stableFilter<EnvironmentProject>((project) => !isBotProject(project)),
+).pipe(Atom.withLabel("web-listed-projects"));
+
+/** Projects without the bots' own, for lists and pickers; resolve a project by ref with `useProject`. */
+export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
+  return useAtomValue(listedProjectsAtom);
+}
+
 /**
  * Providers and host pressure are left out; read them with `useEnvironmentProviders()` and
  * `environmentHostPressureAtom`.
@@ -179,13 +201,39 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
   );
 }
 
-/** Every thread shell, held through streaming ticks and recorded opens unless `live` is set. */
-export function useQuietThreadShells(live = false): ReadonlyArray<EnvironmentThreadShell> {
+/** Every thread shell, held through streaming ticks; see quietThreadShellAtom. */
+const listedQuietThreadShellsAtom = Atom.map(
+  environmentThreadShells.quietThreadShellsAtom,
+  stableFilter<EnvironmentThreadShell>((thread) => !isBotThread(thread)),
+).pipe(Atom.withLabel("web-listed-quiet-thread-shells"));
+
+const quietBotThreadShellsAtom = Atom.map(
+  environmentThreadShells.quietThreadShellsAtom,
+  stableFilter<EnvironmentThreadShell>(isBotThread),
+).pipe(Atom.withLabel("web-quiet-bot-thread-shells"));
+
+/**
+ * Thread shells for lists that arrange threads, held through streaming ticks and recorded opens
+ * unless `live` is set. Bot threads are opt-in.
+ */
+export function useQuietThreadShells(
+  live = false,
+  includeBots = false,
+): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(
-    live
-      ? environmentThreadShells.visibleThreadShellsAtom
-      : environmentThreadShells.quietThreadShellsAtom,
+    includeBots
+      ? live
+        ? environmentThreadShells.visibleThreadShellsAtom
+        : environmentThreadShells.quietThreadShellsAtom
+      : live
+        ? listedVisibleThreadShellsAtom
+        : listedQuietThreadShellsAtom,
   );
+}
+
+/** Quiet shells of the bots' own threads, for the Bots section. */
+export function useQuietBotThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(quietBotThreadShellsAtom);
 }
 
 export function useChildThreadInputs(ref: ScopedThreadRef | null) {

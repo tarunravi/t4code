@@ -14,6 +14,7 @@ import {
   deriveAvailableRevertTurnCounts,
   deriveThreadPendingBackgroundTasks,
   snapshotComposerSend,
+  getStartedThreadModelChangeBlockReason,
   resolveProactiveSubagentsOfferRevision,
 } from "./ChatView.logic";
 import {
@@ -298,6 +299,35 @@ describe("getStartedThreadModelChangeBlockReason", () => {
   });
 });
 
+describe("getStartedThreadModelChangeBlockReason", () => {
+  it("treats account choices in one logical multi-account provider as routing, not a provider switch", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const driverOfInstanceId = (instanceId: ProviderInstanceId) =>
+      instanceId === personal || instanceId === work ? codex : null;
+
+    expect(
+      getStartedThreadModelChangeBlockReason({
+        hasStartedSession: true,
+        currentModelSelection: { instanceId: work, model: "gpt-6.2" },
+        currentProviderInstanceId: work,
+        nextModelSelection: { instanceId: personal, model: "gpt-6.2" },
+        driverOfInstanceId,
+      }),
+    ).toBeNull();
+    expect(
+      getStartedThreadModelChangeBlockReason({
+        hasStartedSession: true,
+        currentModelSelection: { instanceId: work, model: "gpt-6.2" },
+        currentProviderInstanceId: work,
+        nextModelSelection: { instanceId: ProviderInstanceId.make("claude"), model: "claude" },
+        driverOfInstanceId,
+      }),
+    ).not.toBeNull();
+  });
+});
+
 describe("resolveComposerProviderSelection", () => {
   const catalogModels: ServerProvider["models"] = [
     { slug: "gemini-pro", name: "Gemini Pro", isCustom: false, capabilities: null },
@@ -354,6 +384,20 @@ describe("resolveComposerProviderSelection", () => {
       ).toBe(importedEntry.instanceId);
     },
   );
+
+  it("keeps a logical multi-account selection logical while using an enabled account for capabilities", () => {
+    const personal = entry("codex", "codex", { enabled: false });
+    const work = entry("codex", "codex_work");
+    const selection = resolveComposerProviderSelection({
+      entries: [personal, work],
+      candidateInstanceIds: [personal.instanceId],
+      lockedProvider: null,
+      lockedInstanceId: null,
+    });
+
+    expect(selection.selectedProviderEntry?.instanceId).toBe(work.instanceId);
+    expect(selection.selectedInstanceId).toBe(personal.instanceId);
+  });
 
   it("keeps a logical multi-account selection logical while using an enabled account for capabilities", () => {
     const personal = entry("codex", "codex", { enabled: false });

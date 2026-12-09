@@ -116,8 +116,12 @@ function EnvironmentProviders({
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly canManage: boolean;
 }) {
-  const accounts = providers.filter(canManageProvider);
-  // Claude on an older server has no in-app sign-in; each account is its own instance on a signed-in config folder.
+  // Multi-account providers stay visible even when their sign-in is external: the logical
+  // account group is also where mobile shows their limits, pooling, and billing pins.
+  const accounts = providers.filter(
+    (provider) => canManageProvider(provider) || MULTI_ACCOUNT_DRIVERS.has(provider.driver),
+  );
+  // Claude has no in-app sign-in; each account is its own instance on a signed-in config folder.
   const claudeAccounts = providers.filter(
     (provider) => provider.driver === CLAUDE_DRIVER && !canManageProvider(provider),
   );
@@ -743,19 +747,26 @@ function ProviderAccount({
   const status =
     active || (!needsSignIn && (state?.phase === "failed" || state?.phase === "cancelled"))
       ? state.message
-      : !provider.enabled
-        ? gt`Turned off`
-        : signedIn
-          ? gt`Signed in`
-          : isDiscovering
-            ? gt`Discovering sign-in methods…`
-            : needsExternalSetup
-              ? gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`
-              : !provider.installed
-                ? gt`Not installed`
-                : usesCredentials
-                  ? gt`Connect to load models`
-                  : gt`Not signed in`;
+      : needsSignIn
+        ? gt("Your saved sign-in has expired.")
+        : !provider.enabled
+          ? gt("Turned off")
+          : signedIn
+            ? gt("Signed in")
+            : isDiscovering
+              ? gt("Discovering sign-in methods…")
+              : needsExternalSetup
+                ? gt("No in-app sign-in advertised. Follow the provider's docs to finish setup.")
+                : !provider.installed
+                  ? gt("Not installed")
+                  : usesCredentials
+                    ? gt("Connect to load models")
+                    : gt("Not signed in");
+  const usageRemaining = accountUsageRemainingPercent(provider, nowMs);
+  const statusWithUsage =
+    signedIn && !active && provider.enabled && usageRemaining !== null && status
+      ? gt("{status} · {remaining}% left", { status, remaining: usageRemaining })
+      : status;
   // A provider with several sign-in methods picks one from a menu on the same control.
   const methodActions: MenuAction[] = methods.map((method) => ({
     id: `method:${method.id}`,
@@ -884,14 +895,14 @@ function ProviderAccount({
     >
       <ControlPill
         variant="primary"
-        label={gt`Sign in`}
-        accessibilityLabel={gt`Sign in to ${{ provider: name }}`}
+        label={needsSignIn ? gt("Sign in again") : gt("Sign in")}
+        accessibilityLabel={gt("Sign in to {provider}", { provider: name })}
       />
     </Menu>
   ) : canSignIn && !signedIn ? (
     <ControlPill
       variant="primary"
-      label={usesCredentials ? gt`Connect` : gt`Sign in`}
+      label={needsSignIn ? gt("Sign in again") : usesCredentials ? gt("Connect") : gt("Sign in")}
       accessibilityLabel={
         usesCredentials
           ? gt`Connect to ${{ provider: name }}`

@@ -178,6 +178,10 @@ type PendingBackgroundWorkTurnItem = {
   readonly childThreadId?: ThreadId | null;
   readonly origin?: string;
   readonly subagentId?: string;
+  readonly remoteChild?: Extract<
+    OrchestrationV2PendingBackgroundTask,
+    { readonly kind: "subagent" }
+  >["remoteChild"];
 };
 
 function isLatestRunSettledForBackgroundWait(

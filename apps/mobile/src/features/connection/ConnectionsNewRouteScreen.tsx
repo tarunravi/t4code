@@ -203,8 +203,12 @@ function PairingForm({
     setOwnAttempt(true);
     setSubmitError(null);
     setIsSubmitting(true);
-    onChangeConnectionPairingUrl(pairingUrl);
-    const outcome = await onConnectPress(pairingUrl, routeFor);
+    onChangeConnectionPairingDraft({ host: hostInput, code });
+    const outcome = await onConnectPress({
+      host,
+      pairingCode: code,
+      ...(routeFor === undefined ? {} : { expectedEnvironmentId: routeFor }),
+    });
     if (!mountedRef.current) return;
     setIsSubmitting(false);
     setSubmitError(outcome.error);

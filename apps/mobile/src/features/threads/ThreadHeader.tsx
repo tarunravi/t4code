@@ -27,6 +27,8 @@ import {
 export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
+  readonly botSettings?: AppBarAction;
+  readonly botComputer?: AppBarAction;
   readonly subtitleAccent?: boolean;
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
@@ -73,7 +75,7 @@ export function ThreadHeader(props: {
   }
   if (props.cwd && serverConfig?.availableEditors.includes("devin")) {
     actions.push({
-      accessibilityLabel: gt`Open in ${{ editor: "Devin" }}`,
+      accessibilityLabel: gt("Open in {editor}", { editor: "Devin" }),
       icon: "desktopcomputer",
       subtitle: serverConfig.environment.label,
       overflowOnly: true,
@@ -86,11 +88,16 @@ export function ThreadHeader(props: {
           input: { cwd: props.cwd, editor: "devin" },
         });
         if (AsyncResult.isFailure(result)) {
-          Dialog.alert(gt`Open in ${{ editor: "Devin" }}`, String(Cause.squash(result.cause)));
+          Dialog.alert(
+            gt("Open in {editor}", { editor: "Devin" }),
+            String(Cause.squash(result.cause)),
+          );
         }
       },
     });
   }
+  if (props.botSettings) actions.unshift(props.botSettings);
+  if (props.botComputer) actions.unshift(props.botComputer);
   const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
 
   return (

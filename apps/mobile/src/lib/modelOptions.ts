@@ -379,6 +379,12 @@ function mergeLogicalAccountOptions(
         explicitAccount: true,
       };
     });
+    const pooled = pooledModelChoice({
+      driver,
+      accounts: accountProviders.filter((provider) => provider.driver === driver),
+      model: slug,
+      nowMs: Date.now(),
+    });
     return {
       ...chosen,
       key,
@@ -386,6 +392,9 @@ function mergeLogicalAccountOptions(
       providerBadge: undefined,
       providerLabel: logicalProviderLabel(driver),
       accountOptions,
+      ...(pooled?.selectable === false && pooled.disabledReason !== null
+        ? { isUnavailable: true as const, poolBlock: pooled.disabledReason }
+        : {}),
       isDefault: row.some((option) => option.isDefault),
       isLegacy: row.every((option) => option.isLegacy),
     };
@@ -783,12 +792,17 @@ function computeModelOptions(
     : undefined;
   if (
     fallbackModelSelection &&
-    (providerInstanceId === undefined || fallbackModelSelection.instanceId === providerInstanceId)
+    (providerInstanceId === undefined ||
+      fallbackModelSelection.instanceId === providerInstanceId) &&
+    (includeHidden ||
+      !fallbackProvider ||
+      !modelPreferencesForProvider(config, fallbackProvider).hiddenModels.has(
+        fallbackModelSelection.model,
+      ) ||
+      fallbackModel?.isCustom)
   ) {
-    const provider = config?.providers.find(
-      (candidate) => candidate.instanceId === fallbackModelSelection.instanceId,
-    );
-    const model = findSelectedModel(provider, fallbackModelSelection.model);
+    const provider = fallbackProvider;
+    const model = fallbackModel;
     const slug = model?.slug ?? fallbackModelSelection.model;
     const key = `${fallbackModelSelection.instanceId}:${slug}`;
     const existing = options.get(key);
@@ -803,6 +817,7 @@ function computeModelOptions(
       });
     } else if (
       // A hidden model adds no row. Hidden models are saved by slug, also for a saved alias.
+      includeHidden ||
       model?.isCustom ||
       !config?.settings?.providerModelPreferences?.[
         fallbackModelSelection.instanceId

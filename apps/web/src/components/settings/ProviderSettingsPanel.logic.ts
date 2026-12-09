@@ -117,7 +117,7 @@ export function providerInstanceFieldsDropped(
   );
 }
 
-export function buildProviderInstanceOverridePatch(
+export function buildProviderInstanceOverridesPatch(
   settings: Pick<ServerSettings, "projectSettingsOverrides">,
   projectIds: readonly ProjectId[],
   instanceIds: readonly ProviderInstanceId[],

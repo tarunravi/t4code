@@ -1519,12 +1519,47 @@ function ThreadRouteContent(
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader
-              title={selectedThread.title}
-              project={selectedThreadProject}
+              title={bot?.name ?? selectedThread.title}
+              project={bot === undefined ? selectedThreadProject : null}
               statusLabel={threadStatusLabel}
               statusAccent={syncingMessages}
-              environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
-              originLabel={headerOriginLabel}
+              environmentLabel={
+                bot !== undefined && selectedThread.id !== bot.threadId
+                  ? null
+                  : (selectedEnvironmentConnection?.environmentLabel ?? null)
+              }
+              originLabel={
+                bot === undefined
+                  ? headerOriginLabel
+                  : selectedThread.id !== bot.threadId
+                    ? selectedThread.title
+                    : null
+              }
+              {...(bot === undefined
+                ? {}
+                : {
+                    botComputer: {
+                      accessibilityLabel: gt("{name} computer", { name: bot.name }),
+                      icon: "desktopcomputer",
+                      onPress: () =>
+                        navigation.navigate("BotComputer", {
+                          environmentId: selectedThread.environmentId,
+                          handle: bot.handle,
+                          threadId: selectedThread.id,
+                        }),
+                    },
+                    botSettings: {
+                      accessibilityLabel: gt("{name} settings", { name: bot.name }),
+                      icon: "gearshape",
+                      onPress: () =>
+                        navigation.dispatch(
+                          StackActions.push("BotSettings", {
+                            environmentId: selectedThread.environmentId,
+                            handle: bot.handle,
+                          } satisfies BotSettingsParams),
+                        ),
+                    },
+                  })}
               gitControls={threadGitControlProps}
               hasThreadCwd={selectedThreadCwd !== null}
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}

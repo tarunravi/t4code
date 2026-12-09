@@ -17407,41 +17407,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
   );
 
-  // The acceptance touches one wake, its parent run and that run's unsettled tasks; the
-  // bulk of a long dispatcher thread stays unread. The reads are separate statements, not
-  // one transaction: writers to the parent's runs and subagents hold the thread dispatch
-  // or subagent-parent lock this command already runs under.
-  const readNotificationAcceptance = Effect.fn("Orchestrator.readNotificationAcceptance")(
-    function* (threadId: ThreadId, messageId: OrchestrationV2ConversationMessage["id"]) {
-      const thread = yield* projectionStore.getThread(threadId);
-      const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-        messageIds: [messageId],
-        messageRoles: ["user"],
-      });
-      const message = messages.find((row) => row.id === messageId);
-      if (message?.delegatedCompletion === undefined) {
-        return { thread, runs: [], messages: [], subagents: [] };
-      }
-      const ownership = message.delegatedCompletion;
-      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-        runIds: [ownership.parentRunId],
-      });
-      const parentRun = runs.find((run) => run.id === ownership.parentRunId);
-      if (parentRun === undefined) {
-        return { thread, runs: [], messages: [message], subagents: [] };
-      }
-      // No capture hold: a held run reads `waiting`, which is no more live than `completed`,
-      // and the sink keeps only delegatedCompletion from the acceptance's run update.
-      const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
-        subagentRunIds: [parentRun.id],
-        omitSettledSubagents: true,
-      });
-      return { thread, runs: [parentRun], messages: [message], subagents };
-    },
-    (effect, threadId) =>
-      effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
-  );
-
   const dispatchNotificationAccepted = Effect.fn("orchestrationV2.notificationAccepted")(function* (
     command: Extract<OrchestrationV2Command, { type: "notification.delivery.accept" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -18551,7 +18516,74 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
-  const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
+  const dispatchWithReceipt = Effect.fnUntraced(function* (requestedCommand: DispatchCommand) {
+    const routing: { switched: ModelAccountSwitch | null; reserved: boolean } = {
+      switched: null,
+      reserved: false,
+    };
+    const routeAccount = (command: DispatchCommand) =>
+      routeModelAccount(command).pipe(
+        Effect.map((routed) => {
+          routing.switched = routed.switched;
+          return routed.command;
+        }),
+      );
+    // Routing reads the thread's binding, so it runs under the thread's lock: two turns racing on
+    // one thread cannot each pick an account from the same stale binding. A new thread's
+    // placement also holds the pool's lock until it reserves, so threads started together spread.
+    const route = (command: DispatchCommand) => {
+      if (!("modelSelection" in command) || command.modelSelection === undefined) {
+        return Effect.succeed(command);
+      }
+      if (
+        Option.isNone(modelAccountPool) ||
+        (command.type !== "thread.create" && command.type !== "delegated_task.request")
+      ) {
+        return routeAccount(command);
+      }
+      const pool = modelAccountPool.value;
+      return pool.withPlacement(
+        routeAccount(command).pipe(
+          Effect.tap((routed) =>
+            "modelSelection" in routed && routed.modelSelection !== undefined
+              ? recordPlacement(pool, requestedCommand.commandId, routed.modelSelection).pipe(
+                  Effect.map((reserved) => {
+                    routing.reserved = reserved;
+                  }),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+    };
+    const result = yield* dispatchRoutedWithReceipt(requestedCommand, route).pipe(
+      // A replayed or refused command created no thread, so its placement no longer counts.
+      Effect.onExit((exit) =>
+        routing.reserved &&
+        Option.isSome(modelAccountPool) &&
+        (Exit.isFailure(exit) || exit.value.replayed === true)
+          ? modelAccountPool.value.release(requestedCommand.commandId)
+          : Effect.void,
+      ),
+    );
+    const { switched } = routing;
+    if (switched !== null && result.replayed !== true) {
+      yield* recordModelAccountSwitch(switched, requestedCommand.commandId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.model-account-switch.notice-failed", {
+            threadId: switched.threadId,
+            cause,
+          }),
+        ),
+      );
+    }
+    return result;
+  });
+
+  const dispatchRoutedWithReceipt = Effect.fnUntraced(function* (
+    command: DispatchCommand,
+    route: (command: DispatchCommand) => Effect.Effect<DispatchCommand, OrchestratorDispatchError>,
+  ) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (

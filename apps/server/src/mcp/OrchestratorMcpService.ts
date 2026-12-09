@@ -1083,6 +1083,10 @@ const LIVE_LISTED_THREAD_STATUSES: ReadonlySet<OrchestratorMcpThreadListItem["st
   "waiting",
 ]);
 
+export function listedThreadStatus(shell: OrchestrationV2ThreadShell) {
+  return threadStatus(shell);
+}
+
 function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
@@ -3034,6 +3038,10 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      // A bot's thread may only delegate to the models Settings → Bots allows.
+      const botAllowsModel = (instanceId: string, model: string) =>
+        parent?.thread.managedByBotId === undefined ||
+        botSubagentModelAllowed(settings.bots, { instanceId, model });
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,

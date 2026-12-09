@@ -49,11 +49,6 @@ export function countProjectMonogramGraphemes(text: string, segmenter: Intl.Segm
   ).length;
 }
 
-// Older ICU versions split a sakot stack into two graphemes; count it as one on every runtime.
-export function countProjectMonogramGraphemes(text: string, segmenter: Intl.Segmenter): number {
-  return Array.from(segmenter.segment(text.replace(taiThamStack, "$1"))).length;
-}
-
 function splitGlyphs(value: string) {
   return value.match(GLYPH) ?? [];
 }

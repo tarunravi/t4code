@@ -35,6 +35,7 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "character",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -681,47 +682,6 @@ const userActionOnThread = (
           },
         }
       : {}),
-  };
-};
-
-const withoutTerminal = (
-  current: ThreadRightPanelState,
-  surfaceId: string,
-  terminalId: string,
-): ThreadRightPanelState => {
-  const surface = current.surfaces.find(
-    (entry) => entry.id === surfaceId && entry.kind === "terminal",
-  );
-  if (!surface || surface.kind !== "terminal") return current;
-  const terminalIds = surface.terminalIds.filter((id) => id !== terminalId);
-  if (terminalIds.length === 0) {
-    const index = current.surfaces.findIndex((entry) => entry.id === surfaceId);
-    const surfaces = current.surfaces.filter((entry) => entry.id !== surfaceId);
-    const fallback = surfaces[Math.min(index, surfaces.length - 1)] ?? null;
-    return {
-      ...current,
-      isOpen: surfaces.length > 0 && current.isOpen,
-      surfaces,
-      activeSurfaceId:
-        current.activeSurfaceId === surfaceId ? (fallback?.id ?? null) : current.activeSurfaceId,
-    };
-  }
-  return {
-    ...current,
-    surfaces: current.surfaces.map((entry) =>
-      entry.id === surfaceId && entry.kind === "terminal"
-        ? {
-            ...entry,
-            terminalIds,
-            activeTerminalId:
-              entry.activeTerminalId === terminalId
-                ? terminalIds[
-                    Math.min(entry.terminalIds.indexOf(terminalId), terminalIds.length - 1)
-                  ]!
-                : entry.activeTerminalId,
-          }
-        : entry,
-    ),
   };
 };
 

@@ -21,7 +21,6 @@ import {
   v2Projection,
 } from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
-import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
 import { Cause, DateTime } from "effect";
@@ -43,8 +42,18 @@ const state = vi.hoisted(() => ({
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
   enqueue: vi.fn(async () => undefined),
-  queuedEdit: null as QueuedRunEdit | null,
-  editQueuedRun: vi.fn(),
+  editQueued: vi.fn(async (_input: { readonly input: Record<string, unknown> }) => ({
+    _tag: "Success" as const,
+  })),
+  finishQueuedSave: vi.fn((_success: boolean) => true),
+  queuedEdit: null as null | {
+    runId: string;
+    messageId: string;
+    originalText: string;
+    existingAttachments: [];
+    modelSelection: ModelSelection;
+    followsThreadSelection: boolean;
+  },
   freshPending: false,
   compactModel: null as string | null,
   compactDueAt: "",
@@ -142,11 +151,17 @@ vi.mock("../lib/composerAttachmentPreviewRetention", () => ({
 }));
 vi.mock("./queued-run-edit", async () => ({
   ...(await import("./queued-edit-draft-key")),
-  useQueuedRunEdit: () => null,
+  useQueuedRunEdit: () => state.queuedEdit,
   getQueuedRunEdit: () => state.queuedEdit,
+  queuedEditDraftKey: (threadKey: string, runId: string) => `${threadKey}:queued-edit:${runId}`,
   keptQueuedEditAttachments: () => [],
-  startQueuedRunEditSave: () => () => true,
-  resolveQueuedEditPayload: () => ({ attachments: [] }),
+  startQueuedRunEditSave: () => state.finishQueuedSave,
+  endQueuedRunEdit: vi.fn(),
+  removeQueuedRunEditAttachment: vi.fn(),
+  resolveQueuedEditPayload: (input: {
+    readonly edit: { readonly existingAttachments: ReadonlyArray<unknown> };
+    readonly uploaded: ReadonlyArray<unknown>;
+  }) => ({ attachments: [...input.edit.existingAttachments, ...input.uploaded] }),
 }));
 vi.mock("./preferences", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
@@ -196,7 +211,7 @@ vi.mock("./threads", async () => {
       respondToApproval: state.approve,
       respondToUserInput: state.answer,
       uploadFeedback: state.feedback,
-      editQueuedRun: state.editQueuedRun,
+      editQueuedRun: state.editQueued,
     },
   };
 });
@@ -340,6 +355,95 @@ describe("mobile task permissions", () => {
     expect(state.clearDraft).not.toHaveBeenCalled();
     composer.onChangeDraftMessage("Edited locally");
     expect(state.draft.text).toBe("Edited locally");
+  });
+
+  it.each([true, false])(
+    "restores the pre-send account provenance when outbox enqueue fails (%s)",
+    async (explicitAccount) => {
+      state.grantedEnvironments.add("secondary");
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("codex_work"),
+        model: "gpt-6.2",
+      };
+      state.draft = { ...state.draft, modelSelection, explicitAccount };
+      state.enqueue.mockRejectedValueOnce(new Error("disk full"));
+
+      const composer = useThreadComposerState(NO_SIDE_CHATS);
+      expect(await composer.onSendMessage()).toBe("message");
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(state.updateSettings).toHaveBeenCalledWith("secondary:thread", {
+        modelSelection,
+        explicitAccount,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "preserves queued-edit account provenance (%s)",
+    async (explicitAccount) => {
+      state.grantedEnvironments.add("secondary");
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("codex_work"),
+        model: "gpt-6.2",
+      };
+      state.queuedEdit = {
+        runId: "run-1",
+        messageId: "message-1",
+        originalText: "original",
+        existingAttachments: [],
+        modelSelection,
+        followsThreadSelection: false,
+      };
+      state.draft = {
+        ...state.draft,
+        text: "revised",
+        modelSelection,
+        explicitAccount,
+      };
+
+      const composer = useThreadComposerState(NO_SIDE_CHATS);
+      expect(await composer.onSendMessage()).toBeNull();
+
+      const input = state.editQueued.mock.calls[0]?.[0]?.input;
+      expect(input).toMatchObject({
+        threadId: "thread",
+        runId: "run-1",
+        text: "revised",
+        modelSelection,
+      });
+      expect(input).toMatchObject({ explicitAccount });
+    },
+  );
+
+  it("keeps the one-shot account reset after enqueue succeeds", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.draft = {
+      ...state.draft,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex_work"), model: "gpt-6.2" },
+      explicitAccount: true,
+    };
+
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    expect(await composer.onSendMessage()).toBe("message");
+    await Promise.resolve();
+
+    expect(state.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps an armed fresh session for the message after an approval redirect", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.freshPending = true;
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    expect(await composer.onSendMessage(undefined, async () => true)).toBe("message");
+    expect(state.enqueue).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ freshContext: true }),
+    );
+    expect(state.setFreshPending).not.toHaveBeenCalled();
+    expect(await composer.onSendMessage()).toBe("message");
+    expect(state.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ freshContext: true }));
+    expect(state.setFreshPending).toHaveBeenCalledWith("secondary:thread", false);
   });
 
   it("compacts a stale thread before sending unless kept or a fresh session is armed", async () => {

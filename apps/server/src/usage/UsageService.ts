@@ -48,6 +48,7 @@ import type {
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
+import * as UsageBotAttribution from "./UsageBotAttribution.ts";
 import {
   canonicalModelFilter,
   makeUsageDayFormatter,
@@ -1488,7 +1489,9 @@ export const make = Effect.gen(function* () {
         usageInstances(driver, settings).pipe(
           Effect.flatMap((instances) =>
             reader.scan({
-              instances,
+              instances: instances.filter(
+                (instance) => reader.supportsInstance?.(instance) !== false,
+              ),
               settings,
               windowStartMs,
               retentionCutoffMs,
@@ -1951,6 +1954,7 @@ export const make = Effect.gen(function* () {
       priceOverrides,
       modelAliases,
       rateModel: rateModelResolver,
+      botForSession: (sessionId) => sessionBots.get(sessionId),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
     });
 
@@ -2117,7 +2121,9 @@ export const make = Effect.gen(function* () {
           !(
             sharedSessionProviders.has(provider) &&
             getFileMeta(cached).sessionIds.some((id) => crossFileSessions.has(id))
-          );
+          ) &&
+          // A rollup drops sessions, so a file with bot usage is read record by record.
+          !getFileMeta(cached).sessionIds.some((id) => sessionBots.has(id));
 
         if (canUseRollup) {
           const rollup = getOrBuildRollup(cached);

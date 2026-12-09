@@ -70,6 +70,8 @@ const QueuedNewChat = Schema.Struct({
   attachments: Schema.Array(QueuedAttachment),
   title: Schema.String,
   modelSelection: ModelSelection,
+  /** False asks the server to pool a logical provider pick. */
+  explicitAccount: Schema.optional(Schema.Boolean),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   projectId: ProjectId,
@@ -299,6 +301,7 @@ async function deliver(chat: QueuedNewChat) {
             ...(chat.context ? { context: chat.context } : {}),
           },
           modelSelection: chat.modelSelection,
+          ...(chat.explicitAccount === undefined ? {} : { explicitAccount: chat.explicitAccount }),
           titleSeed: chat.title,
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,

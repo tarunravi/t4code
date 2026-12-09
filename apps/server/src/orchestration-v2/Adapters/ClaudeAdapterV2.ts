@@ -241,6 +241,7 @@ import {
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
+  T3_CODE_DELEGATE_ONLY_ORCHESTRATION_INSTRUCTIONS,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -15214,6 +15215,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
+            );
+          }
+          if (
+            queryOptions.disallowedTools !== undefined &&
+            claudeBlocksNativeDelegation(turnInput.appThread)
+          ) {
+            yield* Effect.logInfo(
+              "A bot thread's Claude session withholds native delegation tools.",
+              {
+                threadId: turnInput.threadId,
+                disallowedTools: queryOptions.disallowedTools,
+                mcpServers: Object.keys(queryOptions.mcpServers ?? {}),
+              },
             );
           }
           const resolvedTurnCwd = yield* fileSystem

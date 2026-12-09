@@ -879,9 +879,11 @@ export function ProviderInstanceCard({
       ? getProviderStatusKey(effectiveProvider)
       : "disabled";
   const statusStyle = PROVIDER_STATUS_STYLES[statusKey];
-  const summary = enabled
-    ? getProviderSummary(effectiveProvider, m)
-    : { headline: gt({ context: "provider status" })`Disabled`, detail: null };
+  const summary = needsSignIn
+    ? { headline: gt`Sign in again`, detail: null }
+    : enabled
+      ? getProviderSummary(effectiveProvider, m)
+      : { headline: gt({ context: "provider status" })`Disabled`, detail: null };
   const authEmail = liveProvider?.auth.email?.trim();
   const isAuthenticated = !needsSignIn && enabled && liveProvider?.auth.status === "authenticated";
   const authLabel = isAuthenticated ? (providerAuthLabel(liveProvider.auth, m) ?? null) : null;
@@ -1330,19 +1332,7 @@ export function ProviderInstanceCard({
               />
             </span>
           ) : null}
-          {/* The policy refuses switching it on; switching it off stays the user's call. */}
-          <ManagedControl reason={enabled ? undefined : managedDriverReason}>
-            <Switch
-              checked={enabled}
-              disabled={
-                instance.driver === "grok" ||
-                readOnly ||
-                (projectOverride !== undefined && !canWriteSettings)
-              }
-              onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
-              aria-label={gt`Enable ${{ provider: displayName }}`}
-            />
-          </ManagedControl>
+          {enableControlNode}
         </span>
       </div>
     );
@@ -1467,7 +1457,11 @@ export function ProviderInstanceCard({
   return (
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
-        <SettingsRow title={gt`Status`} status={statusContent} />
+        <SettingsRow
+          title={gt`Status`}
+          status={statusContent}
+          control={showEditorEnableControl ? enableControlNode : undefined}
+        />
         <SettingsRow
           title={gt`Display name`}
           control={
@@ -1635,35 +1629,6 @@ export function ProviderInstanceCard({
           projects={acpProjects}
           readOnly={readOnly}
         />
-      ) : null}
-
-      {driverOption !== undefined ? (
-        <SettingsSection title={gt`Models`}>
-          <div className="px-3 py-3 sm:px-4">
-            <p className="mb-3 text-xs text-muted-foreground">
-              <T>
-                Model preferences and custom models are saved on the selected environment and shared
-                across connected devices.
-              </T>
-            </p>
-            <ProviderModelsSection
-              canManageCustomModels={!readOnly}
-              canWritePreferences={canWriteSettings}
-              instanceId={instanceId}
-              driverKind={driverKind}
-              models={modelsForDisplay}
-              customModels={customModels}
-              hiddenModels={hiddenModels}
-              favoriteModels={favoriteModels}
-              modelOrder={modelOrder}
-              onChange={updateCustomModels}
-              onHiddenModelsChange={onHiddenModelsChange}
-              onFavoriteModelsChange={onFavoriteModelsChange}
-              onToggleFavorite={onToggleFavorite}
-              onModelOrderChange={onModelOrderChange}
-            />
-          </div>
-        </SettingsSection>
       ) : null}
     </>
   );

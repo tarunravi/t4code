@@ -155,7 +155,7 @@ import {
   useDescendantSubagentShells,
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
-  useProjects,
+  useListedProjects,
   useQuietThreadProjection,
   useServerConfigs,
   useVisibleThreadShells,

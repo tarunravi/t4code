@@ -440,9 +440,13 @@ function ThreadSettingsSessionProvider(
   // A favorite saved under an alias sits on its catalog row, in the catalog the rows come from.
   const catalogProviders = serverConfigForCwd(config, props.cwd)?.providers ?? [];
   const favoriteKeys = new Set(
-    modelFavorites.map((favorite) =>
-      modelFavoriteKey(favorite.provider, resolveModelFavoriteSlug(catalogProviders, favorite)),
-    ),
+    modelFavorites.map((favorite) => {
+      const driver = settings && multiAccountDriverOf(settings, favorite.provider);
+      return modelFavoriteKey(
+        driver ? logicalInstanceIdFor(favorite.provider, driver) : favorite.provider,
+        resolveModelFavoriteSlug(catalogProviders, favorite),
+      );
+    }),
   );
   const toggleFavorite = async (option: ModelOption) => {
     const environmentId = props.environmentId;
@@ -455,14 +459,21 @@ function ThreadSettingsSessionProvider(
     const favorites = resolveModelPreferences(currentSettings, {
       favorites: legacyFavorites,
     }).favorites;
-    const key = JSON.stringify([environmentId, option.selection.instanceId, option.slug]);
+    const logicalId = ProviderInstanceId.make(option.providerKey);
+    const ids = isProviderDriverKind(option.providerDriver)
+      ? modelPreferenceInstanceIds(config, {
+          driver: option.providerDriver,
+          instanceId: option.selection.instanceId,
+        })
+      : [option.selection.instanceId];
+    const key = JSON.stringify([environmentId, logicalId, option.slug]);
     const previous = pendingFavorites.current.get(key);
     const previousFavorite =
       previous && (previous.pending || previous.settings.favorites === currentSettings.favorites)
         ? previous.favorite
         : favorites.some(
             (favorite) =>
-              favorite.provider === row.provider &&
+              ids.includes(favorite.provider) &&
               resolveModelFavoriteSlug(providers, favorite) === row.model,
           );
     const pending = { favorite: !previousFavorite, settings: currentSettings, pending: true };
@@ -472,7 +483,11 @@ function ThreadSettingsSessionProvider(
       environmentId: environmentId,
       input: {
         patch: {
-          setModelFavorites: modelFavoriteChanges(providers, favorites, row, pending.favorite),
+          setModelFavorites: pending.favorite
+            ? modelFavoriteChanges(providers, favorites, { ...row, provider: logicalId }, true)
+            : ids.flatMap((provider) =>
+                modelFavoriteChanges(providers, favorites, { ...row, provider }, false),
+              ),
           ...(currentSettings.favorites === null ? { migrateModelPreferences: { favorites } } : {}),
         },
       },
@@ -519,13 +534,11 @@ function ThreadSettingsSessionProvider(
       environmentId: props.environmentId,
       input: {
         patch: {
-          setModelsHidden: [
-            {
-              provider: option.selection.instanceId,
-              model: option.slug,
-              hidden: !option.isHidden,
-            },
-          ],
+          setModelsHidden: ids.map((provider) => ({
+            provider,
+            model: option.slug,
+            hidden: !option.isHidden,
+          })),
         },
       },
     }).then(() => {
@@ -564,6 +577,10 @@ function ThreadSettingsSessionProvider(
     : props.optionDescriptors;
   const promptTraits = getPromptControlledTraits(displayedDescriptors, displayedPrompt);
   const appliedModel =
+    modelOptionForSelection(
+      props.providerGroups.flatMap((group) => group.models),
+      props.selectedModel,
+    ) ??
     props.providerGroups.flatMap((group) => group.models).find((option) => isApplied(option)) ??
     null;
   // The sheet mounts when it opens, which asks again once the last answer is a few seconds old.
@@ -1740,8 +1757,10 @@ export function ExistingThreadSettingsRouteScreen({
 
   return (
     <ThreadSettingsPickerScreen
+      allowsAccountPick
       // A pick staged for a queued edit that has since ended must not land on the thread's draft.
       key={draftKey}
+      selectedAccountExplicit={draftSettings.explicitAccount === true}
       environmentId={selectedThread.environmentId}
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}
@@ -1758,7 +1777,12 @@ export function ExistingThreadSettingsRouteScreen({
           selectedThread.modelSelection,
         );
         rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-        updateModelSelection(selection);
+        updateModelSelection(
+          selection,
+          option.accountOptions || option.explicitAccount
+            ? option.explicitAccount === true
+            : undefined,
+        );
       }}
       restoreSelection={withRememberedModelOptions}
       optionDescriptors={resolveProviderOptionDescriptors({

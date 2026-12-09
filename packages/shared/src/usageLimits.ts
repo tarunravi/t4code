@@ -50,52 +50,9 @@ export function exhaustedUsageWindow(
   now: number,
   model?: string,
 ) {
-  const windows = provider?.usageLimits?.windows ?? [];
-  const exhausted = windows.filter(
-    (window) =>
-      (window.usedPercent ?? 0) >= 100 &&
-      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (model === undefined ||
-        window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
-  );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "antigravity": {
-      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
-      // A saved default is an alias of the model the instance advertises as its default.
-      const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
-      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          (pool === "gemini") === (family === "gemini")
-        );
-      });
-    }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
-    }
-    case "opencode":
-      return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
-      );
-    default:
-      return exhausted[0];
+  const windows = applicableUsageWindows(provider, now, model);
+  if (model === undefined || provider === undefined) {
+    return windows.find((window) => window.usedPercent >= 100);
   }
   const descriptor = accountPoolDescriptor(provider.driver);
   if (descriptor) return descriptor.measure(provider, windows, model).exhausted;
@@ -762,6 +719,25 @@ function withOrderedWindows(
 ): ServerProviderUsageLimits {
   const windows = sortUsageWindows(driver, limits.windows);
   return windows === limits.windows ? limits : { ...limits, windows };
+}
+
+export const hasIndividualLimitPools = (driver: ServerProvider["driver"]) =>
+  driver === "acpRegistry" || driver === "codex" || MULTI_ACCOUNT_DRIVERS.has(driver);
+
+/**
+ * Cursor and Codex keep every account inside the summary row. Once that row
+ * exists, the separate card for each account is the same usage twice.
+ */
+const POOLED_ACCOUNT_DRIVERS = new Set<ServerProvider["driver"]>(["cursor", "codex"]);
+
+export function visibleUsageLimitPools(allPools: readonly LimitPool[]): readonly LimitPool[] {
+  const summarized = new Set(
+    allPools.flatMap((pool) =>
+      pool.summary && POOLED_ACCOUNT_DRIVERS.has(pool.driver) ? [pool.driver] : [],
+    ),
+  );
+  if (summarized.size === 0) return allPools;
+  return allPools.filter((pool) => !summarized.has(pool.driver) || pool.summary);
 }
 
 export function collectLimitPools(

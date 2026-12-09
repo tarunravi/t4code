@@ -76,15 +76,13 @@ export const readCursorUsageLimits = Effect.fn("readCursorUsageLimits")(function
     // Turns run only on the instance's API key, so an auth token inherited from the shell would
     // read another account's usage.
     const apiKey = environment.CURSOR_API_KEY?.trim();
-    if (!token && apiKey) {
-      if (endpoint !== DEFAULT_CURSOR_API_ENDPOINT) {
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: "Grok Build usage for an API key requires the default Cursor endpoint.",
-        });
-      }
-      token = yield* exchangeCursorApiKey(apiKey);
+    if (!apiKey) return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    if (endpoint !== DEFAULT_CURSOR_API_ENDPOINT) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: "Grok Build usage for an API key requires the default Cursor endpoint.",
+      });
     }
     const token = yield* exchangeCursorApiKey(apiKey);
     const client = yield* HttpClient.HttpClient;

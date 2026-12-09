@@ -1,8 +1,11 @@
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
+  defaultInstanceIdForDriver,
   isManagedDriverAllowed,
   isProviderDriverKind,
+  MULTI_ACCOUNT_DRIVERS,
+  PROVIDER_DISPLAY_NAMES,
   resolveProjectProviderInstanceEnabled,
   type ModelCapabilities,
   type ModelSelection,
@@ -12,6 +15,7 @@ import {
   type ServerConfig,
 } from "@t3tools/contracts";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
+import { pooledModelChoice, type PooledModelDisabledReason } from "@t3tools/shared/usageLimits";
 
 export type ModelOption = {
   readonly key: string;
@@ -25,6 +29,8 @@ export type ModelOption = {
   readonly capabilities: ModelCapabilities | null;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
   readonly selection: ModelSelection;
+  /** Set when no account in the pool can run this model. */
+  readonly poolBlock?: PooledModelDisabledReason;
 };
 
 export type ProviderGroup = {
@@ -58,10 +64,16 @@ export function findModelOption(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
   const slug = findSelectedModel(provider, selection.model)?.slug ?? selection.model;
+  const driver = provider?.driver;
+  const logicalId =
+    driver !== undefined && isProviderDriverKind(driver) && MULTI_ACCOUNT_DRIVERS.has(driver)
+      ? defaultInstanceIdForDriver(driver)
+      : selection.instanceId;
   return (
     options.find(
       (option) =>
-        option.selection.instanceId === selection.instanceId && option.selection.model === slug,
+        option.selection.model === slug &&
+        (option.selection.instanceId === selection.instanceId || option.providerKey === logicalId),
     ) ?? null
   );
 }
@@ -153,7 +165,47 @@ function computeModelOptions(
       });
     }
   }
-  return [...options.values()];
+  return collapsePooledAccounts([...options.values()], config);
+}
+
+/** One row per model for a multi-account driver. The stored id is the logical provider. */
+function collapsePooledAccounts(
+  options: ReadonlyArray<ModelOption>,
+  config: ServerConfig | null,
+): ModelOption[] {
+  const result: ModelOption[] = [];
+  const seen = new Set<string>();
+  for (const option of options) {
+    if (!isProviderDriverKind(option.driver) || !MULTI_ACCOUNT_DRIVERS.has(option.driver)) {
+      result.push(option);
+      continue;
+    }
+    const logicalId = defaultInstanceIdForDriver(option.driver);
+    const key = `${logicalId}:${option.selection.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const pooled = pooledModelChoice({
+      driver: option.driver,
+      accounts: (config?.providers ?? []).filter((provider) => provider.driver === option.driver),
+      model: option.selection.model,
+      nowMs: Date.now(),
+    });
+    result.push({
+      ...option,
+      key,
+      providerKey: logicalId,
+      providerLabel: PROVIDER_DISPLAY_NAMES[option.driver] ?? option.providerLabel,
+      selection: {
+        instanceId: logicalId,
+        model: option.selection.model,
+        ...(option.selection.options ? { options: option.selection.options } : {}),
+      },
+      ...(pooled?.selectable === false && pooled.disabledReason !== null
+        ? { poolBlock: pooled.disabledReason }
+        : {}),
+    });
+  }
+  return result;
 }
 
 export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyArray<ProviderGroup> {
