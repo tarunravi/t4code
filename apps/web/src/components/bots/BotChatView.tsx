@@ -8,7 +8,7 @@ import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection
 import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { useGT, useMessages } from "gt-react";
-import { CheckIcon, ChevronRightIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import {
   botComputerSteps,
   botComputerTool,
@@ -44,11 +44,9 @@ import {
 import {
   botForExchange,
   buildBotChatEntries,
-  helperNames,
   receivedSideMessages,
   sentSideConversation,
   type BotChatEntry,
-  type BotChatHelper,
   type BotChatStepState,
   type BotChatTool,
   type SideMessage,
@@ -348,62 +346,6 @@ function ToolsBlock(props: {
   return <QuietWorkLine entry={props.entry} bot={props.bot} />;
 }
 
-function HelpersBlock(props: {
-  readonly helpers: readonly BotChatHelper[];
-  readonly cwd: string | undefined;
-}) {
-  const gt = useGT();
-  const [open, setOpen] = useState(false);
-  const fallback = gt`Helper`;
-  const names = helperNames(props.helpers, fallback);
-  const lead = names.slice(0, -1).join(", ");
-  const label =
-    names.length === 1
-      ? gt`Messages from ${{ name: names[0]! }}`
-      : gt`Messages from ${{ names: lead }} and ${{ last: names.at(-1)! }}`;
-  const running = props.helpers.some((helper) => helper.state === "running");
-  return (
-    <div className="flex flex-col items-start gap-2" data-bot-chat-helpers>
-      <button
-        type="button"
-        aria-expanded={open}
-        className="flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
-        onClick={() => setOpen(!open)}
-      >
-        {running ? <StepIcon state="running" /> : null}
-        <span className="truncate">{label}</span>
-        <ChevronRightIcon
-          aria-hidden
-          className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
-        />
-      </button>
-      {open ? (
-        <div className="flex w-full flex-col gap-2">
-          {props.helpers.map((helper) => (
-            <BotMessageStack
-              key={helper.id}
-              className="max-w-[85%]"
-              text={helper.text ?? ""}
-              bubbleClassName="w-fit max-w-full rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground"
-              textAttributes={{ "data-bot-chat-helper": "" }}
-              renderText={(text) => (
-                <>
-                  <p className="flex items-center gap-1.5 pb-0.5 text-xs font-medium text-info">
-                    <StepIcon state={helper.state} />
-                    {helper.name ?? fallback}
-                  </p>
-                  {text.length === 0 ? null : <ChatMarkdown text={text} cwd={props.cwd} />}
-                </>
-              )}
-              renderVideo={(markdown) => <ChatMarkdown text={markdown} cwd={props.cwd} />}
-            />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function Row(props: { readonly side: "start" | "end" | "center"; readonly children: ReactNode }) {
   return (
     <div
@@ -543,7 +485,7 @@ function EntryView(props: {
         </Row>
       );
     case "helpers":
-      return <HelpersBlock helpers={entry.helpers} cwd={props.cwd} />;
+      return null;
     case "notice":
       return (
         <Row side="center">

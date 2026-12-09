@@ -138,10 +138,8 @@ it("shows a bot's thread as a chat beside its character, and a normal thread as 
   expect(chat.getByRole("button", { name: /2 steps/ }).query()).toBeNull();
   expect(chat.getByRole("list", { name: "Tool activity" }).query()).toBeNull();
   expect(chat.getByText(/\$ ls accounts/).query()).toBeNull();
-  const helpers = chat.getByRole("button", { name: "Messages from Account Manager" });
-  await expect.element(helpers).toBeVisible();
-  await helpers.click();
-  await expect.element(chat.getByText("Sent over the Acme threads.")).toBeVisible();
+  expect(chat.getByRole("button", { name: "Messages from Account Manager" }).query()).toBeNull();
+  expect(chat.getByText("Sent over the Acme threads.").query()).toBeNull();
   await expect.element(page.getByText("Message Lumi")).toBeVisible();
   const reply = chat.getByText("All set, the drafts are queued.").element();
   reply.dispatchEvent(
