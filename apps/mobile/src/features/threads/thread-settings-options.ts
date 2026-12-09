@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/contract-labels";
 import type {
   ManagedPolicySummary,
+  ProviderOptionDescriptor,
   ProviderRuntimeModeLimit,
   RuntimeMode,
 } from "@t3tools/contracts";
@@ -114,6 +115,19 @@ export function resolveNewThreadRuntimeMode(
   return draftMode !== undefined && managedRuntimeModeDenial(policy, draftMode) === undefined
     ? draftMode
     : defaultMode;
+}
+
+/**
+ * Fast is a boolean on Cursor and Claude. An unset value stays off here; the provider's own
+ * default (Cursor reports Fast already on) is not what the switch shows.
+ */
+export function fastModeSwitchDescriptor(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+): Extract<ProviderOptionDescriptor, { type: "boolean" }> | undefined {
+  return descriptors.find(
+    (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "boolean" }> =>
+      descriptor.type === "boolean" && (descriptor.id === "fastMode" || descriptor.id === "fast"),
+  );
 }
 
 export function compatibleRuntimeModeForChoices(

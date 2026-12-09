@@ -124,6 +124,7 @@ import type { AppBarSearch } from "../../components/ui/AppBar";
 import { ModelRow, ChoiceRow } from "./ThreadSettingsRows";
 import {
   compatibleRuntimeModeForChoices,
+  fastModeSwitchDescriptor,
   runtimeModeChoicesForBoth,
   runtimeModeChoicesForSupportedModes,
   withManagedRuntimeModeLimits,
@@ -1134,6 +1135,29 @@ function buildThreadSettingsCatalogItems(
   ];
 }
 
+/**
+ * Fast sits above the model list. The other options follow every model, so this switch was
+ * easy to miss on a new thread or an existing one.
+ */
+function ThreadSettingsFastSwitch() {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const fast = fastModeSwitchDescriptor(session.displayedDescriptors);
+  if (!fast) return null;
+  return (
+    <View className="pt-2">
+      <View className="mx-4 overflow-hidden rounded-2xl bg-grouped-card">
+        <SwitchRow
+          isLast
+          label={gt({ context: "model speed" })`Fast`}
+          value={fast.currentValue === true}
+          onValueChange={(value) => session.applyOptionChange(fast.id, value)}
+        />
+      </View>
+    </View>
+  );
+}
+
 function ThreadSettingsOptionsItem(props: {
   readonly animationsReady: boolean;
   readonly bottomInset: number;
@@ -1149,6 +1173,10 @@ function ThreadSettingsOptionsItem(props: {
         .get(session.environmentId)
         ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
     : null;
+  const fast = fastModeSwitchDescriptor(session.displayedDescriptors);
+  const optionDescriptors = session.displayedDescriptors.filter(
+    (descriptor) => descriptor !== fast,
+  );
 
   return (
     <View style={{ paddingBottom: insets.bottom + props.bottomInset + 12 }}>
@@ -1160,7 +1188,7 @@ function ThreadSettingsOptionsItem(props: {
         className="mx-4 overflow-hidden rounded-2xl bg-grouped-card"
         layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
       >
-        {session.displayedDescriptors.map((descriptor) => {
+        {optionDescriptors.map((descriptor) => {
           if (descriptor.type === "select") {
             return (
               <Animated.View
@@ -1357,6 +1385,7 @@ function ThreadSettingsMainContent(props: {
       contentInsetAdjustmentBehavior="automatic"
       data={listItems}
       estimatedItemSize={ROW_MIN_HEIGHT.item}
+      ListHeaderComponent={<ThreadSettingsFastSwitch />}
       extraData={animationsReady}
       getItemType={(item) =>
         item.kind === "model" && item.showProvider ? "favoriteModel" : item.kind

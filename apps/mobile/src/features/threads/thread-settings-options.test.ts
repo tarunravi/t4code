@@ -17,6 +17,7 @@ import {
 } from "../../lib/providerOptions";
 import {
   RUNTIME_MODE_CHOICES,
+  fastModeSwitchDescriptor,
   resolveNewThreadRuntimeMode,
   runtimeModeChoicesForBoth,
   withManagedRuntimeModeLimits,
@@ -88,7 +89,7 @@ describe("runtime choices while a model is staged", () => {
 
 describe("fast mode switch", () => {
   // regression: #29729 Cursor reports Fast on by default, but its picker shows an unset fastMode as off
-  it("shows an unset fast mode as off, saves it as off and turns it on when toggled", () => {
+  it("shows a Fast switch, saves an unset fast mode as off, and saves on and off when toggled", () => {
     const capabilities = {
       optionDescriptors: [
         { id: "fastMode", label: "Fast", type: "boolean", currentValue: true } as const,
@@ -96,19 +97,44 @@ describe("fast mode switch", () => {
     };
     const selection = { instanceId: ProviderInstanceId.make("cursor"), model: "composer-2.5" };
     const descriptors = resolveProviderOptionDescriptors({ capabilities, selections: undefined });
-    const shown = descriptors.find((descriptor) => descriptor.id === "fastMode")?.currentValue;
+    const fast = fastModeSwitchDescriptor(descriptors);
+    const enabled = resolveProviderOptionDescriptors({
+      capabilities,
+      selections: [{ id: "fastMode", value: true }],
+    });
 
+    expect(fast).toMatchObject({ id: "fastMode", type: "boolean", label: "Fast" });
     expect({
-      shown,
+      shown: fast?.currentValue,
       saved: withImplicitFastModeSelection(selection, [
         { instanceId: selection.instanceId, models: [{ slug: selection.model, capabilities }] },
       ]).options,
-      afterToggle: applyProviderOptionSelection(descriptors, { id: "fastMode", value: !shown }),
+      turnedOff: applyProviderOptionSelection(descriptors, { id: "fastMode", value: false }),
+      turnedOn: applyProviderOptionSelection(descriptors, { id: "fastMode", value: true }),
+      shownWhenOn: fastModeSwitchDescriptor(enabled)?.currentValue,
+      turnedOffAgain: applyProviderOptionSelection(enabled, { id: "fastMode", value: false }),
     }).toEqual({
       shown: false,
       saved: [{ id: "fastMode", value: false }],
-      afterToggle: [{ id: "fastMode", value: true }],
+      turnedOff: [{ id: "fastMode", value: false }],
+      turnedOn: [{ id: "fastMode", value: true }],
+      shownWhenOn: true,
+      turnedOffAgain: [{ id: "fastMode", value: false }],
     });
+  });
+
+  it("treats a boolean named fast as the same switch and omits it when the model has none", () => {
+    const fastDescriptor = {
+      id: "fast",
+      label: "Fast",
+      type: "boolean",
+      currentValue: false,
+    } as const;
+    expect(fastModeSwitchDescriptor([fastDescriptor])?.id).toBe("fast");
+    expect(applyProviderOptionSelection([fastDescriptor], { id: "fast", value: true })).toEqual([
+      { id: "fast", value: true },
+    ]);
+    expect(fastModeSwitchDescriptor([effortDescriptor])).toBeUndefined();
   });
 });
 

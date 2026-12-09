@@ -633,4 +633,51 @@ describe("synchronized mobile model visibility", () => {
       expect.objectContaining({ poolBlock: "exhausted", isUnavailable: true }),
     ]);
   });
+
+  it("pools Cursor, Codex, and Antigravity into one section each", () => {
+    const account = (instanceId: string, driver: string, slug: string) => ({
+      instanceId,
+      driver,
+      displayName: instanceId,
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      models: [{ slug, name: slug, isCustom: false, capabilities: null }],
+    });
+    const cursor = ProviderDriverKind.make("cursor");
+    const codex = ProviderDriverKind.make("codex");
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          cursor_a: { driver: cursor, enabled: true, displayName: "Cursor A" },
+          cursor_b: { driver: cursor, enabled: true, displayName: "Cursor B" },
+          codex_a: { driver: codex, enabled: true, displayName: "Codex A" },
+          codex_b: { driver: codex, enabled: true, displayName: "Codex B" },
+          google_a: { driver: antigravity, enabled: true, displayName: "Google A" },
+          google_b: { driver: antigravity, enabled: true, displayName: "Google B" },
+        },
+        accountPools: { codex: true },
+      },
+      providers: [
+        account("cursor_a", "cursor", "grok-4.7"),
+        account("cursor_b", "cursor", "grok-4.7"),
+        account("codex_a", "codex", "gpt-5.5"),
+        account("codex_b", "codex", "gpt-5.5"),
+        account("google_a", "antigravity", "gemini-3"),
+        account("google_b", "antigravity", "gemini-3"),
+      ],
+    } as unknown as ServerConfig;
+
+    const groups = groupByProvider(buildModelOptions(config, null, undefined, null));
+
+    expect(
+      groups.map((group) => [group.providerKey, group.providerLabel, group.models.length]),
+    ).toEqual([
+      ["cursor", "Grok Build", 1],
+      ["codex", "Codex", 1],
+      ["antigravity", "Antigravity", 1],
+    ]);
+  });
 });
