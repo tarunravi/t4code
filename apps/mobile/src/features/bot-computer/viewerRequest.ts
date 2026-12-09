@@ -9,16 +9,17 @@ export function botComputerViewerSource(input: {
   readonly documentTicket: string | null;
 }) {
   const url = new URL(input.url, input.httpBaseUrl);
-  if (input.bearerToken === null && input.documentTicket !== null) {
-    url.searchParams.set("wsTicket", input.documentTicket);
-  }
   const hash = input.hash.replace(/^#/u, "");
   if (hash !== "") url.hash = hash;
+  // A DPoP media ticket on this URL is not "no credential". The server requires a
+  // DPoP proof the WebView cannot send, returns 401, and the phone shows
+  // "This session can't open the computer." The sid in the path is the capability.
+  const dpop = input.bearerToken === null && input.documentTicket !== null;
   return {
     uri: url.toString(),
     headers:
       input.bearerToken === null ? undefined : { Authorization: `Bearer ${input.bearerToken}` },
-    shareCookies: true,
+    shareCookies: !dpop,
   };
 }
 

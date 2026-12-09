@@ -40,16 +40,17 @@ describe("bot computer viewer source", () => {
     expect(source.shareCookies).toBe(true);
   });
 
-  it("puts a single-use media ticket on the document when there is no bearer header", () => {
+  it("does not put a DPoP media ticket on the document, because the WebView cannot prove it", () => {
     const source = botComputerViewerSource({
       ...ticket,
       bearerToken: null,
       documentTicket: "media-ticket",
     });
-    expect(new URL(source.uri).searchParams.get("wsTicket")).toBe("media-ticket");
+    expect(source.uri).not.toContain("wsTicket");
+    expect(source.uri).not.toContain("media-ticket");
     expect(source.uri).toContain("#ticket=session-id&base=_root/");
     expect(source.headers).toBeUndefined();
-    expect(source.shareCookies).toBe(true);
+    expect(source.shareCookies).toBe(false);
   });
 });
 
