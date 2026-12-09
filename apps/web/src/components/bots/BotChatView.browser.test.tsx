@@ -30,6 +30,7 @@ import {
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
+import { setCharacterChat } from "./botViewStore";
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -334,7 +335,7 @@ it("credits bot-to-bot messages: Messaged line, a side conversation, and Message
   await expect.element(kaiSide.getByText("Green. Two flaky tests retried.")).toBeVisible();
 });
 
-it("Character Mode puts the character in the middle with the chat and composer in a column beside it", async () => {
+it("Character Mode replaces the chat with the character, and the same control switches back", async () => {
   const seeded = threadWithHistory("kai-chat", 1);
   const kai = { ...seeded, managedByBotId: "bot-kai-character" };
   using _environment = installFakeEnvironment([kai], {
@@ -344,6 +345,7 @@ it("Character Mode puts the character in the middle with the chat and composer i
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
+  setCharacterChat(true);
   await page.viewport(1728, 994);
   const router = getRouter(
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${kai.id}`] }),
@@ -351,35 +353,22 @@ it("Character Mode puts the character in the middle with the chat and composer i
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
 
-  const stage = page.getByRole("region", { name: "Kai's character" });
-  await expect.element(stage).toBeVisible();
-  expect(stage.element().getAttribute("data-bot-stage")).toBe("character");
   const chat = page.getByRole("region", { name: "Conversation with Kai" });
   await expect.element(chat.getByText("kai-chat: question 0")).toBeVisible();
-  // The chat column and the composer sit to the right of the character.
-  const column = document.querySelector("[data-bot-character-chat]");
-  const composer = document.querySelector('[data-chat-composer-overlay="true"]');
-  expect(column).not.toBeNull();
-  const stageBox = stage.element().getBoundingClientRect();
-  const columnBox = column!.getBoundingClientRect();
-  const composerBox = composer!.getBoundingClientRect();
-  expect(columnBox.left).toBeGreaterThanOrEqual(stageBox.right - 1);
-  expect(Math.abs(composerBox.left - columnBox.left)).toBeLessThan(2);
-  expect(composerBox.width).toBeLessThan(500);
-  // One avatar per page: the right-panel character tab does not open.
+  const chatColumn = document.querySelector("[data-chat-column]")!;
+  const composer = () =>
+    document.querySelector<HTMLElement>('[data-chat-composer-overlay="true"]')!;
+  // The chat fills the main area. The character is not a column beside it, and the panel icon is gone.
+  expect(page.getByRole("region", { name: "Kai's character" }).query()).toBeNull();
+  expect(document.querySelector("[data-bot-character-chat]")).toBeNull();
+  expect(document.querySelector("[data-bot-stage-chat-toggle]")).toBeNull();
   expect(document.querySelectorAll("[data-bot-character-panel]").length).toBe(0);
+  expect(document.querySelectorAll("[data-bot-character-toggle]").length).toBe(1);
+  expect(composer().getBoundingClientRect().width).toBeGreaterThan(
+    chatColumn.getBoundingClientRect().width * 0.9,
+  );
 
-  // No reply caption under the character, and the controls float over the stage instead of taking a row.
-  expect(stage.element().querySelector("[data-bot-stage-caption]")).toBeNull();
-  const controls = stage.element().querySelector<HTMLElement>("[data-bot-stage-controls]");
-  expect(controls).not.toBeNull();
-  expect(getComputedStyle(controls!).position).toBe("absolute");
-  // The bot's status lives in the header pill now, not in a second pill on the stage.
-  expect(
-    stage.element().querySelector("[data-bot-stage-status]")?.classList.contains("sr-only"),
-  ).toBe(true);
-
-  // The header's centred name pill does not open a second settings surface.
+  // The header's centred name pill opens the inspector, not a second settings surface or a character column.
   const pill = document.querySelector<HTMLElement>("[data-bot-chat-header]")!;
   expect(pill).not.toBeNull();
   const pillBox = pill.getBoundingClientRect();
@@ -390,14 +379,45 @@ it("Character Mode puts the character in the middle with the chat and composer i
   pill.click();
   expect(page.getByRole("button", { name: "All bot settings" }).query()).toBeNull();
   expect(document.querySelector("[data-bot-header-settings]")).toBeNull();
+  await expect.element(page.getByRole("complementary", { name: "Kai" })).toBeVisible();
   await expect.element(chat.getByText("kai-chat: question 0")).toBeVisible();
-
-  // Hiding the chat gives the character the whole width, composer underneath.
-  await page.getByRole("button", { name: "Hide chat" }).click();
-  await expect.element(page.getByRole("button", { name: "Show chat" })).toBeVisible();
+  expect(page.getByRole("region", { name: "Kai's character" }).query()).toBeNull();
   expect(document.querySelector("[data-bot-character-chat]")).toBeNull();
+
+  // The same control replaces the chat with the character.
+  await page.getByRole("button", { name: "Show character" }).click();
+  const stage = page.getByRole("region", { name: "Kai's character" });
+  await expect.element(stage).toBeVisible();
+  expect(stage.element().getAttribute("data-bot-stage")).toBe("character");
+  expect(page.getByRole("region", { name: "Conversation with Kai" }).query()).toBeNull();
+  expect(document.querySelector("[data-bot-character-chat]")).toBeNull();
+  expect(document.querySelector("[data-bot-stage-chat-toggle]")).toBeNull();
+  expect(document.querySelectorAll("[data-bot-character-panel]").length).toBe(0);
+  expect(document.querySelectorAll("[data-bot-character-toggle]").length).toBe(1);
+  const stageBox = stage.element().getBoundingClientRect();
+  expect(stageBox.width).toBeGreaterThan(chatColumn.getBoundingClientRect().width * 0.9);
+  const composerBox = composer().getBoundingClientRect();
+  expect(Math.abs(composerBox.left - stageBox.left)).toBeLessThan(8);
+  expect(composerBox.width).toBeGreaterThan(chatColumn.getBoundingClientRect().width * 0.9);
+  // Hold to talk, hands-free, and mute stay on the character. The panel icon does not.
+  expect(stage.element().querySelector("[data-bot-push-to-talk]")).not.toBeNull();
+  expect(stage.element().querySelector("[data-bot-hands-free]")).not.toBeNull();
+  expect(stage.element().querySelector("[aria-label='Mute Kai']")).not.toBeNull();
+  expect(stage.element().querySelector("[data-bot-stage-caption]")).toBeNull();
+  const controls = stage.element().querySelector<HTMLElement>("[data-bot-stage-controls]");
+  expect(controls).not.toBeNull();
+  expect(getComputedStyle(controls!).position).toBe("absolute");
+  expect(
+    stage.element().querySelector("[data-bot-stage-status]")?.classList.contains("sr-only"),
+  ).toBe(true);
+
+  // The same control brings the chat back, still with no third column.
   await page.getByRole("button", { name: "Show chat" }).click();
   await expect.element(chat.getByText("kai-chat: question 0")).toBeVisible();
+  expect(page.getByRole("region", { name: "Kai's character" }).query()).toBeNull();
+  expect(document.querySelector("[data-bot-character-chat]")).toBeNull();
+  expect(document.querySelector("[data-bot-stage-chat-toggle]")).toBeNull();
+  expect(document.querySelectorAll("[data-bot-character-toggle]").length).toBe(1);
 });
 
 it("lists child threads in History and opens the one you click", async () => {

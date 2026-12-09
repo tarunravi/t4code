@@ -34,7 +34,7 @@ export interface BotSettingsPatch {
   readonly shape?: string | null;
   /** A palette id or a hex, which snaps to the nearest palette colour. Null goes back to the bot's own. */
   readonly color?: string | null;
-  /** Opens the bot with its character in the middle and the chat beside it. Null turns it off. */
+  /** Lets the main view switch between the chat and the character. Null turns it off. */
   readonly characterMode?: boolean | null;
   /** The desktop pet. Null follows Character Mode; false hides the pet even in Character Mode. */
   readonly pet?: boolean | null;

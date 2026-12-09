@@ -82,12 +82,12 @@ export function BotCharacterPanel(props: { readonly threadRef: ScopedThreadRef }
           />
         </div>
       ) : null}
-      {/* Voice mode and Character Mode show the character in the middle of the window instead. */}
+      {/* Voice mode covers the chat. Character Mode replaces it, so this panel does not draw a second character. */}
       <div ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden">
         {voiceMode || bot.characterMode === true ? (
           <p className="flex h-full items-center justify-center px-6 text-center text-xs text-muted-foreground">
             {bot.characterMode === true
-              ? gt`${{ name: bot.name }} is in the middle of the window.`
+              ? gt`${{ name: bot.name }}'s character replaces the chat.`
               : gt`${{ name: bot.name }} is in voice mode.`}
           </p>
         ) : (

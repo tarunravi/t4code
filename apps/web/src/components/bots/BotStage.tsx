@@ -2,15 +2,7 @@ import { activityIsLive, poseForActivity } from "@t3tools/bots/avatar";
 import type { OrchestrationV2ThreadShell, ScopedThreadRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { useGT } from "gt-react";
-import {
-  AudioLines,
-  MessageSquareText,
-  Mic,
-  PanelRightClose,
-  PanelRightOpen,
-  Volume2,
-  VolumeX,
-} from "lucide-react";
+import { AudioLines, MessageSquareText, Mic, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -21,7 +13,7 @@ import { BotAvatar } from "./BotAvatar.tsx";
 import { activityOf, statusText } from "./botPose.ts";
 import { botForThread, useBotRegistry } from "./botRegistry.ts";
 import { fetchSpeech, playSpeech, unlockAudio, type SpeechPlayback } from "./botSpeech.ts";
-import { setCharacterChat, setSpeakReplies, setVoiceMode, useBotView } from "./botViewStore.ts";
+import { setSpeakReplies, setVoiceMode, useBotView } from "./botViewStore.ts";
 import { transcribeClip, VoiceInput, type MicState } from "./botVoiceInput.ts";
 import { usePointerGaze } from "./usePointerGaze.ts";
 
@@ -35,9 +27,9 @@ const FRESH_REPLY_MS = 30_000;
 const SETTLE_MS = 700;
 
 /**
- * How a thread shows its bot's character in the middle: `character` when the bot
- * has Character Mode on (character beside the chat), `voice` for the voice stage
- * over the chat, `off` for neither.
+ * How a thread shows its bot's character: `character` when Character Mode is the
+ * main view (it replaces the chat), `voice` for the voice stage over the chat,
+ * `off` for neither.
  */
 export type BotStageMode = "off" | "voice" | "character";
 
@@ -73,19 +65,15 @@ export function BotStage(props: {
   readonly threadRef: ScopedThreadRef | null;
   /** Sends words heard in voice mode as the next message. False when it could not send. */
   readonly onSendText: (text: string) => boolean;
-  /** Character Mode: whether the chat column shows beside the stage. */
-  readonly chatShown?: boolean;
-  /** Character Mode: room to leave under the stage for a full-width composer. */
+  /** Character Mode: room to leave under the stage for the full-width composer. */
   readonly bottomInset?: number;
-  /** Character Mode in a narrow window with the chat open: the chat covers the stage. */
-  readonly hidden?: boolean;
 }) {
   const gt = useGT();
   const bots = useBotRegistry();
   const { voiceMode, speakReplies } = useBotView();
   const bot = botForThread(bots, props.thread);
   const mode = botStageModeFor(bot, voiceMode);
-  const active = bot !== null && mode !== "off" && props.hidden !== true;
+  const active = bot !== null && mode !== "off";
   // Looks at the viewer; follows the pointer a little while it is over the character.
   const { stageRef: avatarRef, gaze } = usePointerGaze();
   const items = useThreadVisibleTurnItems(active ? props.threadRef : null);
@@ -314,29 +302,19 @@ export function BotStage(props: {
         >
           {speakReplies ? <Volume2 /> : <VolumeX />}
         </Button>
-        <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
-        {character ? (
-          <Button
-            variant="ghost-muted"
-            size="icon-sm"
-            aria-pressed={props.chatShown === true}
-            aria-label={props.chatShown === true ? gt`Hide chat` : gt`Show chat`}
-            title={props.chatShown === true ? gt`Hide chat` : gt`Show chat`}
-            data-bot-stage-chat-toggle
-            onClick={() => setCharacterChat(props.chatShown !== true)}
-          >
-            {props.chatShown === true ? <PanelRightClose /> : <PanelRightOpen />}
-          </Button>
-        ) : (
-          <Button
-            variant="ghost-muted"
-            size="icon-sm"
-            aria-label={gt`Show chat`}
-            title={gt`Show chat`}
-            onClick={() => setVoiceMode(false)}
-          >
-            <MessageSquareText />
-          </Button>
+        {character ? null : (
+          <>
+            <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
+            <Button
+              variant="ghost-muted"
+              size="icon-sm"
+              aria-label={gt`Show chat`}
+              title={gt`Show chat`}
+              onClick={() => setVoiceMode(false)}
+            >
+              <MessageSquareText />
+            </Button>
+          </>
         )}
       </div>
     </section>

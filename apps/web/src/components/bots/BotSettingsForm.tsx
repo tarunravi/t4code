@@ -236,7 +236,7 @@ export function BotSettingsForm(props: {
       )}
       <SettingsRow
         title={gt`Character Mode`}
-        description={gt`Opens ${{ name: bot.name }} with the character in the middle and the chat beside it.`}
+        description={gt`Adds a control that switches the main view between the chat and ${{ name: bot.name }}'s character.`}
         className={page ? undefined : toggleRowClassName}
         control={
           <Switch

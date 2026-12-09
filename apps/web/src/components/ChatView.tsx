@@ -3543,15 +3543,14 @@ export default function ChatView(props: ChatViewProps) {
   const botChrome = useBotChrome(
     botChat === null ? null : `${botChat.environmentId}:${botChat.threadId ?? botChat.id}`,
   );
-  // Character Mode: the character fills the middle and the chat and composer sit in a column
-  // beside it. A narrow window has no room for both, so there the chat covers the character.
+  // Character Mode swaps the main area between the chat and the character. They are never
+  // on screen together. Null keeps the chat; only an explicit choice shows the character.
   const { characterChat } = useBotView();
   const characterLayout = botStageMode === "character" && botChat !== null;
-  const characterChatShown = characterLayout && (characterChat ?? !shouldUsePlanSidebarSheet);
-  const characterColumn = characterChatShown && !shouldUsePlanSidebarSheet;
+  const characterMain = characterLayout && characterChat === false;
   // The bot's character opens as a right-panel tab the first time its chat shows on this panel.
   // A narrow window would lay the panel over the chat, so there it waits for the panel toggle.
-  // Character Mode already shows the character in the middle, and one avatar per page is enough.
+  // Character Mode uses the main area instead, so it does not also open that tab.
   const botChatThreadRef =
     botChat === null || shouldUsePlanSidebarSheet || characterLayout ? null : activeThreadRef;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- adds the character tab to the panel store when a bot chat opens
@@ -4097,11 +4096,7 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
-        <div
-          className="relative flex min-h-0 min-w-0 flex-1"
-          // Character Mode's chat column and the composer under it share this width.
-          style={{ "--bot-character-chat-width": "clamp(340px, 38%, 460px)" } as CSSProperties}
-        >
+        <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
             findOptions={{
               skills: timelineSkills,
@@ -4150,17 +4145,14 @@ export default function ChatView(props: ChatViewProps) {
               className={cn(
                 "relative flex min-h-0 flex-1 flex-col bg-background",
                 botStageActive && "isolate",
-                characterColumn && "flex-row",
               )}
             >
-              {embedded || serverThread === null ? null : (
+              {embedded || serverThread === null || (characterLayout && !characterMain) ? null : (
                 <BotStage
                   thread={serverThread.source}
                   threadRef={activeThreadRef}
                   onSendText={sendVoiceTextStable}
-                  chatShown={characterChatShown}
-                  bottomInset={characterChatShown ? 0 : composerReservedHeight}
-                  hidden={characterChatShown && !characterColumn}
+                  bottomInset={characterMain ? composerReservedHeight : undefined}
                 />
               )}
               <WorkspaceMutationIdContext value={workspaceMutationId}>
@@ -4401,6 +4393,19 @@ export default function ChatView(props: ChatViewProps) {
                   )}
                 </div>
               )}
+              {characterLayout ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="absolute top-3 right-3 z-30"
+                  data-bot-character-toggle
+                  aria-pressed={characterMain}
+                  // The stored flag means the chat is showing. The character is up only when it is false.
+                  onClick={() => setCharacterChat(characterMain)}
+                >
+                  {characterMain ? gt`Show chat` : gt`Show character`}
+                </Button>
+              ) : null}
             </div>
 
             <div
@@ -4419,10 +4424,7 @@ export default function ChatView(props: ChatViewProps) {
                 botChrome.side !== null && "hidden",
                 isDraftHeroState
                   ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
-                  : characterColumn
-                    ? // Character Mode keeps the composer under the chat column, beside the character.
-                      "pointer-events-none absolute right-0 bottom-0 z-20 w-[var(--bot-character-chat-width)] pt-1.5 sm:pt-2"
-                    : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
+                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
               )}
             >
               <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">

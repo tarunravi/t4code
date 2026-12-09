@@ -72,7 +72,7 @@ export interface BotCard {
   /** The mascot: a shape id and a palette colour id, already normalised by the server. */
   readonly shape: string;
   readonly color: string;
-  /** Opens with the character in the middle and the chat beside it. */
+  /** Lets the main view switch between the chat and the character. */
   readonly characterMode?: boolean;
   /** Whether the desktop pet shows this bot (resolved), and the stored choice (null follows Character Mode). */
   readonly pet?: boolean;

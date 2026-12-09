@@ -13,8 +13,8 @@ interface BotViewState {
   readonly voiceMode: boolean;
   readonly speakReplies: boolean;
   /**
-   * Whether Character Mode shows the chat column beside the character. Null is
-   * the default: shown in a wide window, hidden in a narrow one.
+   * Whether Character Mode shows the chat. False shows the character instead,
+   * and the two never share the screen. Null is the default: the chat.
    */
   readonly characterChat: boolean | null;
 }
