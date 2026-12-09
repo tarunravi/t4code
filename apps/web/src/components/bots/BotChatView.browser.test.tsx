@@ -143,6 +143,17 @@ it("shows a bot's thread as a chat beside its character, and a normal thread as 
   await helpers.click();
   await expect.element(chat.getByText("Sent over the Acme threads.")).toBeVisible();
   await expect.element(page.getByText("Message Lumi")).toBeVisible();
+  const reply = chat.getByText("All set, the drafts are queued.").element();
+  reply.dispatchEvent(
+    new PointerEvent("pointerdown", { bubbles: true, button: 0, isPrimary: true }),
+  );
+  const range = document.createRange();
+  range.selectNodeContents(reply);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  reply.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+  await expect.element(page.getByRole("button", { name: "Add to chat" })).toBeVisible();
   // The workspace details card and its toggle belong to normal threads.
   expect(page.getByText("Add project script").query()).toBeNull();
   expect(page.getByRole("button", { name: "Toggle thread details panel" }).query()).toBeNull();

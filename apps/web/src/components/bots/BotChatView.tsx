@@ -1,4 +1,10 @@
-import type { OrchestrationV2ThreadShell, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  MessageId,
+  type AssistantCitation,
+  type OrchestrationV2ThreadShell,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { useGT, useMessages } from "gt-react";
@@ -19,6 +25,7 @@ import { cn } from "~/lib/utils";
 import type { PendingApproval } from "~/session-logic";
 
 import ChatMarkdown from "../ChatMarkdown";
+import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { PendingApprovalRow } from "../chat/TimelinePendingApprovalRow";
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import type { TimelineRowSharedState } from "../chat/timelineRowContext";
@@ -442,13 +449,23 @@ function BotReply(props: {
         )}
         data-bot-chat-reply
       >
-        <ChatMarkdown
-          text={props.text}
-          cwd={props.cwd}
-          threadRef={props.threadRef ?? undefined}
-          isStreaming={props.streaming}
-          streamingId={props.itemId}
-        />
+        <div
+          {...(props.threadRef === null
+            ? {}
+            : {
+                "data-assistant-citation-source": MessageId.make(props.itemId),
+                "data-assistant-citation-environment": props.threadRef.environmentId,
+                "data-assistant-citation-thread": props.threadRef.threadId,
+              })}
+        >
+          <ChatMarkdown
+            text={props.text}
+            cwd={props.cwd}
+            threadRef={props.threadRef ?? undefined}
+            isStreaming={props.streaming}
+            streamingId={props.itemId}
+          />
+        </div>
       </div>
     </Row>
   );
@@ -600,6 +617,10 @@ export function BotChatTimeline(
     readonly pendingQuestion: ThreadPendingUserInput | null;
     readonly onAnswerQuestion: (questionId: string, optionValue: string) => boolean;
     readonly onAdvanceQuestion: () => void;
+    readonly onCiteSelection?: (
+      citation: AssistantCitation,
+      sourceAnchor: AssistantCitationSourceAnchor,
+    ) => boolean;
   } & Pick<
     TimelineRowSharedState,
     "respondingRequestIds" | "canOperateThread" | "onRespondToApproval"
@@ -633,6 +654,7 @@ export function BotChatTimeline(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the two-bot header when this chat unmounts
   useEffect(() => () => setBotSidePair(null), []);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const followRef = useRef(true);
   // New messages and streamed text grow the content; while the reader is at the
   // bottom, each growth keeps the newest line in view.
@@ -646,12 +668,24 @@ export function BotChatTimeline(
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {props.threadRef !== null && props.onCiteSelection ? (
+        <AssistantSelectionToolbar
+          viewport={viewport}
+          threadRef={props.threadRef}
+          onCite={props.onCiteSelection}
+          citeLabel={gt`Add to chat`}
+        />
+      ) : null}
       <div
-        ref={scrollRef}
+        ref={(node) => {
+          scrollRef.current = node;
+          setViewport((current) => (current === node ? current : node));
+        }}
         role="region"
         className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both"
         aria-label={gt`Conversation with ${{ name: props.bot.name }}`}
         data-bot-chat
+        data-assistant-citation-viewport="true"
         onScroll={(event) => {
           const element = event.currentTarget;
           followRef.current =
