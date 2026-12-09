@@ -7,7 +7,7 @@ import * as Cause from "effect/Cause";
 import * as Clipboard from "expo-clipboard";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { use, useEffect, useRef, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, StatusBar, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -419,6 +419,7 @@ function BotComputerScreen(props: {
 
   return (
     <View className="flex-1" style={{ backgroundColor: COMPUTER_BACKGROUND }}>
+      <StatusBar barStyle="light-content" />
       {source === null ? (
         <View className="flex-1 items-center justify-center gap-4 px-6">
           {bot ? <BotMascot bot={bot} size={72} /> : null}
