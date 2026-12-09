@@ -5,6 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
   View: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
+  TextInput: () => <input />,
   Pressable: ({
     children,
     onPress,
@@ -101,6 +102,30 @@ it("asks which machine before a name when several are paired", () => {
   const spark = container.querySelector<HTMLButtonElement>('[aria-label="Spark"]');
   act(() => spark?.click());
   expect(chosen).toEqual(["spark"]);
+  act(() => root.unmount());
+});
+
+it("asks for an icon and a color while naming a bot", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const shapes: string[] = [];
+  act(() =>
+    root.render(
+      <BotsScreen
+        bots={[]}
+        createForm={{ name: "", workDirectory: "", shape: "pebble", color: "blue" }}
+        onChangeCreateShape={(shape) => shapes.push(shape)}
+        onOpenBot={() => undefined}
+        pendingKey={null}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("New bot");
+  expect(container.textContent).toContain("Icon");
+  const hex = container.querySelector<HTMLButtonElement>('[aria-label="Shape hex"]');
+  act(() => hex?.click());
+  expect(shapes).toEqual(["hex"]);
   act(() => root.unmount());
 });
 

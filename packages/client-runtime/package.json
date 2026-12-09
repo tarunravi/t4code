@@ -332,6 +332,10 @@
       "types": "./src/state/botChat.ts",
       "default": "./src/state/botChat.ts"
     },
+    "./state/bot-history": {
+      "types": "./src/state/botHistory.ts",
+      "default": "./src/state/botHistory.ts"
+    },
     "./state/orchestration": {
       "types": "./src/state/orchestration.ts",
       "default": "./src/state/orchestration.ts"

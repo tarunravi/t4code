@@ -1,6 +1,10 @@
 import { normalizeColor } from "@t3tools/bots/look";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
-import { botExchange } from "@t3tools/client-runtime/state/bot-chat";
+import {
+  botExchange,
+  workedSeconds,
+  type BotChatEntry,
+} from "@t3tools/client-runtime/state/bot-chat";
 import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
@@ -22,11 +26,8 @@ export function botUserBubble(bot: { readonly color?: string | null; readonly ha
   return { fill: color.fill, text: themeColorWithContrast(color.eye, color.fill) };
 }
 
-/**
- * The dev client's launcher, including its shadow, covers about 68pt at the
- * trailing edge. Header controls sit past that so the two circles do not stack.
- */
-export const BOT_HEADER_TRAILING_CLEARANCE = 84;
+/** Symmetrical horizontal edge inset for floating header controls on bot screens. */
+export const BOT_HEADER_TRAILING_CLEARANCE = 16;
 
 export function botBubbleColor(appearance: "light" | "dark"): string {
   return appearance === "dark" ? BOT_CHAT_BOT_BUBBLE_DARK : BOT_CHAT_BOT_BUBBLE_LIGHT;
@@ -63,6 +64,11 @@ export type BotChatBubble =
       readonly id: string;
       readonly side: "messaged";
       readonly name: string;
+    }
+  | {
+      readonly id: string;
+      readonly side: "worked";
+      readonly seconds: number | null;
     };
 
 interface BotChatTurnRow {
@@ -125,6 +131,56 @@ export function botChatBubbles(
       side: item.type === "assistant_message" ? "bot" : "user",
       text,
     });
+  }
+  return bubbles;
+}
+
+/**
+ * The chat in entry order. A finished run is only how long it took. A run
+ * that is still going stays out of the transcript; the face line covers it.
+ */
+export function bubblesFromEntries(
+  entries: readonly BotChatEntry[],
+  senderName?: (senderThreadId: string) => string | null,
+): readonly BotChatBubble[] {
+  const bubbles: BotChatBubble[] = [];
+  for (const entry of entries) {
+    switch (entry.kind) {
+      case "user": {
+        const text = entry.text.trim();
+        if (text.length > 0) bubbles.push({ id: entry.id, side: "user", text });
+        break;
+      }
+      case "bot": {
+        const text = entry.text.trim();
+        if (text.length > 0) bubbles.push({ id: entry.id, side: "bot", text });
+        break;
+      }
+      case "inbound": {
+        const text = entry.text.trim();
+        if (text.length === 0) break;
+        const name = senderName?.(entry.senderThreadId)?.trim() ?? "";
+        bubbles.push(
+          name.length > 0
+            ? { id: entry.id, side: "from", name, text }
+            : { id: entry.id, side: "bot", text },
+        );
+        break;
+      }
+      case "messaged": {
+        const name = (entry.exchange.targetName ?? entry.exchange.target).trim();
+        if (name.length > 0) bubbles.push({ id: entry.exchange.id, side: "messaged", name });
+        break;
+      }
+      case "tools": {
+        if (entry.tools.some((tool) => tool.state === "running")) break;
+        if (entry.tools.length === 0) break;
+        bubbles.push({ id: entry.id, side: "worked", seconds: workedSeconds(entry) });
+        break;
+      }
+      default:
+        break;
+    }
   }
   return bubbles;
 }

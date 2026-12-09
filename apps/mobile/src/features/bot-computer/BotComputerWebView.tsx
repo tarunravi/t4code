@@ -1,4 +1,4 @@
-import { Button } from "../../components/ui/Button";
+import { msg, useGT } from "gt-react-native";
 import {
   useEffectEvent,
   useImperativeHandle,
@@ -7,12 +7,12 @@ import {
   useState,
   type Ref,
 } from "react";
-import { msg, useGT } from "gt-react-native";
 import { View } from "react-native";
 import { WebView } from "react-native-webview";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { m } from "../../i18n/messages";
 
 export interface BotComputerStreamRef {
@@ -38,10 +38,7 @@ function pasteScript(text: string) {
   })(); true;`;
 }
 
-/**
- * The bot computer, in a ticketed WebView. The page is the server's viewer mount
- * (`url#hash`); this view only starts it, stops it, and types while the person has control.
- */
+/** Ticketed computer WebView. The document cookie authorizes assets and sockets. */
 export function BotComputerWebView({
   ref,
   ...props
@@ -50,7 +47,6 @@ export function BotComputerWebView({
   readonly uri: string;
   readonly headers: Readonly<Record<string, string>> | undefined;
   readonly shareCookies: boolean;
-  readonly socketShim: string | null;
   readonly onUnauthorized: () => void;
   readonly onRetry: () => void;
 }) {
@@ -82,7 +78,7 @@ export function BotComputerWebView({
   useLayoutEffect(() => {
     active.current = true;
     const view = webView.current;
-    bootstrapTimer.current = setTimeout(bootstrapTimedOut, 15_000);
+    bootstrapTimer.current = setTimeout(bootstrapTimedOut, 20_000);
     return () => {
       if (bootstrapTimer.current !== null) clearTimeout(bootstrapTimer.current);
       bootstrapTimer.current = null;
@@ -103,18 +99,20 @@ export function BotComputerWebView({
       return null;
     }
   })();
+  const source =
+    props.headers === undefined ? { uri: props.uri } : { uri: props.uri, headers: props.headers };
   return (
     <View className="flex-1" style={{ backgroundColor: COMPUTER_BACKGROUND }}>
       <WebView<object>
         ref={webView}
-        source={{ uri: props.uri, headers: props.headers }}
+        source={source}
         originWhitelist={["*"]}
         sharedCookiesEnabled={props.shareCookies}
-        injectedJavaScriptBeforeContentLoaded={props.socketShim ?? undefined}
+        javaScriptEnabled
+        domStorageEnabled
         scrollEnabled={false}
         bounces={false}
         mixedContentMode="always"
-        allowUniversalAccessFromFileURLs
         allowsInlineMediaPlayback
         mediaPlaybackRequiresUserAction={false}
         contentInsetAdjustmentBehavior="never"

@@ -14,6 +14,7 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
+import { threadRowShowsAccountBadge } from "./thread-provider-instance";
 import { cn } from "../../lib/cn";
 import { useEnvironmentServerConfig, useProject, useThreadShell } from "../../state/entities";
 import { SUBAGENT_TONE_TEXT_CLASS, SubagentStatusDot } from "./SubagentStatusDot";
@@ -134,7 +135,10 @@ function SubagentMetadata(props: {
   const provider = providers.find(
     (candidate) => candidate.instanceId === subagent.providerInstanceId,
   );
-  const showBadge = provider !== undefined && shouldShowInstanceBadge(provider, providers);
+  const showBadge =
+    provider !== undefined &&
+    threadRowShowsAccountBadge(provider.driver) &&
+    shouldShowInstanceBadge(provider, providers);
   // A remote task's own driver is only a "remote" label.
   const driver =
     provider?.driver ?? (subagent.remoteChild === undefined ? subagent.driver : undefined);

@@ -67,6 +67,14 @@ vi.mock("expo-blur", () => ({
   BlurView: () => null,
 }));
 
+vi.mock("react-native-svg", () => ({
+  default: () => null,
+  Defs: () => null,
+  LinearGradient: () => null,
+  Rect: () => null,
+  Stop: () => null,
+}));
+
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeAppearance: "light",
@@ -102,6 +110,7 @@ it("renders a bot chat with a gray bubble, a centered name, and the capsule comp
       <BotChatScreen
         bubbles={[
           { id: "u1", side: "user", text: "Tidy my desktop" },
+          { id: "w1", side: "worked", seconds: 4 },
           { id: "a1", side: "bot", text: "Hi Tarun" },
         ]}
         draft=""
@@ -126,6 +135,7 @@ it("renders a bot chat with a gray bubble, a centered name, and the capsule comp
   );
   expect(container.textContent).toContain("Tidy my desktop");
   expect(container.textContent).toContain("Hi Tarun");
+  expect(container.textContent).toContain("Worked for 4s");
   expect(container.textContent).toContain("Wren");
   expect(container.textContent).toContain("2");
   expect(container.textContent).not.toContain("project");

@@ -7,7 +7,7 @@ import * as Cause from "effect/Cause";
 import * as Clipboard from "expo-clipboard";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { use, useEffect, useRef, useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -19,21 +19,26 @@ import * as Dialog from "../../components/ui/Dialog";
 import { m } from "../../i18n/messages";
 import { useHardwareBack } from "../../lib/backHandler";
 import {
+  attachBotComputer,
   mintBotComputerViewer,
+  readBotComputerStatus,
+  skipBotComputerHelp,
   stopBotComputerControl,
   takeBotComputerControl,
   useBotComputerMediaAccess,
 } from "../../state/botComputer";
+import { botListAtom } from "../../state/bots";
+import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotMascot } from "../bots/BotMascot";
-import { botListAtom } from "../../state/bots";
-import { useEnvironmentQuery } from "../../state/query";
-import { computerPill, type ComputerOwnership } from "./computerPill";
+import { BOT_HEADER_TRAILING_CLEARANCE } from "../bots/botChatBubbles";
 import { BotComputerWebView, type BotComputerStreamRef } from "./BotComputerWebView";
-import { botComputerSocketShim, botComputerViewerSource } from "./viewerRequest";
+import { computerPill, type ComputerOwnership } from "./computerPill";
+import { botComputerViewerSource } from "./viewerRequest";
 
 const COMPUTER_BACKGROUND = "#141414";
+const STATUS_POLL_INTERVAL_MS = 3_000;
 
 export type BotComputerParams = {
   readonly environmentId: string;
@@ -42,12 +47,17 @@ export type BotComputerParams = {
 };
 
 type ViewerPhase =
-  | { readonly kind: "starting" }
+  | { readonly kind: "starting" | "waking" | "asleep" }
   | { readonly kind: "error"; readonly message: string }
   | { readonly kind: "watching" | "control"; readonly viewer: BotComputerViewerTicket };
 
 function failureText(cause: Cause.Cause<unknown>) {
   const error = Cause.squash(cause);
+  if (typeof error === "object" && error !== null && "status" in error) {
+    const status = error.status;
+    if (status === 404) return m(msg`This machine cannot open a computer yet.`);
+    if (typeof status === "number") return m(msg`The computer could not be opened.`);
+  }
   return error instanceof Error && error.message.trim().length > 0 ? error.message : undefined;
 }
 
@@ -87,11 +97,15 @@ function BotComputerScreen(props: {
   const mint = useAtomCommand(mintBotComputerViewer, { reportFailure: false });
   const take = useAtomCommand(takeBotComputerControl, { reportFailure: false });
   const stop = useAtomCommand(stopBotComputerControl, { reportFailure: false });
+  const skipHelp = useAtomCommand(skipBotComputerHelp, { reportFailure: false });
   const [phase, setPhase] = useState<ViewerPhase>({ kind: "starting" });
+  const [helpReason, setHelpReason] = useState<string | null>(null);
+  const [helpUrl, setHelpUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const registry = use(RegistryContext);
   const streamRef = useRef<BotComputerStreamRef>(null);
   const ownershipRef = useRef<ComputerOwnership>("watching");
+  const generationRef = useRef<number | null>(null);
   const ownership: ComputerOwnership = phase.kind === "control" ? "control" : "watching";
   const pill = computerPill(ownership, resolve);
   const credentialKey =
@@ -106,39 +120,161 @@ function BotComputerScreen(props: {
       ? { kind: "error", message: access.error }
       : phase;
 
-  // A watch ticket is minted when the screen opens and again after the media credential changes.
+  // Read status, attach if detached, and mint the viewer session when credentials settle.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the viewer ticket from the environment when this screen's credential changes
   useEffect(() => {
     if (credentialKey === null || credentialKey.startsWith("error:")) return;
     let cancelled = false;
-    void runAtomCommand(
-      registry,
-      mintBotComputerViewer,
-      {
-        environmentId: props.environmentId,
-        input: { handle: props.handle, mode: "watch" },
-      },
-      { reportFailure: false },
-    ).then((result) => {
+    const fail = (message: string) => {
       if (cancelled) return;
-      if (result._tag === "Success") {
-        ownershipRef.current = "watching";
-        setPhase({ kind: "watching", viewer: result.value.viewer });
+      setPhase({ kind: "error", message });
+    };
+    void (async () => {
+      const statusResult = await runAtomCommand(
+        registry,
+        readBotComputerStatus,
+        { environmentId: props.environmentId, input: { handle: props.handle } },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      let snapshot = statusResult._tag === "Success" ? statusResult.value.snapshot : null;
+      if (statusResult._tag === "Failure") {
+        if (isAtomCommandInterrupted(statusResult)) return;
+        // Older servers may not expose GET /computer; fall through to direct watch mint.
+        const err = Cause.squash(statusResult.cause);
+        const status =
+          typeof err === "object" && err !== null && "status" in err ? err.status : undefined;
+        if (status !== 404) {
+          fail(
+            failureText(statusResult.cause) ??
+              m(msg("The computer viewer could not start. Reconnect to try again.")),
+          );
+          return;
+        }
+      }
+      if (snapshot !== null && snapshot.controlState === "detached") {
+        if (!snapshot.adapterReady) {
+          fail(snapshot.unavailableReason ?? m(msg("Cua is not available on this machine.")));
+          return;
+        }
+        setPhase({ kind: "waking" });
+        const attached = await runAtomCommand(
+          registry,
+          attachBotComputer,
+          { environmentId: props.environmentId, input: { handle: props.handle } },
+          { reportFailure: false },
+        );
+        if (cancelled) return;
+        if (attached._tag === "Failure") {
+          if (!isAtomCommandInterrupted(attached)) {
+            fail(
+              failureText(attached.cause) ??
+                m(msg("The computer viewer could not start. Reconnect to try again.")),
+            );
+          }
+          return;
+        }
+        snapshot = attached.value.snapshot;
+      }
+      if (snapshot !== null && snapshot.controlState === "detached") {
+        setPhase({ kind: "asleep" });
         return;
       }
-      if (!isAtomCommandInterrupted(result)) {
-        setPhase({
-          kind: "error",
-          message:
-            failureText(result.cause) ??
-            m(msg("The computer viewer could not start. Reconnect to try again.")),
-        });
+      if (
+        snapshot !== null &&
+        (snapshot.space?.powerState === "stopped" || snapshot.space?.powerState === "suspended")
+      ) {
+        setPhase({ kind: "waking" });
       }
-    });
+      if (snapshot !== null) {
+        generationRef.current = snapshot.generation;
+        const pending = snapshot.pendingTakeover;
+        setHelpReason(
+          snapshot.controlState === "awaiting_help" ||
+            (snapshot.controlState === "human_control" && pending !== null)
+            ? (pending?.reason ?? "")
+            : null,
+        );
+        setHelpUrl(pending?.url ?? null);
+      }
+      if (snapshot?.controlState === "human_control") {
+        const controlResult = await runAtomCommand(
+          registry,
+          mintBotComputerViewer,
+          { environmentId: props.environmentId, input: { handle: props.handle, mode: "control" } },
+          { reportFailure: false },
+        );
+        if (cancelled) return;
+        if (controlResult._tag === "Success") {
+          ownershipRef.current = "control";
+          setPhase({ kind: "control", viewer: controlResult.value.viewer });
+          return;
+        }
+      }
+      const watchResult = await runAtomCommand(
+        registry,
+        mintBotComputerViewer,
+        { environmentId: props.environmentId, input: { handle: props.handle, mode: "watch" } },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (watchResult._tag === "Success") {
+        ownershipRef.current = "watching";
+        setPhase({ kind: "watching", viewer: watchResult.value.viewer });
+        return;
+      }
+      if (!isAtomCommandInterrupted(watchResult)) {
+        fail(
+          failureText(watchResult.cause) ??
+            m(msg("The computer viewer could not start. Reconnect to try again.")),
+        );
+      }
+    })();
     return () => {
       cancelled = true;
     };
   }, [credentialKey, props.environmentId, props.handle, registry]);
+
+  // Poll server computer status while watching so bot help requests and generation changes surface live.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls server status on a timer while watching
+  useEffect(() => {
+    if (phase.kind !== "watching" || busy || access.httpBaseUrl === null) return;
+    let cancelled = false;
+    const poll = async () => {
+      const statusResult = await runAtomCommand(
+        registry,
+        readBotComputerStatus,
+        { environmentId: props.environmentId, input: { handle: props.handle } },
+        { reportFailure: false },
+      );
+      if (cancelled || statusResult._tag !== "Success") return;
+      const snapshot = statusResult.value.snapshot;
+      if (snapshot.controlState === "detached") {
+        setPhase({ kind: "asleep" });
+        return;
+      }
+      const awaitingHelp = snapshot.controlState === "awaiting_help";
+      setHelpReason(awaitingHelp ? (snapshot.pendingTakeover?.reason ?? "") : null);
+      setHelpUrl(awaitingHelp ? (snapshot.pendingTakeover?.url ?? null) : null);
+      if (generationRef.current !== null && snapshot.generation !== generationRef.current) {
+        generationRef.current = snapshot.generation;
+        const refreshed = await runAtomCommand(
+          registry,
+          mintBotComputerViewer,
+          { environmentId: props.environmentId, input: { handle: props.handle, mode: "watch" } },
+          { reportFailure: false },
+        );
+        if (cancelled || refreshed._tag !== "Success") return;
+        ownershipRef.current = "watching";
+        setPhase({ kind: "watching", viewer: refreshed.value.viewer });
+      }
+    };
+    const timer = setInterval(() => void poll(), STATUS_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [access.httpBaseUrl, busy, phase.kind, props.environmentId, props.handle, registry]);
 
   // Leaving the screen while driving the desktop hands it back, or the bot stays locked out.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases computer control when this screen unmounts
@@ -163,6 +299,8 @@ function BotComputerScreen(props: {
 
   const retry = () => {
     setPhase({ kind: "starting" });
+    setHelpReason(null);
+    setHelpUrl(null);
     access.refresh();
     setAttempt((current) => current + 1);
   };
@@ -176,6 +314,29 @@ function BotComputerScreen(props: {
     }
     retry();
   };
+  const openFreshWatchViewer = async (nextGeneration?: number) => {
+    const watched = await mint({
+      environmentId: props.environmentId,
+      input: { handle: props.handle, mode: "watch" },
+    });
+    setBusy(false);
+    if (watched._tag === "Success") {
+      if (nextGeneration !== undefined) generationRef.current = nextGeneration;
+      ownershipRef.current = "watching";
+      setHelpReason(null);
+      setHelpUrl(null);
+      setPhase({ kind: "watching", viewer: watched.value.viewer });
+      return;
+    }
+    if (!isAtomCommandInterrupted(watched)) {
+      setPhase({
+        kind: "error",
+        message:
+          failureText(watched.cause) ??
+          m(msg("The computer viewer could not start. Reconnect to try again.")),
+      });
+    }
+  };
   const takeControl = async () => {
     if (busy || !canOperate) return;
     setBusy(true);
@@ -188,6 +349,10 @@ function BotComputerScreen(props: {
     });
     setBusy(false);
     if (result._tag === "Success") {
+      generationRef.current = result.value.snapshot.generation;
+      const pending = result.value.snapshot.pendingTakeover;
+      setHelpReason(pending === null ? null : pending.reason);
+      setHelpUrl(pending?.url ?? null);
       ownershipRef.current = "control";
       setPhase({ kind: "control", viewer: result.value.viewer });
       return;
@@ -210,24 +375,23 @@ function BotComputerScreen(props: {
       }
       return;
     }
-    const watched = await mint({
+    await openFreshWatchViewer(stopped.value.snapshot.generation);
+  };
+  const resolveHelp = async (note?: string) => {
+    if (busy) return;
+    setBusy(true);
+    const resolved = await skipHelp({
       environmentId: props.environmentId,
-      input: { handle: props.handle, mode: "watch" },
+      input: { handle: props.handle, ...(note === undefined ? {} : { note }) },
     });
-    setBusy(false);
-    if (watched._tag === "Success") {
-      ownershipRef.current = "watching";
-      setPhase({ kind: "watching", viewer: watched.value.viewer });
+    if (resolved._tag === "Failure") {
+      setBusy(false);
+      if (!isAtomCommandInterrupted(resolved)) {
+        Dialog.alert(gt`Could not update computer`, failureText(resolved.cause));
+      }
       return;
     }
-    if (!isAtomCommandInterrupted(watched)) {
-      setPhase({
-        kind: "error",
-        message:
-          failureText(watched.cause) ??
-          m(msg("The computer viewer could not start. Reconnect to try again.")),
-      });
-    }
+    await openFreshWatchViewer(resolved.value.snapshot.generation);
   };
   const paste = () => {
     void Clipboard.getStringAsync().then(
@@ -248,54 +412,163 @@ function BotComputerScreen(props: {
           documentTicket: access.documentTicket,
         })
       : null;
-  const showPill = shown.kind === "watching" || shown.kind === "control";
+  const activeStream = shown.kind === "watching" || shown.kind === "control";
+  const awaitingHelpActions = shown.kind === "watching" && helpReason !== null;
 
   return (
     <View className="flex-1" style={{ backgroundColor: COMPUTER_BACKGROUND }}>
       {source === null ? (
         <View className="flex-1 items-center justify-center gap-4 px-6">
           {bot ? <BotMascot bot={bot} size={72} /> : null}
-          {shown.kind === "error" ? null : <AppActivityIndicator colorClassName="accent-icon" />}
+          {shown.kind === "error" || shown.kind === "asleep" ? null : (
+            <AppActivityIndicator colorClassName="accent-icon" />
+          )}
           <AppText
             accessibilityLiveRegion="polite"
             className="text-center"
             style={{ color: "#E4E4E7" }}
           >
-            {shown.kind === "error" ? shown.message : gt`Starting desktop`}
+            {shown.kind === "error"
+              ? shown.message
+              : shown.kind === "waking"
+                ? gt`Waking computer`
+                : shown.kind === "asleep"
+                  ? gt`This computer is asleep.`
+                  : gt`Starting desktop`}
           </AppText>
           {shown.kind === "error" ? (
             <Button label={gt`Reconnect`} tone="secondary" onPress={retry} />
           ) : null}
         </View>
       ) : (
-        <BotComputerWebView
-          key={source.uri}
-          ref={streamRef}
-          uri={source.uri}
-          headers={source.headers}
-          shareCookies={source.shareCookies}
-          socketShim={
-            access.socketTicket === null ? null : botComputerSocketShim(access.socketTicket)
-          }
-          onUnauthorized={onUnauthorized}
-          onRetry={retry}
-        />
+        <View style={{ backgroundColor: COMPUTER_BACKGROUND, flex: 1, paddingTop: insets.top }}>
+          <BotComputerWebView
+            key={source.uri}
+            ref={streamRef}
+            uri={source.uri}
+            headers={source.headers}
+            shareCookies={source.shareCookies}
+            onUnauthorized={onUnauthorized}
+            onRetry={retry}
+          />
+        </View>
       )}
-      <View className="absolute end-4" style={{ top: insets.top + 8 }}>
+      {activeStream && helpReason !== null ? (
+        <View
+          pointerEvents="none"
+          style={{
+            backgroundColor: "rgba(0, 0, 0, 0.72)",
+            left: 0,
+            paddingBottom: 16,
+            paddingHorizontal: 20,
+            paddingRight: 68,
+            paddingTop: insets.top + 12,
+            position: "absolute",
+            right: 0,
+            top: 0,
+          }}
+        >
+          <AppText style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "600" }}>
+            {shown.kind === "control" ? gt`You're in control` : gt`Action needed`}
+          </AppText>
+          <AppText style={{ color: "rgba(255,255,255,0.82)", fontSize: 14, marginTop: 2 }}>
+            {helpReason === ""
+              ? gt`This bot is waiting for you. Take over, then hand it back.`
+              : helpReason}
+          </AppText>
+          {helpUrl !== null && helpUrl !== "" ? (
+            <AppText
+              numberOfLines={1}
+              style={{ color: "rgba(255,255,255,0.6)", fontSize: 12, marginTop: 2 }}
+            >
+              {helpUrl}
+            </AppText>
+          ) : null}
+        </View>
+      ) : null}
+      <View
+        className="absolute"
+        style={{ right: BOT_HEADER_TRAILING_CLEARANCE, top: insets.top + 8 }}
+      >
         <ControlPill icon="xmark" accessibilityLabel={gt`Close computer`} onPress={props.onClose} />
       </View>
-      {showPill ? (
+      {awaitingHelpActions ? (
+        <View
+          className="absolute inset-x-0 flex-row items-center justify-center gap-2 px-4"
+          style={{ bottom: Math.max(insets.bottom, 12) + 8 }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Skip`}
+            disabled={busy}
+            onPress={() => void resolveHelp()}
+            style={{
+              backgroundColor: "rgba(255,255,255,0.92)",
+              borderRadius: 999,
+              opacity: busy ? 0.6 : 1,
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+            }}
+          >
+            <AppText style={{ color: "#111111", fontSize: 14, fontWeight: "600" }}>
+              {gt`Skip`}
+            </AppText>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`I'm done`}
+            disabled={busy}
+            onPress={() => void resolveHelp("Done.")}
+            style={{
+              backgroundColor: "rgba(255,255,255,0.92)",
+              borderRadius: 999,
+              opacity: busy ? 0.6 : 1,
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+            }}
+          >
+            <AppText style={{ color: "#111111", fontSize: 14, fontWeight: "600" }}>
+              {gt`I'm done`}
+            </AppText>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Take over`}
+            disabled={busy || !canOperate}
+            onPress={() => void takeControl()}
+            style={{
+              backgroundColor: "#111111",
+              borderRadius: 999,
+              opacity: busy || !canOperate ? 0.6 : 1,
+              paddingHorizontal: 18,
+              paddingVertical: 10,
+            }}
+          >
+            <AppText style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "600" }}>
+              {gt`Take over`}
+            </AppText>
+          </Pressable>
+        </View>
+      ) : activeStream ? (
         <View
           className="absolute inset-x-0 items-center px-4"
           style={{ bottom: Math.max(insets.bottom, 12) + 8 }}
         >
-          <View className="flex-row items-center gap-2 rounded-full bg-white px-3 py-2">
+          <View
+            className="flex-row items-center gap-2 rounded-full bg-white px-3 py-2"
+            style={{
+              shadowColor: "#000000",
+              shadowOffset: { width: 0, height: 4 },
+              shadowOpacity: 0.25,
+              shadowRadius: 12,
+            }}
+          >
             <SymbolView
               name={ownership === "control" ? "desktopcomputer" : "eye"}
               size={16}
               tintColor="#111111"
             />
-            <AppText className="px-1" style={{ color: "#111111" }}>
+            <AppText className="px-1" style={{ color: "#111111", fontWeight: "500" }}>
               {pill.status}
             </AppText>
             <ControlPill

@@ -67,11 +67,13 @@ function renderProfile(overrides?: { readonly hasLibrary?: boolean }) {
         computerStatus="Idle"
         connectors={<span>Email</span>}
         hasLibrary={overrides?.hasLibrary ?? false}
+        history={[]}
         look={look}
         name="Appy"
         onClose={() => undefined}
         onColor={onColor}
         onComputer={onComputer}
+        onHistory={() => undefined}
         onLibrary={onLibrary}
         onShape={onShape}
       />,

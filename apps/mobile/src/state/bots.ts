@@ -47,6 +47,9 @@ export const createBot = createEnvironmentCommand(connectionAtomRuntime, {
   execute: (params: {
     readonly name: string;
     readonly connectors?: readonly BuiltinConnectorId[];
+    readonly shape?: string;
+    readonly color?: string;
+    readonly workDirectory?: string;
   }) =>
     executeConnectedEnvironmentHttpRequest({
       group: "bots",
@@ -56,10 +59,17 @@ export const createBot = createEnvironmentCommand(connectionAtomRuntime, {
       request: ({ client, headers }) =>
         client.create({
           headers,
-          payload:
-            params.connectors !== undefined && params.connectors.length > 0
-              ? { name: params.name, connectors: params.connectors }
-              : { name: params.name },
+          payload: {
+            name: params.name,
+            ...(params.connectors !== undefined && params.connectors.length > 0
+              ? { connectors: params.connectors }
+              : {}),
+            ...(params.shape === undefined ? {} : { shape: params.shape }),
+            ...(params.color === undefined ? {} : { color: params.color }),
+            ...(params.workDirectory === undefined || params.workDirectory.length === 0
+              ? {}
+              : { workDirectory: params.workDirectory }),
+          },
         }),
     }),
 });
@@ -151,6 +161,70 @@ const botConnectorsQuery = createEnvironmentQueryAtomFamily(connectionAtomRuntim
 export function botConnectorsAtom(environmentId: EnvironmentId, handle: string) {
   return botConnectorsQuery({ environmentId, input: { handle } });
 }
+
+const botActionsQuery = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
+  label: "mobile:bots:actions",
+  execute: ({ handle, threadId }: { readonly handle: string; readonly threadId: string }) =>
+    executeConnectedEnvironmentHttpRequest({
+      group: "bots",
+      method: "GET",
+      url: (urls) => urls.connectorActions({ params: { handle }, query: { threadId } }),
+      timeoutMs: 8_000,
+      request: ({ client, headers }) =>
+        client.connectorActions({ headers, params: { handle }, query: { threadId } }),
+    }),
+});
+
+/** Drafts waiting in one bot chat. The list is the only place a send can start. */
+export function botConnectorActionsAtom(
+  environmentId: EnvironmentId,
+  handle: string,
+  threadId: string,
+) {
+  return botActionsQuery({ environmentId, input: { handle, threadId } });
+}
+
+type BotActionTarget = { readonly handle: string; readonly actionId: string };
+
+/** `POST /api/bots/:handle/actions/:actionId/send`. The button is the send. */
+export const sendBotConnectorAction = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "mobile:bots:action-send",
+  concurrency: {
+    mode: "singleFlight",
+    key: ({ environmentId, input }) =>
+      JSON.stringify([environmentId, input.handle, input.actionId]),
+  },
+  execute: ({ handle, actionId }: BotActionTarget) => {
+    const params = { handle, actionId };
+    return executeConnectedEnvironmentHttpRequest({
+      group: "bots",
+      method: "POST",
+      url: (urls) => urls.sendConnectorAction({ params }),
+      timeoutMs: 20_000,
+      request: ({ client, headers }) => client.sendConnectorAction({ headers, params }),
+    });
+  },
+});
+
+/** `POST /api/bots/:handle/actions/:actionId/decline`. The draft stays unsent. */
+export const declineBotConnectorAction = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "mobile:bots:action-decline",
+  concurrency: {
+    mode: "singleFlight",
+    key: ({ environmentId, input }) =>
+      JSON.stringify([environmentId, input.handle, input.actionId]),
+  },
+  execute: ({ handle, actionId }: BotActionTarget) => {
+    const params = { handle, actionId };
+    return executeConnectedEnvironmentHttpRequest({
+      group: "bots",
+      method: "POST",
+      url: (urls) => urls.declineConnectorAction({ params }),
+      timeoutMs: 8_000,
+      request: ({ client, headers }) => client.declineConnectorAction({ headers, params }),
+    });
+  },
+});
 
 /** `POST /api/bots/:handle/connectors/email`. A missing client comes back as an error, not a connection. */
 export const startBotEmailConnect = createEnvironmentCommand(connectionAtomRuntime, {

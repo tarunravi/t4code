@@ -42,8 +42,9 @@ const silhouettes: Record<BotShape, ViewStyle> = {
   burst: { width: 30, height: 30, borderRadius: 5, transform: [{ rotate: "-24deg" }] },
 };
 
-const BOB_DISTANCE_PX = 2.5;
-const BOB_HALF_DURATION_MS = 650;
+const BOB_DISTANCE_PX = 6;
+const BOB_SCALE = 0.08;
+const BOB_HALF_DURATION_MS = 420;
 const BOB_EASING = Easing.inOut(Easing.quad);
 
 function useWorkingBobStyle(working: boolean) {
@@ -78,7 +79,10 @@ function useWorkingBobStyle(working: boolean) {
   }, [progress, reducedMotion, working]);
 
   return useAnimatedStyle(() => ({
-    transform: [{ translateY: -BOB_DISTANCE_PX * progress.value }],
+    transform: [
+      { translateY: -BOB_DISTANCE_PX * progress.value },
+      { scale: 1 + BOB_SCALE * progress.value },
+    ],
   }));
 }
 

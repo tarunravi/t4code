@@ -2,7 +2,8 @@ import { useAtomRefresh } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { botActivity, buildBotChatEntries } from "@t3tools/client-runtime/state/bot-chat";
-import { indexBotActivity } from "@t3tools/client-runtime/state/models";
+import { groupHistoryRows, historyRowsForBot } from "@t3tools/client-runtime/state/bot-history";
+import { indexBotActivity, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
@@ -35,12 +36,13 @@ import { BotSideConversationSheet } from "./BotSideConversationSheet";
 import type { BotSideView } from "./botChatScope";
 import { botComputerStatus, botRowIndicator } from "./botPresentation";
 import {
-  botChatBubbles,
+  bubblesFromEntries,
   botSendFill,
   botToBotRequest,
   pendingUserBubbles,
   type BotChatBubble,
 } from "./botChatBubbles";
+import { EmailActionCards } from "./EmailActionCards";
 
 export type BotChatParams = {
   readonly environmentId: EnvironmentId;
@@ -68,6 +70,7 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
   const saveLook = useAtomCommand(updateBotLook, { reportFailure: false });
   const refreshBots = useAtomRefresh(botListAtom(environmentId));
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [pendingTexts, setPendingTexts] = useState<readonly string[]>([]);
@@ -79,7 +82,7 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
     readonly color: string;
   } | null>(null);
   const rosterBots = roster.data?.bots ?? [];
-  const loaded = botChatBubbles(items, (senderThreadId) => {
+  const loaded = bubblesFromEntries(buildBotChatEntries(items), (senderThreadId) => {
     return rosterBots.find((entry) => entry.threadId === senderThreadId)?.name ?? null;
   });
   const pending = pendingUserBubbles(loaded, pendingTexts);
@@ -194,6 +197,46 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
       { handle: entry.handle, shape: entry.shape, color: entry.color },
     ]),
   );
+  const [historyOpenedAtMs] = useState(() => Date.now());
+  const history = useMemo(() => {
+    const parentThreadId = threadId ?? bot?.threadId ?? null;
+    const rows = historyRowsForBot(
+      threads.map((thread) => ({
+        id: thread.id,
+        environmentId: thread.environmentId,
+        title: thread.title,
+        description: thread.source.latestVisibleMessage?.text ?? "",
+        at: thread.updatedAt,
+        running: threadRuntimeIsActive(thread.runtime) || thread.remoteWorking === true,
+        deleted: thread.deletedAt !== null,
+        parentThreadId: thread.lineage?.parentThreadId ?? null,
+        relationship: thread.lineage?.relationshipToParent ?? null,
+        delegatedFrom:
+          thread.delegatedFrom == null
+            ? null
+            : {
+                environmentId: thread.delegatedFrom.environmentId,
+                threadId: thread.delegatedFrom.threadId,
+              },
+      })),
+      { environmentId, threadId: parentThreadId },
+    );
+    return groupHistoryRows(rows, historyOpenedAtMs).map((group) => ({
+      key: group.key,
+      label:
+        group.day === "today"
+          ? gt`Today`
+          : group.day === "yesterday"
+            ? gt`Yesterday`
+            : (group.rows[0]?.at.slice(0, 10) ?? ""),
+      rows: group.rows.map((row) => ({
+        id: row.id,
+        title: row.title,
+        description: row.description,
+        running: row.running,
+      })),
+    }));
+  }, [bot?.threadId, environmentId, gt, historyOpenedAtMs, threadId, threads]);
   const computerLabel = (() => {
     switch (botComputerStatus(bot?.computer)) {
       case "needs-you":
@@ -273,6 +316,16 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
         onOpenMessaged={(id) => setSide({ kind: "sent", exchangeId: id })}
         onOpenProfile={() => setProfileOpen(true)}
         onSend={() => void send(draft)}
+        footer={
+          threadId === null ? null : (
+            <EmailActionCards
+              canSend={canOperate}
+              environmentId={environmentId}
+              handle={handle}
+              threadId={threadId}
+            />
+          )
+        }
         sendFill={sendButton.fill}
         sendIcon={sendButton.icon}
         sending={sending}
@@ -294,6 +347,7 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
             />
           }
           hasLibrary={threadId !== null}
+          history={history}
           look={look}
           machine={machine}
           name={name}
@@ -302,6 +356,15 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
           onComputer={() => {
             setProfileOpen(false);
             openComputer();
+          }}
+          onHistory={(id) => {
+            setProfileOpen(false);
+            navigation.dispatch(
+              StackActions.push("Thread", {
+                environmentId: String(environmentId),
+                threadId: id,
+              }),
+            );
           }}
           onLibrary={() => {
             if (threadId === null) return;

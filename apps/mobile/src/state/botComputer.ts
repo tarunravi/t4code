@@ -14,7 +14,7 @@ import { environmentSession, usePreparedConnection } from "./session";
 type HandleTarget = { readonly handle: string };
 type ComputerViewerMode = "watch" | "control";
 
-/** Takeover and viewer-ticket wait on the server's 60 s `cua sb view`. */
+/** Takeover, attach, and viewer-ticket wait on the server's 60 s `cua sb view`. */
 const VIEWER_REQUEST_TIMEOUT_MS = 90_000;
 
 const handleConcurrency = {
@@ -22,6 +22,36 @@ const handleConcurrency = {
   key: ({ environmentId, input }: { environmentId: EnvironmentId; input: HandleTarget }) =>
     JSON.stringify([environmentId, input.handle]),
 } as const;
+
+export const readBotComputerStatus = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "mobile:bots:computer-status",
+  concurrency: handleConcurrency,
+  execute: ({ handle }: HandleTarget) => {
+    const params = { handle };
+    return executeConnectedEnvironmentHttpRequest({
+      group: "bots",
+      method: "GET",
+      url: (urls) => urls.computerStatus({ params }),
+      timeoutMs: 10_000,
+      request: ({ client, headers }) => client.computerStatus({ headers, params }),
+    });
+  },
+});
+
+export const attachBotComputer = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "mobile:bots:computer-attach",
+  concurrency: handleConcurrency,
+  execute: ({ handle }: HandleTarget) => {
+    const params = { handle };
+    return executeConnectedEnvironmentHttpRequest({
+      group: "bots",
+      method: "POST",
+      url: (urls) => urls.computerAttach({ params }),
+      timeoutMs: VIEWER_REQUEST_TIMEOUT_MS,
+      request: ({ client, headers }) => client.computerAttach({ headers, params, payload: {} }),
+    });
+  },
+});
 
 export const mintBotComputerViewer = createEnvironmentCommand(connectionAtomRuntime, {
   label: "mobile:bots:computer-viewer",
@@ -74,6 +104,26 @@ export const stopBotComputerControl = createEnvironmentCommand(connectionAtomRun
   },
 });
 
+export const skipBotComputerHelp = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "mobile:bots:computer-cancel-takeover",
+  concurrency: handleConcurrency,
+  execute: ({ handle, note }: HandleTarget & { readonly note?: string }) => {
+    const params = { handle };
+    return executeConnectedEnvironmentHttpRequest({
+      group: "bots",
+      method: "POST",
+      url: (urls) => urls.computerCancelTakeover({ params }),
+      timeoutMs: 8_000,
+      request: ({ client, headers }) =>
+        client.computerCancelTakeover({
+          headers,
+          params,
+          payload: note === undefined ? {} : { note },
+        }),
+    });
+  },
+});
+
 const botComputerMediaTicketAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.family((viewer: string) =>
     connectionAtomRuntime
@@ -92,18 +142,17 @@ const botComputerMediaTicketAtom = Atom.family((environmentId: EnvironmentId) =>
 export function useBotComputerMediaAccess(environmentId: EnvironmentId, viewer: string) {
   const prepared = usePreparedConnection(environmentId);
   const authorization = prepared._tag === "Some" ? prepared.value.httpAuthorization : null;
+  const bearerToken = authorization?._tag === "Bearer" ? authorization.token : null;
+  const needsMediaTicket = authorization?._tag === "Dpop";
   const query = useEnvironmentQuery(
-    authorization === null ? null : botComputerMediaTicketAtom(environmentId)(viewer),
+    needsMediaTicket ? botComputerMediaTicketAtom(environmentId)(viewer) : null,
   );
   return {
     httpBaseUrl: prepared._tag === "Some" ? prepared.value.httpBaseUrl : null,
-    bearerToken: authorization?._tag === "Bearer" ? authorization.token : null,
-    documentTicket: authorization?._tag === "Dpop" ? query.data : null,
-    socketTicket: authorization?._tag === "Bearer" ? query.data : null,
-    pending:
-      prepared._tag === "None" ||
-      (authorization !== null && query.data === null && query.error === null),
-    error: authorization === null ? null : query.error,
+    bearerToken,
+    documentTicket: needsMediaTicket ? (query.data ?? null) : null,
+    pending: needsMediaTicket && query.isPending,
+    error: needsMediaTicket ? query.error : null,
     refresh: query.refresh,
   };
 }

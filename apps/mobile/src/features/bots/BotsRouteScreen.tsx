@@ -1,16 +1,14 @@
 import { use, useMemo, useRef, useState } from "react";
 import { RegistryContext } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { Pressable, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
 import { indexBotActivity } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { useGT } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { botListAtom, createBot, createBotThread, useBotRoster } from "../../state/bots";
 import { useQuietThreadShells } from "../../state/entities";
@@ -19,10 +17,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { homeListFilterEnvironments } from "../home/home-list-filter-menu";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { botCreateMachineStep, BotsScreen } from "./BotsScreen";
-import { BOT_HEADER_TRAILING_CLEARANCE } from "./botChatBubbles";
 import { botRowIndicator, botRowTimestamp, botThreadPreview } from "./botPresentation";
 
 type ScopedBot = EnvironmentBotSummary & { readonly environmentId: EnvironmentId };
@@ -30,11 +26,6 @@ type ScopedBot = EnvironmentBotSummary & { readonly environmentId: EnvironmentId
 export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const insets = useSafeAreaInsets();
-  const { themeAppearance, themeVariables } = useAppearancePreferences();
-  const dark = themeAppearance === "dark";
-  const chrome = dark ? "#2C2C2E" : "#E4E4E7";
-  const foreground = themeVariables["--color-foreground"];
   const registry = use(RegistryContext);
   const environments = useWorkspaceEnvironments();
   const machines = homeListFilterEnvironments(environments);
@@ -48,6 +39,13 @@ export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
   const [machineChoices, setMachineChoices] = useState<
     ReadonlyArray<{ readonly environmentId: string; readonly label: string }> | undefined
   >(undefined);
+  const [createForm, setCreateForm] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly name: string;
+    readonly workDirectory: string;
+    readonly shape: string;
+    readonly color: string;
+  } | null>(null);
   const creating = useRef(false);
   const creatingBot = useRef(false);
   const createThread = useAtomCommand(createBotThread, { reportFailure: false });
@@ -106,40 +104,62 @@ export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
     openChat(bot, result.value.threadId);
   };
 
-  const submitBot = async (environmentId: EnvironmentId, name: string) => {
-    if (creatingBot.current) return;
-    const trimmed = name.trim();
-    if (trimmed.length === 0) return;
-    creatingBot.current = true;
-    const result = await create({
-      environmentId,
-      input: { name: trimmed },
-    }).finally(() => {
-      creatingBot.current = false;
-    });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) Dialog.alert(gt`Could not create the bot`);
-      return;
-    }
-    registry.refresh(botListAtom(environmentId));
-  };
-
-  const askName = (environmentId: EnvironmentId) => {
+  const openCreate = (environmentId: EnvironmentId) => {
     const machine = machines.find((entry) => entry.environmentId === environmentId);
     if (machine === undefined || machine.connectionState !== "connected") {
       Dialog.alert(gt`That machine is not connected`);
       return;
     }
-    Dialog.prompt({
-      title: gt`Name your bot`,
-      initialValue: "",
-      confirmText: gt`Create`,
-      onConfirm: (value) => {
-        const trimmed = value.trim();
-        if (trimmed.length === 0) return;
-        void submitBot(environmentId, trimmed);
+    setCreateForm({ environmentId, name: "", workDirectory: "", shape: "pebble", color: "blue" });
+  };
+
+  const submitBot = async () => {
+    if (createForm === null || creatingBot.current) return;
+    const name = createForm.name.trim();
+    const workDirectory = createForm.workDirectory.trim();
+    if (name.length === 0) return;
+    const { environmentId } = createForm;
+    creatingBot.current = true;
+    const result = await create({
+      environmentId,
+      input: {
+        name,
+        shape: createForm.shape,
+        color: createForm.color,
+        ...(workDirectory === "" ? {} : { workDirectory }),
       },
+    }).finally(() => {
+      creatingBot.current = false;
     });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = Cause.squash(result.cause);
+        const detail =
+          error instanceof Error && error.message.trim().length > 0 ? error.message : undefined;
+        Dialog.alert(gt`Could not create the bot`, detail);
+      }
+      return;
+    }
+    const created = result.value.bot;
+    setCreateForm(null);
+    registry.refresh(botListAtom(environmentId));
+    const thread = await createThread({
+      environmentId,
+      input: { handle: created.handle },
+    });
+    if (thread._tag === "Failure") {
+      if (!isAtomCommandInterrupted(thread)) {
+        Dialog.alert(gt`Could not start a chat with ${{ name: created.name }}`);
+      }
+      return;
+    }
+    navigation.dispatch(
+      StackActions.push("BotChat", {
+        environmentId,
+        handle: created.handle,
+        threadId: thread.value.threadId,
+      }),
+    );
   };
 
   const beginCreate = () => {
@@ -149,7 +169,7 @@ export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
       return;
     }
     if (step.kind === "name") {
-      askName(step.environmentId);
+      openCreate(step.environmentId);
       return;
     }
     setMachineChoices(step.choices);
@@ -166,44 +186,60 @@ export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
   };
 
   return (
-    <View style={{ flex: 1 }}>
-      <SettingsScreen title={gt`Bots`} workspaceRoot={props.workspace}>
-        <ScreenScrollView contentInsetAdjustmentBehavior="automatic" className="flex-1">
-          <BotsScreen
-            bots={rows}
-            pendingKey={pendingKey}
-            machineChoices={machineChoices}
-            onChooseMachine={(environmentId) => {
-              setMachineChoices(undefined);
-              const machine = machines.find((entry) => entry.environmentId === environmentId);
-              if (machine === undefined) return;
-              askName(machine.environmentId);
-            }}
-            onCancelMachine={() => setMachineChoices(undefined)}
-            onOpenBot={openBot}
-          />
-        </ScreenScrollView>
-      </SettingsScreen>
-      <Pressable
-        accessibilityLabel={gt`New bot`}
-        accessibilityRole="button"
-        hitSlop={8}
-        onPress={beginCreate}
-        style={{
-          alignItems: "center",
-          backgroundColor: chrome,
-          borderRadius: 18,
-          height: 36,
-          justifyContent: "center",
-          position: "absolute",
-          right: BOT_HEADER_TRAILING_CLEARANCE,
-          // The screen's top inset includes the navigation bar, so step back into it.
-          top: insets.top - 40,
-          width: 36,
-        }}
+    <SettingsScreen
+      actions={[
+        {
+          accessibilityLabel: gt`New bot`,
+          icon: "plus",
+          onPress: beginCreate,
+        },
+      ]}
+      title={gt`Bots`}
+      workspaceRoot={props.workspace}
+    >
+      <ScreenScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        className="flex-1"
       >
-        <SymbolView name="plus" size={18} tintColor={foreground} type="monochrome" />
-      </Pressable>
-    </View>
+        <BotsScreen
+          bots={rows}
+          createForm={
+            createForm === null
+              ? null
+              : {
+                  name: createForm.name,
+                  workDirectory: createForm.workDirectory,
+                  shape: createForm.shape,
+                  color: createForm.color,
+                }
+          }
+          pendingKey={pendingKey}
+          machineChoices={machineChoices}
+          onCancelCreate={() => setCreateForm(null)}
+          onCancelMachine={() => setMachineChoices(undefined)}
+          onChangeCreateDirectory={(workDirectory) =>
+            setCreateForm((current) => (current === null ? current : { ...current, workDirectory }))
+          }
+          onChangeCreateColor={(color) =>
+            setCreateForm((current) => (current === null ? current : { ...current, color }))
+          }
+          onChangeCreateName={(name) =>
+            setCreateForm((current) => (current === null ? current : { ...current, name }))
+          }
+          onChangeCreateShape={(shape) =>
+            setCreateForm((current) => (current === null ? current : { ...current, shape }))
+          }
+          onChooseMachine={(environmentId) => {
+            setMachineChoices(undefined);
+            const machine = machines.find((entry) => entry.environmentId === environmentId);
+            if (machine === undefined) return;
+            openCreate(machine.environmentId);
+          }}
+          onOpenBot={openBot}
+          onSubmitCreate={() => void submitBot()}
+        />
+      </ScreenScrollView>
+    </SettingsScreen>
   );
 }

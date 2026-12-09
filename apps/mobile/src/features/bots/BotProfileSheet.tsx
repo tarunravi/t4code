@@ -21,8 +21,19 @@ export function BotProfileSheet(props: {
   readonly computerStatus: string;
   readonly hasLibrary: boolean;
   readonly connectors: ReactNode;
+  readonly history: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly rows: ReadonlyArray<{
+      readonly id: string;
+      readonly title: string;
+      readonly description: string;
+      readonly running: boolean;
+    }>;
+  }>;
   readonly onClose: () => void;
   readonly onLibrary: () => void;
+  readonly onHistory: (id: string) => void;
   readonly onComputer: () => void;
   readonly onShape: (shape: string) => void;
   readonly onColor: (color: string) => void;
@@ -37,7 +48,9 @@ export function BotProfileSheet(props: {
   const card = dark ? "#1C1C1E" : "#FFFFFF";
   const chrome = dark ? "#2C2C2E" : "#E4E4E7";
   const [editing, setEditing] = useState(false);
-  const [pageName, setPageName] = useState<"profile" | "library" | "connectors">("profile");
+  const [pageName, setPageName] = useState<"profile" | "library" | "connectors" | "history">(
+    "profile",
+  );
 
   return (
     <View
@@ -46,9 +59,11 @@ export function BotProfileSheet(props: {
         backgroundColor: page,
         bottom: 0,
         left: 0,
+        elevation: 30,
         position: "absolute",
         right: 0,
         top: 0,
+        zIndex: 30,
       }}
     >
       <View
@@ -78,14 +93,56 @@ export function BotProfileSheet(props: {
         </Pressable>
       </View>
 
-      {pageName === "library" ? (
+      {pageName === "history" ? (
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24 }}
+        >
+          <AppText
+            accessibilityRole="header"
+            style={{ color: foreground, fontSize: 22, fontWeight: "700", paddingBottom: 12 }}
+          >
+            {gt`History`}
+          </AppText>
+          {props.history.length === 0 ? (
+            <AppText style={{ color: muted, fontSize: 17, textAlign: "center" }}>
+              {gt`No work yet`}
+            </AppText>
+          ) : (
+            props.history.map((group) => (
+              <View key={group.key} style={{ gap: 4, marginBottom: 16 }}>
+                <AppText style={{ color: muted, fontSize: 13 }}>{group.label}</AppText>
+                {group.rows.map((row) => (
+                  <Pressable
+                    accessibilityLabel={row.title || gt`Subagent`}
+                    accessibilityRole="button"
+                    key={row.id}
+                    onPress={() => props.onHistory(row.id)}
+                    style={{ minHeight: 52, justifyContent: "center", paddingVertical: 6 }}
+                  >
+                    <AppText numberOfLines={1} style={{ color: foreground, fontSize: 17 }}>
+                      {row.title || (row.running ? gt`Working` : gt`Subagent`)}
+                    </AppText>
+                    <AppText numberOfLines={1} style={{ color: muted, fontSize: 13 }}>
+                      {row.description || (row.running ? gt`Working` : gt`Finished`)}
+                    </AppText>
+                  </Pressable>
+                ))}
+              </View>
+            ))
+          )}
+        </ScrollView>
+      ) : pageName === "library" ? (
         <View style={{ flex: 1, justifyContent: "center", paddingHorizontal: 32 }}>
           <AppText style={{ color: muted, fontSize: 17, textAlign: "center" }}>
             {gt`Pages, files, and apps this Bot makes show up here`}
           </AppText>
         </View>
       ) : pageName === "connectors" ? (
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24 }}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24 }}
+        >
           <AppText
             accessibilityRole="header"
             style={{ color: foreground, fontSize: 22, fontWeight: "700", paddingBottom: 12 }}
@@ -96,6 +153,7 @@ export function BotProfileSheet(props: {
         </ScrollView>
       ) : (
         <ScrollView
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={{
             alignItems: "center",
             paddingBottom: insets.bottom + 32,
@@ -159,6 +217,13 @@ export function BotProfileSheet(props: {
                 muted={muted}
                 onPress={props.onComputer}
                 value={props.computerStatus}
+              />
+              <ProfileRow
+                foreground={foreground}
+                icon="clock"
+                label={gt`History`}
+                muted={muted}
+                onPress={() => setPageName("history")}
               />
             </View>
             <AppText style={{ color: muted, fontSize: 13, paddingHorizontal: 8 }}>

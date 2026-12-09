@@ -19,6 +19,7 @@ import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
+import { threadRowShowsAccountBadge } from "./thread-provider-instance";
 import { cn } from "../../lib/cn";
 import type { ThreadFeedActivity } from "@t3tools/client-runtime/work-log/thread-feed";
 import { serverEnvironment } from "../../state/server";
@@ -77,6 +78,7 @@ function SubagentAvatar(props: {
   const showBadge =
     provider !== undefined &&
     badgeEntry !== undefined &&
+    threadRowShowsAccountBadge(provider.driver) &&
     shouldShowInstanceBadge(badgeEntry, badgeEntries);
   return (
     <View

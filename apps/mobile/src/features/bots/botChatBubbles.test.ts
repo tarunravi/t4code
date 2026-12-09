@@ -7,6 +7,7 @@ import {
   botSendFill,
   botToBotRequest,
   botUserBubble,
+  bubblesFromEntries,
   pendingUserBubbles,
 } from "./botChatBubbles";
 
@@ -88,6 +89,51 @@ it("keeps a message to another bot as its own line", () => {
   expect(botToBotRequest("Desk Helper", "Hello")).toBe(
     "Message Desk Helper this, with message_bot, and wait for the reply: Hello",
   );
+});
+
+it("shows a finished run as how long it took and hides a run still going", () => {
+  const tool = {
+    id: "t1",
+    kind: "shell" as const,
+    name: null,
+    result: "ls",
+    count: null,
+    detail: null,
+    state: "done" as const,
+    phrase: null,
+  };
+  expect(
+    bubblesFromEntries([
+      { kind: "user", id: "u1", text: "Look", runId: null },
+      {
+        kind: "tools",
+        id: "tools:1",
+        tools: [tool],
+        startedAtMs: 1_000,
+        endedAtMs: 5_000,
+      },
+      {
+        kind: "bot",
+        id: "a1",
+        itemId: "a1",
+        text: "Done",
+        streaming: false,
+        runId: null,
+        replyPhase: "final_answer",
+      },
+      {
+        kind: "tools",
+        id: "tools:2",
+        tools: [{ ...tool, id: "t2", state: "running" }],
+        startedAtMs: 6_000,
+        endedAtMs: null,
+      },
+    ]),
+  ).toEqual([
+    { id: "u1", side: "user", text: "Look" },
+    { id: "tools:1", side: "worked", seconds: 4 },
+    { id: "a1", side: "bot", text: "Done" },
+  ]);
 });
 
 it("hides a pending send once the same user line is in the thread", () => {
