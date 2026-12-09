@@ -212,6 +212,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as CloudHttp from "./cloud/http.ts";
 import * as BotHttp from "./bots/http.ts";
+import * as LocalInferenceHttp from "./localInference/http.ts";
 import * as BotComputerViewerProxy from "./bots/computer/BotComputerViewerProxy.ts";
 import * as BotRuntime from "./bots/BotRuntime.ts";
 import * as GuestHttp from "./guest/http.ts";
@@ -962,6 +963,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     BotHttp.layer,
+    LocalInferenceHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,

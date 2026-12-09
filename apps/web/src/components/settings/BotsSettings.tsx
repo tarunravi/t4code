@@ -34,6 +34,7 @@ import {
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { BotConnectorsSection } from "./BotConnectorsSection";
+import { LocalInferenceSection } from "./LocalInferenceSection";
 import { useSearchableSetting } from "./settingsSearch";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -53,6 +54,7 @@ export function BotsSettings({ bot: handle }: { readonly bot?: string }) {
         <BotDetail bot={selected} />
       ) : (
         <>
+          <LocalInferenceSection />
           <BotDefaultsSection />
           <BotListSection bots={bots} />
         </>
