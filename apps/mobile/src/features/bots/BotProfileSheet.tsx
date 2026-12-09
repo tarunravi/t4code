@@ -29,11 +29,13 @@ export function BotProfileSheet(props: {
       readonly title: string;
       readonly description: string;
       readonly running: boolean;
+      readonly openThreadId: string;
     }>;
   }>;
   readonly onClose: () => void;
   readonly onLibrary: () => void;
-  readonly onHistory: (id: string) => void;
+  readonly onHistory: (threadId: string) => void;
+  readonly onMessageBot?: () => void;
   readonly onComputer: () => void;
   readonly onShape: (shape: string) => void;
   readonly onColor: (color: string) => void;
@@ -117,7 +119,7 @@ export function BotProfileSheet(props: {
                     accessibilityLabel={row.title || gt`Subagent`}
                     accessibilityRole="button"
                     key={row.id}
-                    onPress={() => props.onHistory(row.id)}
+                    onPress={() => props.onHistory(row.openThreadId)}
                     style={{ minHeight: 52, justifyContent: "center", paddingVertical: 6 }}
                   >
                     <AppText numberOfLines={1} style={{ color: foreground, fontSize: 17 }}>
@@ -237,6 +239,18 @@ export function BotProfileSheet(props: {
                 muted={muted}
                 onPress={() => setPageName("connectors")}
               />
+              {props.onMessageBot === undefined ? null : (
+                <ProfileRow
+                  foreground={foreground}
+                  icon="bubble.left.and.bubble.right"
+                  label={gt`Message a bot`}
+                  muted={muted}
+                  onPress={() => {
+                    props.onClose();
+                    props.onMessageBot?.();
+                  }}
+                />
+              )}
             </View>
           </View>
         </ScrollView>

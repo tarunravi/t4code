@@ -7,7 +7,11 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { botActivity, buildBotChatEntries } from "@t3tools/client-runtime/state/bot-chat";
-import { groupHistoryRows, historyRowsForBot } from "@t3tools/client-runtime/state/bot-history";
+import {
+  groupHistoryRows,
+  historyRowsForBot,
+  historyRowsFromThreadItems,
+} from "@t3tools/client-runtime/state/bot-history";
 import { indexBotActivity, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
@@ -24,6 +28,7 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { useGT, useMessages } from "gt-react-native";
 import { useMemo, useState } from "react";
 import { View } from "react-native";
@@ -224,27 +229,47 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
   const [historyOpenedAtMs] = useState(() => Date.now());
   const history = useMemo(() => {
     const parentThreadId = threadId ?? bot?.threadId ?? null;
-    const rows = historyRowsForBot(
-      threads.map((thread) => ({
-        id: thread.id,
-        environmentId: thread.environmentId,
-        title: thread.title,
-        description: thread.source.latestVisibleMessage?.text ?? "",
-        at: thread.updatedAt,
-        running: threadRuntimeIsActive(thread.runtime) || thread.remoteWorking === true,
-        deleted: thread.deletedAt !== null,
-        parentThreadId: thread.lineage?.parentThreadId ?? null,
-        relationship: thread.lineage?.relationshipToParent ?? null,
-        delegatedFrom:
-          thread.delegatedFrom == null
-            ? null
-            : {
-                environmentId: thread.delegatedFrom.environmentId,
-                threadId: thread.delegatedFrom.threadId,
-              },
-      })),
-      { environmentId, threadId: parentThreadId },
-    );
+    const ownWork =
+      parentThreadId === null
+        ? []
+        : historyRowsFromThreadItems(
+            items.map(({ item }) => ({
+              id: item.id,
+              type: item.type,
+              status: "status" in item ? item.status : undefined,
+              text: item.type === "user_message" ? item.text : undefined,
+              at:
+                item.type === "user_message" && item.updatedAt !== undefined
+                  ? DateTime.formatIso(item.updatedAt)
+                  : null,
+            })),
+            environmentId,
+            parentThreadId,
+          );
+    const rows = [
+      ...ownWork,
+      ...historyRowsForBot(
+        threads.map((thread) => ({
+          id: thread.id,
+          environmentId: thread.environmentId,
+          title: thread.title,
+          description: thread.source.latestVisibleMessage?.text ?? "",
+          at: thread.updatedAt,
+          running: threadRuntimeIsActive(thread.runtime) || thread.remoteWorking === true,
+          deleted: thread.deletedAt !== null,
+          parentThreadId: thread.lineage?.parentThreadId ?? null,
+          relationship: thread.lineage?.relationshipToParent ?? null,
+          delegatedFrom:
+            thread.delegatedFrom == null
+              ? null
+              : {
+                  environmentId: thread.delegatedFrom.environmentId,
+                  threadId: thread.delegatedFrom.threadId,
+                },
+        })),
+        { environmentId, threadId: parentThreadId },
+      ),
+    ].sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
     return groupHistoryRows(rows, historyOpenedAtMs).map((group) => ({
       key: group.key,
       label:
@@ -258,9 +283,10 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
         title: row.title,
         description: row.description,
         running: row.running,
+        openThreadId: row.openThreadId ?? row.id,
       })),
     }));
-  }, [bot?.threadId, environmentId, gt, historyOpenedAtMs, threadId, threads]);
+  }, [bot?.threadId, environmentId, gt, historyOpenedAtMs, items, threadId, threads]);
   const computerLabel = (() => {
     switch (botComputerStatus(bot?.computer)) {
       case "needs-you":
@@ -330,8 +356,6 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
         onCancelBotChoice={() => setPickingBot(false)}
         onChangeDraft={setDraft}
         onChooseBot={messageBot}
-        onMessageBot={() => setPickingBot(true)}
-        onOpenComputer={openComputer}
         onOpenFrom={(senderName) => {
           const sender = rosterBots.find((entry) => entry.name === senderName);
           if (sender === undefined) return;
@@ -409,14 +433,19 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
             setProfileOpen(false);
             openComputer();
           }}
-          onHistory={(id) => {
+          onHistory={(openThreadId) => {
             setProfileOpen(false);
+            if (openThreadId === threadId) return;
             navigation.dispatch(
               StackActions.push("Thread", {
                 environmentId: String(environmentId),
-                threadId: id,
+                threadId: openThreadId,
               }),
             );
+          }}
+          onMessageBot={() => {
+            setProfileOpen(false);
+            setPickingBot(true);
           }}
           onLibrary={() => {
             if (threadId === null) return;

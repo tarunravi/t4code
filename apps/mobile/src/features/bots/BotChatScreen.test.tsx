@@ -114,7 +114,6 @@ it.each([false, true])("renders a pending question with composer enabled = %s", 
         name="Wren"
         onBack={() => undefined}
         onChangeDraft={() => undefined}
-        onMessageBot={() => undefined}
         onOpenMessaged={() => undefined}
         onOpenProfile={() => undefined}
         onSend={() => undefined}
@@ -148,7 +147,6 @@ it("renders a bot chat with a gray bubble, a centered name, and the capsule comp
         name="Wren"
         onBack={() => undefined}
         onChangeDraft={() => undefined}
-        onMessageBot={() => undefined}
         onOpenMessaged={() => undefined}
         onOpenProfile={() => undefined}
         onSend={() => undefined}
@@ -182,13 +180,13 @@ it("renders a bot chat with a gray bubble, a centered name, and the capsule comp
   );
   expect(userBubble?.getAttribute("data-bg")).toBe(botUserBubble(look).fill);
   expect(container.querySelector("[data-symbol='gearshape']")).toBeNull();
-  expect(container.querySelectorAll("[aria-label='More']")).toHaveLength(1);
+  expect(container.querySelector("[aria-label='More']")).toBeNull();
   const input = container.querySelector("input");
   expect(input?.getAttribute("placeholder")).toBe("Ask Wren");
   expect(container.querySelector("[data-symbol='plus']")).not.toBeNull();
   expect(container.querySelector("[data-symbol='mic']")).not.toBeNull();
   expect(container.querySelector("[data-symbol='arrow.up']")).not.toBeNull();
-  expect(container.querySelector("[aria-label='More']")).not.toBeNull();
+  expect(container.querySelector("[aria-label='Wren profile']")).not.toBeNull();
   expect(container.querySelector("[aria-label='Back']")).not.toBeNull();
   expect(container.querySelector("[data-symbol='waveform']")).toBeNull();
   expect(container.textContent).not.toContain("Share");
@@ -218,7 +216,6 @@ it("paints the person's bubble in the bot colour and keeps the reply's markdown"
         name="Appy"
         onBack={() => undefined}
         onChangeDraft={() => undefined}
-        onMessageBot={() => undefined}
         onOpenMessaged={() => undefined}
         onOpenProfile={openProfile}
         onSend={() => undefined}
@@ -262,7 +259,6 @@ it("lists another bot in the chat and opens that bot's message line here", () =>
         onCancelBotChoice={() => undefined}
         onChangeDraft={() => undefined}
         onChooseBot={choose}
-        onMessageBot={() => undefined}
         onOpenMessaged={open}
         onOpenProfile={() => undefined}
         onSend={() => undefined}
@@ -296,7 +292,6 @@ it("lists another bot in the chat and opens that bot's message line here", () =>
         name="Wren"
         onBack={() => undefined}
         onChangeDraft={() => undefined}
-        onMessageBot={() => undefined}
         onOpenFrom={from}
         onOpenMessaged={open}
         onOpenProfile={() => undefined}

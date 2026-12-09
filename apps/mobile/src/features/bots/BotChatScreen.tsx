@@ -1,7 +1,7 @@
 import { BlurView } from "expo-blur";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -21,17 +21,11 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { NativeMarkdownTextStyle } from "../../native/SelectableMarkdownText.types";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BotMascot, type BotMascotLook } from "./BotMascot";
-import {
-  BOT_HEADER_TRAILING_CLEARANCE,
-  botBubbleColor,
-  botUserBubble,
-  type BotChatBubble,
-} from "./botChatBubbles";
+import { botBubbleColor, botUserBubble, type BotChatBubble } from "./botChatBubbles";
 
 /**
  * The bot's own chat. No thread bar, no project, and no branch row.
- * Floating frosted glass controls sit over a soft top fade so messages glide
- * cleanly behind the avatar and name capsule.
+ * The header is a back button and the bot's face beside its name.
  */
 export interface BotChatChoice {
   readonly id: string;
@@ -60,8 +54,6 @@ export function BotChatScreen(props: {
   readonly onBack: () => void;
   /** The centered face. Opens the bot profile, not the thread settings. */
   readonly onOpenProfile: () => void;
-  readonly onOpenComputer?: () => void;
-  readonly onMessageBot: () => void;
   readonly onOpenMessaged: (id: string) => void;
   readonly onOpenFrom?: (name: string) => void;
   /** Set while the person is picking which other bot to message. */
@@ -76,7 +68,6 @@ export function BotChatScreen(props: {
   const { themeAppearance, themeVariables, fontFamilies, monoFontFamily } =
     useAppearancePreferences();
   const scrollRef = useRef<ScrollViewInstance>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const dark = themeAppearance === "dark";
   const page = themeVariables["--color-screen"];
   const foreground = themeVariables["--color-foreground"];
@@ -109,7 +100,6 @@ export function BotChatScreen(props: {
   const bottomInset = Math.max(insets.bottom, 12) + (showComposer ? 72 : 0);
   const glassFill = dark ? "rgba(38,38,42,0.78)" : "rgba(255,255,255,0.78)";
   const glassBorder = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.08)";
-  const capsuleFill = dark ? "rgba(44,44,46,0.84)" : "rgba(242,242,247,0.88)";
   const subtleCircle = dark ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.05)";
   const shadowStyle = {
     shadowColor: "#000000",
@@ -118,11 +108,9 @@ export function BotChatScreen(props: {
     shadowRadius: 8,
   } as const;
   const unread = props.unreadCount ?? 0;
-  const headerHeight = insets.top + 86;
+  const headerHeight = insets.top + 56;
   const faceFor = (name: string): BotMascotLook =>
     props.faces?.[name] ?? { handle: name, shape: "pebble", color: "gray" };
-  const closeMenu = () => setMenuOpen(false);
-
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -315,150 +303,25 @@ export function BotChatScreen(props: {
               accessibilityLabel={profileLabel}
               accessibilityRole="button"
               onPress={props.onOpenProfile}
-              style={{ alignItems: "center", alignSelf: "center" }}
-            >
-              <BotMascot bot={props.look} size={48} />
-              <View
-                style={{
-                  borderColor: glassBorder,
-                  borderRadius: 14,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  marginTop: -10,
-                  overflow: "hidden",
-                  ...shadowStyle,
-                }}
-              >
-                <BlurView
-                  intensity={75}
-                  pointerEvents="none"
-                  style={StyleSheet.absoluteFill}
-                  tint={dark ? "dark" : "light"}
-                />
-                <View
-                  pointerEvents="none"
-                  style={[StyleSheet.absoluteFill, { backgroundColor: capsuleFill }]}
-                />
-                <AppText
-                  numberOfLines={1}
-                  style={{
-                    color: foreground,
-                    fontSize: 14,
-                    fontWeight: "600",
-                    maxWidth: 180,
-                    paddingHorizontal: 12,
-                    paddingVertical: 4,
-                  }}
-                >
-                  {props.name}
-                </AppText>
-              </View>
-            </Pressable>
-
-            <Pressable
-              accessibilityLabel={gt`More`}
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={() => setMenuOpen((open) => !open)}
               style={{
-                height: 44,
-                position: "absolute",
-                right: BOT_HEADER_TRAILING_CLEARANCE,
-                top: 4,
-                width: 44,
-                ...shadowStyle,
+                alignItems: "center",
+                alignSelf: "center",
+                flexDirection: "row",
+                gap: 8,
+                maxWidth: "62%",
+                minHeight: 44,
               }}
             >
-              <View
-                style={{
-                  alignItems: "center",
-                  borderColor: glassBorder,
-                  borderRadius: 22,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  height: 44,
-                  justifyContent: "center",
-                  overflow: "hidden",
-                  width: 44,
-                }}
+              <BotMascot bot={props.look} size={28} />
+              <AppText
+                numberOfLines={1}
+                style={{ color: foreground, flexShrink: 1, fontSize: 17, fontWeight: "600" }}
               >
-                <BlurView
-                  intensity={70}
-                  pointerEvents="none"
-                  style={StyleSheet.absoluteFill}
-                  tint={dark ? "dark" : "light"}
-                />
-                <View
-                  pointerEvents="none"
-                  style={[StyleSheet.absoluteFill, { backgroundColor: glassFill }]}
-                />
-                <SymbolView name="ellipsis" size={18} tintColor={foreground} type="monochrome" />
-              </View>
+                {props.name}
+              </AppText>
             </Pressable>
           </View>
         </View>
-
-        {menuOpen ? (
-          <>
-            <Pressable
-              accessibilityLabel={gt`Close menu`}
-              onPress={closeMenu}
-              style={[StyleSheet.absoluteFill, { zIndex: 15 }]}
-            />
-            <View
-              style={{
-                borderColor: glassBorder,
-                borderRadius: 18,
-                borderWidth: StyleSheet.hairlineWidth,
-                overflow: "hidden",
-                position: "absolute",
-                right: BOT_HEADER_TRAILING_CLEARANCE,
-                top: insets.top + 58,
-                width: 220,
-                zIndex: 20,
-                ...shadowStyle,
-              }}
-            >
-              <BlurView
-                intensity={80}
-                pointerEvents="none"
-                style={StyleSheet.absoluteFill}
-                tint={dark ? "dark" : "light"}
-              />
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFill,
-                  { backgroundColor: dark ? "rgba(28,28,30,0.9)" : "rgba(255,255,255,0.92)" },
-                ]}
-              />
-              <MenuRow
-                color={foreground}
-                label={gt`View profile`}
-                onPress={() => {
-                  closeMenu();
-                  props.onOpenProfile();
-                }}
-              />
-              {props.onOpenComputer ? (
-                <MenuRow
-                  color={foreground}
-                  label={gt`Computer`}
-                  onPress={() => {
-                    closeMenu();
-                    props.onOpenComputer?.();
-                  }}
-                />
-              ) : null}
-              <MenuRow
-                color={foreground}
-                label={gt`Message a bot`}
-                onPress={() => {
-                  closeMenu();
-                  props.onMessageBot();
-                }}
-              />
-            </View>
-          </>
-        ) : null}
 
         {showComposer ? (
           <View
@@ -585,23 +448,6 @@ export function BotChatScreen(props: {
         ) : null}
       </View>
     </KeyboardAvoidingView>
-  );
-}
-
-function MenuRow(props: {
-  readonly label: string;
-  readonly color: string;
-  readonly onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityLabel={props.label}
-      accessibilityRole="button"
-      onPress={props.onPress}
-      style={{ justifyContent: "center", minHeight: 46, paddingHorizontal: 16 }}
-    >
-      <AppText style={{ color: props.color, fontSize: 16.5 }}>{props.label}</AppText>
-    </Pressable>
   );
 }
 
