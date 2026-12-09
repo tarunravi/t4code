@@ -276,13 +276,14 @@ function SidebarProviderStack(props: {
       acpRegistryIconUrl={mark.acpRegistryIconUrl}
       showBadge={mark.showBadge}
       size="compact"
-      className={
-        overlapped
-          ? // The next icon overlaps this one. The mask cuts a circle around that icon's whole box
+      {...(overlapped
+        ? {
+            // The next icon overlaps this one. The mask cuts a circle around that icon's whole box
             // out of it, in rem so the cut follows the interface font size.
-            "-mr-1.5 [mask-image:radial-gradient(circle_at_0.78125rem_50%,transparent_0.5625rem,black_0.59375rem)]"
-          : undefined
-      }
+            className:
+              "-mr-1.5 [mask-image:radial-gradient(circle_at_0.78125rem_50%,transparent_0.5625rem,black_0.59375rem)]",
+          }
+        : {})}
       iconClassName={overlapped ? "size-3 opacity-35 grayscale" : "opacity-60"}
     />
   );

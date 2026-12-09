@@ -4162,7 +4162,7 @@ export default function ChatView(props: ChatViewProps) {
                   thread={serverThread.source}
                   threadRef={activeThreadRef}
                   onSendText={sendVoiceTextStable}
-                  bottomInset={characterMain ? composerReservedHeight : undefined}
+                  {...(characterMain ? { bottomInset: composerReservedHeight } : {})}
                 />
               )}
               {characterMain ? null : (

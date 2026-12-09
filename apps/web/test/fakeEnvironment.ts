@@ -6,6 +6,7 @@ import {
   type AssetCreateUrlResult,
   AuthStandardClientScopes,
   EnvironmentId,
+  EventId,
   ExecutionEnvironmentDescriptor,
   MessageId,
   NodeId,
@@ -192,7 +193,7 @@ function userItem(threadId: ThreadId, runId: RunId, id: string, ordinal: number,
   } satisfies OrchestrationV2TurnItem;
 }
 
-function assistantItem(
+export function assistantItem(
   threadId: ThreadId,
   runId: RunId,
   id: string,
@@ -838,6 +839,23 @@ export async function emitNewThread(
       location: "active",
       thread: { ...shellOf(thread), activityRunStatus },
     }),
+  );
+}
+
+/** Delivers one domain event, such as a run or turn-item update, to the thread's subscription. */
+export async function emitThreadEvent(
+  threadId: ThreadId,
+  event: Pick<ThreadEvent, "type" | "payload">,
+): Promise<void> {
+  const queue = threadSubscribers.get(threadId);
+  if (!queue) throw new Error(`No live subscription for ${threadId}`);
+  sequence += 1;
+  await Effect.runPromise(
+    Queue.offer(queue, {
+      kind: "event",
+      sequence,
+      event: { ...event, id: EventId.make(`event-${sequence}`), threadId, occurredAt: AT },
+    } as OrchestrationV2ThreadStreamItem),
   );
 }
 
