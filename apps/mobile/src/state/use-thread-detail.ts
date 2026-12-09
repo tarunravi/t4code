@@ -99,11 +99,8 @@ export function useSelectedThreadWorktreePath() {
   return useThreadWorktreePath(selectedThreadDetailRef);
 }
 
-export function useSelectedThreadPendingRequests() {
-  const { selectedThreadDetailRef } = useThreadSelection();
+export function useThreadPendingRequests(ref: ScopedThreadRef | null) {
   return useAtomValue(
-    selectedThreadDetailRef === null
-      ? EMPTY_PENDING_REQUESTS_ATOM
-      : environmentThreadDetails.pendingRequestsAtom(selectedThreadDetailRef),
+    ref === null ? EMPTY_PENDING_REQUESTS_ATOM : environmentThreadDetails.pendingRequestsAtom(ref),
   );
 }

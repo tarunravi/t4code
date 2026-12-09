@@ -49,6 +49,7 @@ export function BotChatScreen(props: {
   readonly working: boolean;
   /** The one line beside the face while a step is still running. */
   readonly activity?: string | null;
+  readonly pendingUserInput?: { readonly panel: ReactNode; readonly canCompose: boolean };
   readonly sendFill: string;
   readonly sendIcon: string;
   readonly unreadCount?: number;
@@ -103,6 +104,8 @@ export function BotChatScreen(props: {
     monoFontFamily: monoFontFamily ?? "Menlo",
   };
   const choosing = props.botChoices != null;
+  const showComposer = !choosing && (props.pendingUserInput?.canCompose ?? true);
+  const bottomInset = Math.max(insets.bottom, 12) + (showComposer ? 72 : 0);
   const glassFill = dark ? "rgba(38,38,42,0.78)" : "rgba(255,255,255,0.78)";
   const glassBorder = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.08)";
   const capsuleFill = dark ? "rgba(44,44,46,0.84)" : "rgba(242,242,247,0.88)";
@@ -147,7 +150,7 @@ export function BotChatScreen(props: {
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
-            style={{ flex: 1 }}
+            style={{ flex: 1, minHeight: props.pendingUserInput ? headerHeight + 8 : undefined }}
           >
             {props.bubbles.map((item) => (
               <ChatBubble
@@ -188,6 +191,17 @@ export function BotChatScreen(props: {
             ) : null}
           </ScrollView>
         )}
+        {!choosing && props.pendingUserInput ? (
+          <View
+            style={{
+              flexShrink: 1,
+              paddingBottom: bottomInset,
+              paddingHorizontal: 12,
+            }}
+          >
+            {props.pendingUserInput.panel}
+          </View>
+        ) : null}
 
         {/* Soft translucent top fade so messages glide cleanly behind the floating header. */}
         <View
@@ -445,7 +459,7 @@ export function BotChatScreen(props: {
           </>
         ) : null}
 
-        {choosing ? null : (
+        {showComposer ? (
           <View
             style={{
               paddingBottom: Math.max(insets.bottom, 12),
@@ -567,7 +581,7 @@ export function BotChatScreen(props: {
               </View>
             </View>
           </View>
-        )}
+        ) : null}
       </View>
     </KeyboardAvoidingView>
   );

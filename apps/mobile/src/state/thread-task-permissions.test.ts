@@ -24,7 +24,7 @@ import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
-import { DateTime } from "effect";
+import { Cause, DateTime } from "effect";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -165,6 +165,10 @@ vi.mock("./session", () => ({
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
     selectedThread: state.thread,
+    selectedThreadDetailRef: {
+      environmentId: state.thread.environmentId,
+      threadId: state.thread.id,
+    },
     selectedThreadCreation: null,
     selectedEnvironmentRuntime: {
       connectionState: state.connectionState,
@@ -176,7 +180,7 @@ vi.mock("./use-thread-detail", () => ({
   useSelectedThreadProjection: () =>
     state.projection === null ? null : { projection: state.projection },
   useSelectedThreadVisibleTurnItems: () => [],
-  useSelectedThreadPendingRequests: () => state.pendingRequests,
+  useThreadPendingRequests: () => state.pendingRequests,
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: <A>(command: A) => command }));
 vi.mock("./threads", async () => {
@@ -254,7 +258,7 @@ vi.mock("./use-remote-environment-registry", () => ({ setPendingConnectionError:
 
 import { Alert } from "react-native";
 import { useThreadComposerState } from "./use-thread-composer-state";
-import { useSelectedThreadRequests } from "./use-selected-thread-requests";
+import { useSelectedThreadRequests, useThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
 import {
   questionAttachmentDraftKey,
@@ -774,6 +778,68 @@ describe("mobile task permissions", () => {
       environmentId: "secondary",
       input: { threadId: "thread", requestId: "input", answers: { language: "TypeScript" } },
     });
+  });
+
+  it("retries a complete bot answer on the bot's connection and advances when the request resolves", async () => {
+    const bot = { environmentId: EnvironmentId.make("bot-host"), threadId: ThreadId.make("bot") };
+    const requestId = RuntimeRequestId.make("bot-question");
+    const nextRequestId = RuntimeRequestId.make("next-bot-question");
+    const choice = {
+      ...state.question,
+      multiSelect: true,
+      allowCustomAnswer: false,
+      options: [
+        { label: "TypeScript", value: "ts", description: "" },
+        { label: "Python", value: "py", description: "" },
+      ],
+    };
+    const details = { ...state.question, id: "details", options: [] };
+    const request = {
+      requestId,
+      createdAt: DateTime.formatIso(v2Now),
+      responseCapability: "live" as const,
+      dismissible: false,
+      questions: [choice, details],
+    };
+    const nextRequest = { ...request, requestId: nextRequestId };
+    state.pendingRequests = { approvals: [], userInputs: [request, nextRequest] };
+    const requests = useThreadRequests(bot);
+    requests.onSelectUserInputOption(requestId, choice, "ts");
+    requests.onSelectUserInputOption(requestId, choice, "py");
+    expect(useThreadRequests(bot).activePendingUserInputAnswers).toBeNull();
+
+    requests.onChangeUserInputCustomAnswer(requestId, details.id, "  Include both  ");
+    expect(
+      useThreadRequests({ ...bot, threadId: ThreadId.make("another-bot") })
+        .activePendingUserInputAnswers,
+    ).toBeNull();
+    await useThreadRequests(bot).onSubmitUserInput();
+    expect(state.answer).not.toHaveBeenCalled();
+
+    state.grantedEnvironments.add(bot.environmentId);
+    state.answer.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("Connection lost")));
+    expect((await useThreadRequests(bot).onSubmitUserInput())?._tag).toBe("Failure");
+    expect((await useThreadRequests(bot).onSubmitUserInput())?._tag).toBe("Success");
+    expect(state.answer).toHaveBeenCalledTimes(2);
+    expect(state.answer).toHaveBeenLastCalledWith({
+      environmentId: bot.environmentId,
+      input: {
+        threadId: bot.threadId,
+        requestId,
+        answers: { language: ["ts", "py"], details: "Include both" },
+      },
+    });
+
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [{ ...nextRequest, responseCapability: "not_resumable" }],
+    };
+    const next = useThreadRequests(bot);
+    expect(next.activePendingUserInput?.requestId).toBe(nextRequestId);
+    next.onSelectUserInputOption(nextRequestId, choice, "ts");
+    next.onChangeUserInputCustomAnswer(nextRequestId, details.id, "Next");
+    await useThreadRequests(bot).onSubmitUserInput();
+    expect(state.answer).toHaveBeenCalledTimes(2);
   });
 });
 

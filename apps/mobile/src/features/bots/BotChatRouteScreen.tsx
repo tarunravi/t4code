@@ -1,10 +1,19 @@
 import { useAtomRefresh } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { botActivity, buildBotChatEntries } from "@t3tools/client-runtime/state/bot-chat";
 import { groupHistoryRows, historyRowsForBot } from "@t3tools/client-runtime/state/bot-history";
 import { indexBotActivity, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
@@ -15,20 +24,22 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { uuidv4 } from "../../lib/uuid";
 import { botListAtom, createBotThread, updateBotLook } from "../../state/bots";
-import { useQuietThreadShell, useQuietThreadShells } from "../../state/entities";
+import { useProject, useQuietThreadShell, useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
+import { useThreadRequests } from "../../state/use-selected-thread-requests";
+import { useThreadVisibleTurnItems, useThreadWorktreePath } from "../../state/use-thread-detail";
+import { PendingUserInputPanel } from "../threads/PendingUserInputCard";
 import { BotChatScreen } from "./BotChatScreen";
 import { BotConnectorsSection } from "./BotConnectorsSection";
 import { BotProfileSheet } from "./BotProfileSheet";
@@ -52,6 +63,7 @@ export type BotChatParams = {
 
 export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) {
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const { environmentId, handle } = route.params;
   const machine = useSavedEnvironmentLabels().get(environmentId);
@@ -59,9 +71,12 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
   const bot = roster.data?.bots.find((entry) => entry.handle === handle);
   const [createdThreadId, setCreatedThreadId] = useState<ThreadId | null>(null);
   const threadId = route.params.threadId ?? bot?.threadId ?? createdThreadId;
-  const shell = useQuietThreadShell(
-    threadId === null ? null : scopeThreadRef(environmentId, threadId),
-  );
+  const thread = threadId === null ? null : scopeThreadRef(environmentId, threadId);
+  const shell = useQuietThreadShell(thread);
+  const project = useProject(shell ? scopeProjectRef(environmentId, shell.projectId) : null);
+  const worktreePath = useThreadWorktreePath(thread);
+  const requests = useThreadRequests(thread);
+  const pendingUserInput = requests.activePendingUserInput;
   const threads = useQuietThreadShells();
   const activity = useMemo(() => indexBotActivity(threads), [threads]);
   const items = useThreadVisibleTurnItems({ environmentId, threadId });
@@ -127,6 +142,15 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
     }
   }, [gt, items]);
   const last = bubbles[bubbles.length - 1];
+
+  const showQuestionFailure = (result: AtomCommandResult<unknown, unknown> | undefined) => {
+    if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ??
+          gt`The action could not be completed. Try again.`,
+      );
+    }
+  };
 
   const send = async (raw: string) => {
     const text = raw.trim();
@@ -326,13 +350,41 @@ export function BotChatRouteScreen({ route }: StaticScreenProps<BotChatParams>) 
             />
           )
         }
+        pendingUserInput={
+          thread && pendingUserInput
+            ? {
+                canCompose: pendingUserInput.responseCapability === "not_resumable",
+                panel: (
+                  <PendingUserInputPanel
+                    key={scopedThreadKey(thread)}
+                    environmentId={environmentId}
+                    threadId={thread.threadId}
+                    workspaceRoot={
+                      worktreePath ?? shell?.worktreePath ?? project?.workspaceRoot ?? null
+                    }
+                    canOperateThread={canOperate}
+                    pendingUserInput={pendingUserInput}
+                    drafts={requests.activePendingUserInputDrafts}
+                    answers={requests.activePendingUserInputAnswers}
+                    respondingUserInputId={requests.respondingUserInputId}
+                    onSelectOption={requests.onSelectUserInputOption}
+                    onChangeCustomAnswer={requests.onChangeUserInputCustomAnswer}
+                    onSubmit={() => requests.onSubmitUserInput().then(showQuestionFailure)}
+                    onDismiss={() => requests.onDismissUserInput().then(showQuestionFailure)}
+                  />
+                ),
+              }
+            : undefined
+        }
         sendFill={sendButton.fill}
         sendIcon={sendButton.icon}
         sending={sending}
         unreadCount={unreadCount}
         activity={activityLine}
         working={
-          working && (last === undefined || last.side === "user" || last.side === "messaged")
+          pendingUserInput === null &&
+          working &&
+          (last === undefined || last.side === "user" || last.side === "messaged")
         }
       />
       {profileOpen ? (

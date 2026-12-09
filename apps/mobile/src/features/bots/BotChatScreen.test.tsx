@@ -101,6 +101,36 @@ import { BOT_CHAT_BOT_BUBBLE_LIGHT, botUserBubble } from "./botChatBubbles";
 
 const look = { handle: "wren", shape: "squircle" as const, color: "black" };
 
+it.each([false, true])("renders a pending question with composer enabled = %s", (canCompose) => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() =>
+    root.render(
+      <BotChatScreen
+        bubbles={[]}
+        draft=""
+        look={look}
+        name="Wren"
+        onBack={() => undefined}
+        onChangeDraft={() => undefined}
+        onMessageBot={() => undefined}
+        onOpenMessaged={() => undefined}
+        onOpenProfile={() => undefined}
+        onSend={() => undefined}
+        pendingUserInput={{ panel: <span>Which files should I use?</span>, canCompose }}
+        sendFill="#2A92FE"
+        sendIcon="#FFFFFF"
+        sending={false}
+        working={false}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("Which files should I use?");
+  expect(container.querySelector("input") !== null).toBe(canCompose);
+  act(() => root.unmount());
+});
+
 it("renders a bot chat with a gray bubble, a centered name, and the capsule composer", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
