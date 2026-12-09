@@ -36,7 +36,6 @@ import {
 } from "./botInspector.logic.ts";
 import { BotConnectorsPanel } from "./BotConnectorsPanel.tsx";
 import { useBotMachines, type BotCard } from "./botRegistry.ts";
-import { setVoiceMode } from "./botViewStore.ts";
 import { computerAwake } from "./computer/botComputerClient.ts";
 
 type InspectorTab = "activity" | "library" | "computer" | "connectors" | "history";
@@ -118,7 +117,7 @@ export function BotInspector(props: {
         aria-labelledby={`bot-inspector-${tab}`}
         className="flex min-w-0 flex-col gap-4 px-4 pb-6"
       >
-        {tab === "activity" ? <ActivityTab bot={bot} onClose={props.onClose} /> : null}
+        {tab === "activity" ? <ActivityTab bot={bot} /> : null}
         {tab === "library" ? <LibraryTab /> : null}
         {tab === "computer" ? (
           <ComputerTab bot={bot} onOpenComputer={props.onOpenComputer} />
@@ -144,31 +143,8 @@ function BotHomeLine(props: { readonly bot: BotCard }) {
   );
 }
 
-function ActivityTab(props: { readonly bot: BotCard; readonly onClose: () => void }) {
-  const { bot } = props;
-  return (
-    <>
-      <BotRoutines threadId={bot.threadId} />
-      <section className="flex min-w-0 flex-col gap-2">
-        <h2 className="text-xs font-medium text-muted-foreground">
-          <T>Voice chat</T>
-        </h2>
-        <button
-          type="button"
-          className="flex w-full min-w-0 items-center justify-between gap-3 rounded-xl px-2 py-2 text-left text-sm hover:bg-accent"
-          onClick={() => {
-            setVoiceMode(true);
-            props.onClose();
-          }}
-        >
-          <T>Voice</T>
-          <span className="min-w-0 truncate text-muted-foreground">
-            {bot.voice ?? <T>Default</T>}
-          </span>
-        </button>
-      </section>
-    </>
-  );
+function ActivityTab(props: { readonly bot: BotCard }) {
+  return <BotRoutines threadId={props.bot.threadId} />;
 }
 
 function LibraryTab() {
