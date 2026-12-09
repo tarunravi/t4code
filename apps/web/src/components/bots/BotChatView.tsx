@@ -33,7 +33,6 @@ import {
   type BotFace,
 } from "./BotExchangeView.tsx";
 import {
-  botActivity,
   botForExchange,
   buildBotChatEntries,
   helperNames,
@@ -187,33 +186,31 @@ function ShimmerLine(props: { readonly children: ReactNode; readonly computer?: 
   );
 }
 
-/**
- * On the bots page a finished run is only how long it took. A step still running is one
- * shimmering line, and a computer step already has its own line above.
- */
-function workText(tool: BotChatTool, gt: ReturnType<typeof useGT>): string {
-  const activity = botActivity(tool);
-  switch (activity.kind) {
-    case "phrase":
-      return activity.text;
+/** One step, named by what it did. A sentence title is used as written. */
+function stepLabel(tool: BotChatTool, gt: ReturnType<typeof useGT>): string {
+  if (tool.phrase !== null) return tool.phrase;
+  const action = tool.action.trim();
+  const running = tool.state === "running";
+  switch (tool.kind) {
     case "shell":
-      return activity.command === null
-        ? gt`Running a command`
-        : gt`Running ${{ command: activity.command }}`;
+      if (action === "") return running ? gt`Running a command` : gt`Ran a command`;
+      return running ? gt`Running ${{ command: action }}` : gt`Ran ${{ command: action }}`;
     case "edit":
-      return activity.file === null ? gt`Editing a file` : gt`Editing ${{ file: activity.file }}`;
+      if (action === "") return running ? gt`Editing a file` : gt`Edited a file`;
+      return running ? gt`Editing ${{ file: action }}` : gt`Edited ${{ file: action }}`;
     case "search":
-      return activity.query === null
-        ? gt`Searching files`
-        : gt`Searching for ${{ query: activity.query }}`;
+      if (action === "") return running ? gt`Searching files` : gt`Searched files`;
+      return running
+        ? gt`Searching for ${{ query: action }}`
+        : gt`Searched for ${{ query: action }}`;
     case "web":
-      return activity.query === null
-        ? gt`Searching the web`
-        : gt`Searching the web for ${{ query: activity.query }}`;
+      if (action === "") return running ? gt`Searching the web` : gt`Searched the web`;
+      return running
+        ? gt`Searching the web for ${{ query: action }}`
+        : gt`Searched the web for ${{ query: action }}`;
     case "tool":
-      return activity.target === null
-        ? activity.name
-        : gt`${{ name: activity.name }} ${{ target: activity.target }}`;
+      if (action === "") return running ? gt`Working` : gt`Finished a step`;
+      return running ? gt`Using ${{ name: action }}` : gt`Used ${{ name: action }}`;
   }
 }
 
@@ -222,21 +219,38 @@ function QuietWorkLine(props: {
   readonly bot: BotCard;
 }) {
   const gt = useGT();
-  const running = [...props.entry.tools].reverse().find((tool) => tool.state === "running") ?? null;
-  if (running !== null) {
-    if (running.kind === "tool" && botComputerTool(running.name) !== null) return null;
-    return (
-      <div className="flex items-center gap-2 px-1" data-bot-working-line>
-        <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} dancing />
-        <p className="min-w-0 truncate text-sm text-muted-foreground">{workText(running, gt)}</p>
-      </div>
-    );
-  }
+  // Computer steps already have their own lines. The rest stay as a list, including after they finish.
+  const steps = props.entry.tools.filter((tool) => botComputerTool(tool.name) === null);
+  if (steps.length === 0) return null;
+  const running = steps.some((tool) => tool.state === "running");
   const seconds = workedSeconds(props.entry);
   return (
-    <p className="px-1 text-xs text-muted-foreground" data-bot-chat-tools>
-      {seconds === null ? gt`Worked` : gt`Worked for ${{ seconds }}s`}
-    </p>
+    <div className="flex flex-col gap-1" data-bot-chat-tools>
+      <ul className="flex flex-col gap-1" aria-label={gt`Steps`}>
+        {steps.map((tool) =>
+          tool.state === "running" ? (
+            <li key={tool.id} className="flex items-center gap-2 px-1" data-bot-working-line>
+              <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} dancing />
+              <p className="min-w-0 truncate text-sm text-muted-foreground">
+                {stepLabel(tool, gt)}
+              </p>
+            </li>
+          ) : (
+            <li key={tool.id} className="flex items-center gap-2 px-1">
+              <StepIcon state={tool.state} />
+              <p className="min-w-0 truncate text-sm text-muted-foreground">
+                {stepLabel(tool, gt)}
+              </p>
+            </li>
+          ),
+        )}
+      </ul>
+      {running ? null : (
+        <p className="px-1 text-xs text-muted-foreground">
+          {seconds === null ? gt`Worked` : gt`Worked for ${{ seconds }}s`}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -131,7 +131,9 @@ it("shows a bot's thread as a chat beside its character, and a normal thread as 
   expect(userBox.right).toBeGreaterThan(chatBox.left + chatBox.width / 2);
   expect(replyBox.left).toBeLessThan(chatBox.left + chatBox.width / 2);
   expect(userBox.left).toBeGreaterThan(replyBox.left);
-  // A finished run of tool calls folds down to a quiet "Worked" line with no raw tool-step list.
+  // Finished steps stay listed by what they did. The raw command log stays hidden.
+  await expect.element(chat.getByText("Ran ls accounts")).toBeVisible();
+  await expect.element(chat.getByText("Used salesforce list accounts")).toBeVisible();
   await expect.element(chat.getByText(/^Worked/)).toBeVisible();
   expect(chat.getByRole("button", { name: /2 steps/ }).query()).toBeNull();
   expect(chat.getByRole("list", { name: "Tool activity" }).query()).toBeNull();

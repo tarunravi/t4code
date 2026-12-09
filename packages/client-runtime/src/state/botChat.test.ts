@@ -122,10 +122,12 @@ describe("buildBotChatEntries", () => {
     ]);
     expect(entries.map((entry) => entry.kind)).toEqual(["user", "tools", "bot"]);
     const tools = entries[1]!.kind === "tools" ? entries[1]!.tools : [];
-    expect(tools.map((tool) => [tool.kind, tool.name, tool.result, tool.state])).toEqual([
-      ["shell", null, "62 accounts", "done"],
-      ["tool", "salesforce list accounts", "62 pulled", "done"],
-      ["shell", null, "exit 1", "failed"],
+    expect(
+      tools.map((tool) => [tool.kind, tool.name, tool.result, tool.state, tool.action]),
+    ).toEqual([
+      ["shell", null, "62 accounts", "done", "ls accounts"],
+      ["tool", "salesforce list accounts", "62 pulled", "done", "salesforce list accounts"],
+      ["shell", null, "exit 1", "failed", "false"],
     ]);
     expect(tools[0]!.detail).toBe("$ ls accounts\na.csv\nb.csv\n62 accounts");
     expect(tools[2]!.detail).toBe("$ false\nCommand failed");

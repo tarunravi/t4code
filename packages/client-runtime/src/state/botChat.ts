@@ -23,6 +23,8 @@ export interface BotChatTool {
   readonly state: BotChatStepState;
   /** A plain sentence for the live one-liner, when the tool already has one. */
   readonly phrase: string | null;
+  /** What the step did, such as the command or tool name, not its output. */
+  readonly action: string;
 }
 
 /** Work a helper (subagent) did for the bot. */
@@ -221,6 +223,7 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
         detail: output === "" ? `$ ${item.input}` : `$ ${item.input}\n${output}`,
         state: item.outputIndicatesFailure === true ? "failed" : state,
         phrase: null,
+        action: oneLine(item.input),
       };
     }
     case "file_change": {
@@ -239,6 +242,7 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
         detail: item.diffStr ?? null,
         state,
         phrase: null,
+        action: baseName(item.fileName),
       };
     }
     case "file_search": {
@@ -252,6 +256,7 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
         detail: results.length === 0 ? null : results.map((result) => result.fileName).join("\n"),
         state,
         phrase: null,
+        action: oneLine(item.pattern ?? "", 48),
       };
     }
     case "web_search": {
@@ -269,23 +274,27 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
             : results.map((result) => result.title ?? result.url ?? "").join("\n"),
         state,
         phrase: null,
+        action: oneLine(query, 48),
       };
     }
     case "dynamic_tool": {
       const output = toolOutputText(item.output);
       const input = stringify(item.input);
+      const name = toolNameOf(item);
+      const target = inputSummary(item.input);
+      const phrase = activityPhrase(item.title);
       return {
         id: item.id,
         kind: "tool",
-        name: toolNameOf(item),
+        name,
         // What the tool was pointed at reads better than its output's last line (a read's file
         // contents); a tool without a target shows its result.
-        result:
-          inputSummary(item.input) ?? (output === null ? "" : oneLine(lastLine(output) || output)),
+        result: target ?? (output === null ? "" : oneLine(lastLine(output) || output)),
         count: null,
         detail: [input, output].filter((part) => part !== null).join("\n\n") || null,
         state,
-        phrase: activityPhrase(item.title),
+        phrase,
+        action: phrase ?? (name === null ? "" : target === null ? name : `${name} ${target}`),
       };
     }
     default:
