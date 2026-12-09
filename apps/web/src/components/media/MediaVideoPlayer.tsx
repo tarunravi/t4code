@@ -74,9 +74,9 @@ export function MediaVideoPlayer({
   const [ready, setReady] = useState<{ src: string; duration: number | null } | null>(null);
   const videoNode = useRef<HTMLVideoElement | null>(null);
   const poster = presentation === "poster";
+  const src = playbackSource?.src ?? latestSrc;
   const framed = ready?.src === src;
   const duration = framed ? ready.duration : null;
-  const src = playbackSource?.src ?? latestSrc;
   const sourceRevision = playbackSource === null ? revision : playbackSource.revision;
   const failed = src !== null ? failedSrc === src : sourceFailed;
   const preloaded = preloadedSrc === src || typeof IntersectionObserver === "undefined";
