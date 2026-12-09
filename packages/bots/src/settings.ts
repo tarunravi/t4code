@@ -228,9 +228,9 @@ export interface NewBotInput {
   /** Built-in connectors to enable. Omitted when the person picks none. */
   readonly connectors?: readonly BuiltinConnectorId[];
   /**
-   * Directory that becomes this bot's T3 project. The bot's thread lives there,
-   * so that folder's AGENT.md or AGENTS.md is the instruction file the project
-   * rules already load. Omitted when the person leaves it blank.
+   * Folder inside which this bot gets its own directory. That directory is the
+   * T3 project, and it starts with an AGENT.md that makes the main chat delegate
+   * work to subagents. Omitted when the person leaves it blank.
    */
   readonly workDirectory?: string;
 }

@@ -449,6 +449,7 @@ it("Character Mode replaces the chat with the character, and the same control sw
 });
 
 it("lists child threads in History and opens the one you click", async () => {
+  vi.setSystemTime(new Date("2026-12-09T18:00:00.000Z"));
   const dot = { ...threadWithHistory("dot-chat", 1), managedByBotId: "bot-dot" };
   const wren = { ...threadWithHistory("wren-chat", 1), managedByBotId: "bot-wren" };
   const finished = {
@@ -456,7 +457,7 @@ it("lists child threads in History and opens the one you click", async () => {
     title: "Check prices",
     providerSubagentOf: wren.id,
     preview: "Compared the three suppliers.",
-    updatedAt: DateTime.makeUnsafe("2026-12-07T20:00:00.000Z"),
+    updatedAt: DateTime.makeUnsafe("2026-12-08T16:00:00.000Z"),
   };
   const running = {
     ...threadWithHistory("draft-note", 1),
@@ -464,7 +465,7 @@ it("lists child threads in History and opens the one you click", async () => {
     providerSubagentOf: wren.id,
     preview: "Writing the first paragraph.",
     shellStatus: "running" as const,
-    updatedAt: DateTime.makeUnsafe("2026-12-08T21:00:00.000Z"),
+    updatedAt: DateTime.makeUnsafe("2026-12-09T16:00:00.000Z"),
   };
   using _environment = installFakeEnvironment([dot, wren, finished, running], {
     bots: [
@@ -487,7 +488,10 @@ it("lists child threads in History and opens the one you click", async () => {
   (document.querySelector("[data-bot-chat-header]") as HTMLElement).click();
   const dotInspector = page.getByRole("complementary", { name: "Dot" });
   await dotInspector.getByRole("tab", { name: "History" }).click();
-  await expect.element(dotInspector.getByText("No work yet")).toBeVisible();
+  await expect
+    .element(dotInspector.getByRole("button", { name: /dot-chat: question 0/ }))
+    .toBeVisible();
+  expect(dotInspector.getByText("No work yet").query()).toBeNull();
 
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${wren.id}` as never });
   await expect.element(page.getByRole("region", { name: "Conversation with Wren" })).toBeVisible();
@@ -514,4 +518,5 @@ it("lists child threads in History and opens the one you click", async () => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${finished.id}`);
   });
   await expect.element(page.getByText("Answer 0 for price-check.")).toBeVisible();
+  vi.useRealTimers();
 });

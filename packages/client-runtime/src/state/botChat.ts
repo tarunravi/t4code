@@ -302,6 +302,33 @@ function botChatTool(item: OrchestrationV2TurnItem): BotChatTool | null {
   }
 }
 
+/** Tool steps on the bot's own thread, newest first. The activity tab lists these. */
+export function workStepsFromItems(items: readonly OrchestrationV2TurnItem[]): readonly {
+  readonly id: string;
+  readonly action: string;
+  readonly state: BotChatStepState;
+  readonly at: string;
+}[] {
+  const steps: Array<{
+    id: string;
+    action: string;
+    state: BotChatStepState;
+    at: string;
+  }> = [];
+  for (const item of items) {
+    const tool = botChatTool(item);
+    if (tool === null || tool.action.trim() === "") continue;
+    const at = item.completedAt ?? item.startedAt ?? item.updatedAt;
+    steps.push({
+      id: tool.id,
+      action: tool.action,
+      state: tool.state,
+      at: DateTime.formatIso(at),
+    });
+  }
+  return steps.reverse();
+}
+
 /** What the live one-liner should say. A ready sentence wins; otherwise the view names the action. */
 export function botActivity(
   tool: BotChatTool,

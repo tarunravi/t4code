@@ -2,9 +2,11 @@ export {
   groupHistoryRows,
   historyLine,
   historyRowsForBot,
+  historyRowsFromThreadItems,
   type BotHistoryCandidate,
   type BotHistoryRow,
   type HistoryGroup,
+  type HistoryThreadItem,
 } from "@t3tools/client-runtime/state/bot-history";
 
 /** Scheduled tasks already bound to this bot's thread. Other threads stay out. */

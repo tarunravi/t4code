@@ -102,6 +102,9 @@ function BotWorkDirectoryField(props: {
   return (
     <label className="flex min-w-0 flex-col gap-1 text-xs">
       <span className="text-muted-foreground">{gt`Work directory`}</span>
+      <span className="text-muted-foreground">
+        {gt`A folder for this bot is created inside it, with instructions to delegate the work.`}
+      </span>
       <Combobox
         items={items}
         filteredItems={filtered}

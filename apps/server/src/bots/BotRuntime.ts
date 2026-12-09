@@ -19,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -48,7 +49,12 @@ import type { TurnTokenCounts } from "@t3tools/bots/policy";
 import { normalizeColor, normalizeShape } from "@t3tools/bots/look";
 import { builtinConnectorRow } from "@t3tools/bots/connectors";
 import { handleFromName, type BotSettingsPatch, type NewBotInput } from "@t3tools/bots/settings";
-import { botMemory, LEGACY_SEEDED_BOT_MODEL, rolePromptForCharacter } from "./mainBot.ts";
+import {
+  botMemory,
+  delegationGuide,
+  LEGACY_SEEDED_BOT_MODEL,
+  rolePromptForCharacter,
+} from "./mainBot.ts";
 
 const databasePath = (baseDir: string, join: (left: string, ...rest: string[]) => string) =>
   join(baseDir, "bots", "bots.sqlite");
@@ -70,6 +76,13 @@ const writeStarterMemory = Effect.fn("BotRuntime.writeStarterMemory")(function* 
   const memory = yield* BotMemory.BotMemory;
   yield* memory.write(bot, "IDENTITY.md", bot.rolePrompt);
   yield* memory.write(bot, "AGENTS.md", bot.rolePrompt);
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const agentFile = path.join(bot.memoryRoot, "AGENT.md");
+  const agentExists = yield* fs.exists(agentFile).pipe(Effect.orElseSucceed(() => true));
+  if (!agentExists) {
+    yield* fs.writeFileString(agentFile, delegationGuide(bot.name)).pipe(Effect.ignore);
+  }
   yield* memory.write(bot, "MEMORY.md", botMemory);
   yield* memory.write(
     bot,
@@ -432,6 +445,53 @@ const projectForBotThread = Effect.fn("BotRuntime.projectForBotThread")(function
   })).project;
 });
 
+/** Makes `<work directory>/<handle>/` and writes AGENT.md when that file is not there yet. */
+const prepareBotDirectory = Effect.fn("BotRuntime.prepareBotDirectory")(function* (
+  directory: string,
+  name: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.makeDirectory(directory, { recursive: true }).pipe(
+    Effect.mapError(
+      (error) =>
+        new BotWorkDirectoryError({
+          detail:
+            error.message.trim() === ""
+              ? "That work directory could not be opened."
+              : error.message,
+        }),
+    ),
+  );
+  const text = delegationGuide(name);
+  for (const fileName of ["AGENT.md", "AGENTS.md"]) {
+    const file = path.join(directory, fileName);
+    const exists = yield* fs.exists(file).pipe(
+      Effect.mapError(
+        (error) =>
+          new BotWorkDirectoryError({
+            detail:
+              error.message.trim() === ""
+                ? "That work directory could not be opened."
+                : error.message,
+          }),
+      ),
+    );
+    if (exists) continue;
+    yield* fs.writeFileString(file, text).pipe(
+      Effect.mapError(
+        (error) =>
+          new BotWorkDirectoryError({
+            detail:
+              error.message.trim() === ""
+                ? "That work directory could not be opened."
+                : error.message,
+          }),
+      ),
+    );
+  }
+});
+
 /** Attaches an existing project at this directory, or creates one. Fails before the bot exists. */
 const attachWorkDirectory = Effect.fn("BotRuntime.attachWorkDirectory")(function* (
   name: string,
@@ -523,19 +583,20 @@ export const createBot = Effect.fn("BotRuntime.createBot")(function* (input: New
   const store = yield* BotStore.BotStore;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
-  const workProjectId =
-    input.workDirectory === undefined
-      ? null
-      : yield* attachWorkDirectory(input.name, input.workDirectory);
   const base = handleFromName(input.name);
   const rolePrompt = rolePromptForCharacter(input.character, input.name);
   let bot: BotStore.StoredBot | null = null;
+  let workProjectId: ProjectId | null = null;
   // A concurrent create can claim a free handle between the check and the insert, so a conflict
   // on insert moves on to the next suffix too.
   for (let suffix = 1; bot === null; suffix += 1) {
     if (suffix > MAX_HANDLE_SUFFIX) return null;
     const handle = suffix === 1 ? base : `${base}-${suffix}`;
     if (yield* store.handleTaken(handle)) continue;
+    const directory =
+      input.workDirectory === undefined ? null : path.join(input.workDirectory, handle);
+    if (directory !== null) yield* prepareBotDirectory(directory, input.name);
+    workProjectId = directory === null ? null : yield* attachWorkDirectory(input.name, directory);
     bot = yield* store
       .create({
         handle,

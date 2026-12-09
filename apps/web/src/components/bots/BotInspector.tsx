@@ -11,6 +11,8 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
+import { workStepsFromItems } from "@t3tools/client-runtime/state/botChat";
+import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { useState } from "react";
@@ -31,8 +33,10 @@ import { BotAvatarEditor } from "./BotAvatarEditor.tsx";
 import {
   groupHistoryRows,
   historyRowsForBot,
+  historyRowsFromThreadItems,
   routinesForBot,
   type BotHistoryCandidate,
+  type HistoryThreadItem,
 } from "./botInspector.logic.ts";
 import { BotConnectorsPanel } from "./BotConnectorsPanel.tsx";
 import { useBotMachines, type BotCard } from "./botRegistry.ts";
@@ -144,7 +148,50 @@ function BotHomeLine(props: { readonly bot: BotCard }) {
 }
 
 function ActivityTab(props: { readonly bot: BotCard }) {
-  return <BotRoutines threadId={props.bot.threadId} />;
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const parent =
+    props.bot.threadId === null
+      ? null
+      : scopeThreadRef(props.bot.environmentId, ThreadId.make(props.bot.threadId));
+  const projection = useQuietThreadProjection(parent);
+  const steps = workStepsFromItems(
+    (projection?.projection.turnItems ?? []) as Parameters<typeof workStepsFromItems>[0],
+  );
+  return (
+    <>
+      <BotRoutines threadId={props.bot.threadId} />
+      {steps.length === 0 ? (
+        <p className="text-center text-sm text-muted-foreground" data-bot-activity-empty>
+          <T>No work yet</T>
+        </p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col gap-0.5 p-0" data-bot-activity>
+          {steps.map((step) => (
+            <li
+              key={step.id}
+              className="flex items-center gap-2 px-2 py-1.5"
+              data-bot-activity-step
+            >
+              {step.state === "running" ? (
+                <LoaderCircleIcon aria-hidden className="size-3.5 shrink-0 animate-spin" />
+              ) : step.state === "failed" ? (
+                <XIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />
+              ) : (
+                <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              )}
+              <span className="min-w-0 flex-1 truncate text-sm">{step.action}</span>
+              <time
+                dateTime={step.at}
+                className="shrink-0 text-xs text-muted-foreground tabular-nums"
+              >
+                {formatDayAwareTimestamp(step.at, timestampFormat)}
+              </time>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
 }
 
 function LibraryTab() {
@@ -310,6 +357,25 @@ function historyCandidate(
   };
 }
 
+function historyThreadItem(item: {
+  readonly id: string;
+  readonly type: string;
+  readonly status: string;
+  readonly text?: string;
+  readonly updatedAt?: DateTime.Utc;
+}): HistoryThreadItem {
+  return {
+    id: item.id,
+    type: item.type,
+    status: item.status,
+    text: item.type === "user_message" ? item.text : undefined,
+    at:
+      item.type === "user_message" && item.updatedAt !== undefined
+        ? DateTime.formatIso(item.updatedAt)
+        : null,
+  };
+}
+
 /** Child threads of this bot, as a Grok-style activity list. A row opens that thread. */
 function HistoryTab(props: { readonly bot: BotCard }) {
   const gt = useGT();
@@ -322,13 +388,21 @@ function HistoryTab(props: { readonly bot: BotCard }) {
       : scopeThreadRef(props.bot.environmentId, ThreadId.make(props.bot.threadId));
   const projection = useQuietThreadProjection(parent);
   const prompts = childPrompts(projection);
+  const ownWork = historyRowsFromThreadItems(
+    (projection?.projection.turnItems ?? []).map((item) => historyThreadItem(item)),
+    props.bot.environmentId,
+    props.bot.threadId ?? "",
+  );
   // The day groups are fixed for this open inspector. A later midnight can wait for the next open.
   const [openedAtMs] = useState(() => Date.now());
   const groups = groupHistoryRows(
-    historyRowsForBot(
-      threads.map((thread) => historyCandidate(thread, prompts)),
-      props.bot,
-    ),
+    [
+      ...ownWork,
+      ...historyRowsForBot(
+        threads.map((thread) => historyCandidate(thread, prompts)),
+        props.bot,
+      ),
+    ].sort((left, right) => Date.parse(right.at) - Date.parse(left.at)),
     openedAtMs,
   );
   if (groups.length === 0) {
@@ -367,7 +441,7 @@ function HistoryTab(props: { readonly bot: BotCard }) {
                         to: "/$environmentId/$threadId",
                         params: {
                           environmentId: EnvironmentId.make(row.environmentId),
-                          threadId: ThreadId.make(row.id),
+                          threadId: ThreadId.make(row.openThreadId ?? row.id),
                         },
                       });
                     }}

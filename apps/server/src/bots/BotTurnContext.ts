@@ -95,7 +95,12 @@ const make = Effect.gen(function* () {
     const others = (yield* store.list().pipe(Effect.orElseSucceed(() => [])))
       .filter((other) => other.id !== bot.id)
       .map((other) => `${other.name} (@${other.handle})`);
+    const parentThread = bot.mainThreadId === null || bot.mainThreadId === thread.id;
+    const delegation = parentThread
+      ? "You are the parent in this chat. Do the work only by starting a subagent with `delegate_task`. Do not run commands, edit files, or browse in this thread. Brief the subagent, then report what it returns."
+      : "You are a subagent. Do this task yourself. Do not start another subagent.";
     const tools = [
+      delegation,
       "For helpers, use T3's `delegate_task`, never a native subagent or workflow tool.",
       others.length === 0
         ? "To see bots on this or linked machines, use `t3_bot_list` (and `t3_environment_links`). To message a bot on another machine, use `t3_bot_send` with its `environmentId`."

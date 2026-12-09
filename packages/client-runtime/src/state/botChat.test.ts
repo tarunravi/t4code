@@ -9,6 +9,7 @@ import {
   botForExchange,
   buildBotChatEntries,
   helperNames,
+  workStepsFromItems,
   isMessageBotItem,
   receivedSideMessages,
   sameBot,
@@ -537,6 +538,18 @@ describe("bot exchanges", () => {
     ).toEqual([
       ["first", "Ping.", "done"],
       ["second", "Pong.", "done"],
+    ]);
+  });
+
+  it("lists a bot's own commands newest first", () => {
+    const at = DateTime.makeUnsafe("2026-12-09T18:00:00.000Z");
+    const steps = workStepsFromItems([
+      { ...shell("c1", "ls accounts", ""), updatedAt: at, completedAt: at },
+      { ...shell("c2", "pwd", "/tmp"), status: "running" as const, updatedAt: at, startedAt: at },
+    ] as unknown as ReadonlyArray<OrchestrationV2TurnItem>);
+    expect(steps.map((step) => [step.action, step.state])).toEqual([
+      ["pwd", "running"],
+      ["ls accounts", "done"],
     ]);
   });
 });

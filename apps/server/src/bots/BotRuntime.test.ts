@@ -175,6 +175,8 @@ describe("bot creation and threads", () => {
 
     it.effect("puts the bot thread in the project at the work directory", () =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const roots = yield* Ref.make<string[]>([]);
         const threadProject = yield* Ref.make<string | null>(null);
         const projectId = ProjectId.make("proj-work");
@@ -212,16 +214,24 @@ describe("bot creation and threads", () => {
             getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
           }),
         );
+        const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-workdir-" });
         const bot = yield* BotRuntime.createBot({
           name: "Dot",
           characterMode: false,
           character: "custom",
-          workDirectory: "/data/bots",
+          workDirectory: parent,
         }).pipe(Effect.provide(deps));
         assert.ok(bot);
         assert.strictEqual(bot.projectId, projectId);
-        assert.deepStrictEqual(yield* Ref.get(roots), ["/data/bots"]);
+        const directory = path.join(parent, "dot");
+        assert.deepStrictEqual(yield* Ref.get(roots), [directory]);
         assert.strictEqual(yield* Ref.get(threadProject), projectId);
+        assert.isTrue(
+          (yield* fs.readFileString(path.join(directory, "AGENT.md"))).includes("delegate_task"),
+        );
+        assert.isTrue(
+          (yield* fs.readFileString(path.join(directory, "AGENTS.md"))).includes("delegate_task"),
+        );
       }),
     );
   });

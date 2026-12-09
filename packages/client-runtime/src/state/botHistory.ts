@@ -22,6 +22,8 @@ export interface BotHistoryRow {
   readonly description: string;
   readonly at: string;
   readonly running: boolean;
+  /** Thread a click opens. Own-work rows set this to the bot thread. Child rows use `id`. */
+  readonly openThreadId?: string;
 }
 
 const HISTORY_LINE = 160;
@@ -48,6 +50,58 @@ function isChildOf(
     thread.delegatedFrom?.environmentId === bot.environmentId &&
     thread.delegatedFrom.threadId === bot.threadId;
   return local || remote;
+}
+
+export interface HistoryThreadItem {
+  readonly id: string;
+  readonly type: string;
+  readonly text?: string;
+  readonly status?: string;
+  readonly at?: string | null;
+}
+
+const RUNNING_STATUS = new Set(["pending", "running", "waiting"]);
+
+/**
+ * One row per request on the bot's own thread. Child threads are separate.
+ * Items are in transcript order. Newest first.
+ */
+export function historyRowsFromThreadItems(
+  items: readonly HistoryThreadItem[],
+  environmentId: string,
+  threadId: string,
+): readonly BotHistoryRow[] {
+  const rows: BotHistoryRow[] = [];
+  let current: { id: string; ask: string; at: string; running: boolean } | null = null;
+  const flush = () => {
+    if (current === null) return;
+    const ask = historyLine(current.ask);
+    if (ask === "") return;
+    rows.push({
+      id: current.id,
+      environmentId,
+      title: ask,
+      description: "",
+      at: current.at,
+      running: current.running,
+      openThreadId: threadId,
+    });
+  };
+  for (const item of items) {
+    if (item.type === "user_message") {
+      flush();
+      current = {
+        id: item.id,
+        ask: item.text ?? "",
+        at: item.at ?? "",
+        running: RUNNING_STATUS.has(item.status ?? ""),
+      };
+      continue;
+    }
+    if (current !== null && RUNNING_STATUS.has(item.status ?? "")) current.running = true;
+  }
+  flush();
+  return rows.slice().sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
 }
 
 /**
