@@ -280,21 +280,15 @@ it("links live helpers without showing the model on the row", async () => {
     "running",
   );
 
-  await expect.element(section.getByText("4 active helpers")).toBeVisible();
-  await expect.element(section.getByText("+1 more")).toBeVisible();
-  await expect.element(row).toHaveAttribute("aria-description", "4 active helpers");
+  await vi.waitFor(() => {
+    expect(section.getByText("4 active helpers").query()).toBeNull();
+    expect(section.getByText("+1 more").query()).toBeNull();
+    expect(section.getByText("Review changes").query()).toBeNull();
+    expect(section.getByRole("button", { name: "Review changes. Working." }).query()).toBeNull();
+  });
   expect(row.getByText("GPT-5.5").query()).toBeNull();
-  const review = section.getByRole("button", { name: "Review changes. Working." });
-  expect(review.getByText("GPT-5.4").query()).toBeNull();
-  expect(section.getByText("Private task prompt").query()).toBeNull();
-  expect(section.getByText("Check history").query()).toBeNull();
-  await review.click();
-  await expect.element(review).toHaveAttribute("aria-current", "page");
 
   bots[0]!.effectiveModel = { instanceId: codex, model: "gpt-5.4" };
   await emitDefaultModel(bots[0]!.effectiveModel);
   expect(row.getByText("GPT-5.4").query()).toBeNull();
-
-  await emitNewThread({ ...kai, activeSubagents: [] }, "running");
-  await vi.waitFor(() => expect(section.getByText("4 active helpers").query()).toBeNull());
 });

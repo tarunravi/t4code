@@ -25,6 +25,7 @@ import { cn } from "~/lib/utils";
 import type { PendingApproval } from "~/session-logic";
 
 import ChatMarkdown from "../ChatMarkdown";
+import { BotMessageStack } from "./botMessageMedia.tsx";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { PendingApprovalRow } from "../chat/TimelinePendingApprovalRow";
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
@@ -379,17 +380,23 @@ function HelpersBlock(props: {
       {open ? (
         <div className="flex w-full flex-col gap-2">
           {props.helpers.map((helper) => (
-            <div
+            <BotMessageStack
               key={helper.id}
-              className="w-fit max-w-[85%] rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground"
-              data-bot-chat-helper
-            >
-              <p className="flex items-center gap-1.5 pb-0.5 text-xs font-medium text-info">
-                <StepIcon state={helper.state} />
-                {helper.name ?? fallback}
-              </p>
-              {helper.text === null ? null : <ChatMarkdown text={helper.text} cwd={props.cwd} />}
-            </div>
+              className="max-w-[85%]"
+              text={helper.text ?? ""}
+              bubbleClassName="w-fit max-w-full rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground"
+              textAttributes={{ "data-bot-chat-helper": "" }}
+              renderText={(text) => (
+                <>
+                  <p className="flex items-center gap-1.5 pb-0.5 text-xs font-medium text-info">
+                    <StepIcon state={helper.state} />
+                    {helper.name ?? fallback}
+                  </p>
+                  {text.length === 0 ? null : <ChatMarkdown text={text} cwd={props.cwd} />}
+                </>
+              )}
+              renderVideo={(markdown) => <ChatMarkdown text={markdown} cwd={props.cwd} />}
+            />
           ))}
         </div>
       ) : null}
@@ -440,33 +447,37 @@ function BotReply(props: {
   readonly itemId: string;
 }) {
   const onPage = useBotPageChrome() !== null;
+  const markdown = (text: string) => (
+    <ChatMarkdown
+      text={text}
+      cwd={props.cwd}
+      threadRef={props.threadRef ?? undefined}
+      isStreaming={props.streaming}
+      streamingId={props.itemId}
+    />
+  );
   return (
     <Row side="start">
-      <div
-        className={cn(
-          "max-w-[85%] min-w-0 px-3.5 py-2 text-sm [&_pre]:max-w-full",
+      <BotMessageStack
+        className="max-w-[85%]"
+        text={props.text}
+        bubbleClassName={cn(
+          "max-w-full min-w-0 px-3.5 py-2 text-sm [&_pre]:max-w-full",
           onPage ? "rounded-3xl" : "rounded-2xl rounded-bl-md bg-message text-message-foreground",
         )}
-        data-bot-chat-reply
-      >
-        <div
-          {...(props.threadRef === null
+        textAttributes={{
+          "data-bot-chat-reply": "",
+          ...(props.threadRef === null
             ? {}
             : {
                 "data-assistant-citation-source": MessageId.make(props.itemId),
                 "data-assistant-citation-environment": props.threadRef.environmentId,
                 "data-assistant-citation-thread": props.threadRef.threadId,
-              })}
-        >
-          <ChatMarkdown
-            text={props.text}
-            cwd={props.cwd}
-            threadRef={props.threadRef ?? undefined}
-            isStreaming={props.streaming}
-            streamingId={props.itemId}
-          />
-        </div>
-      </div>
+              }),
+        }}
+        renderText={markdown}
+        renderVideo={markdown}
+      />
     </Row>
   );
 }

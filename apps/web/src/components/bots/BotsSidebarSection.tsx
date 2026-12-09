@@ -4,7 +4,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { indexBotActivity, isBotHelperThread } from "@t3tools/client-runtime/state/models";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { type EnvironmentId, type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
-import { part, plural, useGT } from "gt-react";
+import { useGT } from "gt-react";
 import { PlusIcon, StarIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
@@ -44,7 +44,6 @@ import {
 import { botPreview, mainFirst } from "./botSidebar.logic.ts";
 
 const BOTS_SECTION_EXPANDED_KEY = "t3code:sidebar:bots-expanded";
-const VISIBLE_HELPER_LIMIT = 3;
 const CHOOSE_FOLDER = "choose-folder";
 
 interface DirectoryChoice {
@@ -427,18 +426,6 @@ export function BotsSidebarSection(props: {
               props.activeThread?.environmentId === bot.environmentId &&
               props.activeThread?.threadId === bot.threadId;
             const activity = activityIndex.forBot(bot.environmentId, bot.id, bot.threadId);
-            const helpers = activity?.helpers ?? [];
-            const helperCount =
-              helpers.length === 0
-                ? null
-                : gt`${plural(
-                    { count: helpers.length },
-                    {
-                      one: part`${{ count: helpers.length }} active helper`,
-                      other: part`${{ count: helpers.length }} active helpers`,
-                    },
-                  )}`;
-            const description = helperCount;
             return (
               <li
                 key={`${bot.environmentId}:${bot.id}`}
@@ -465,7 +452,6 @@ export function BotsSidebarSection(props: {
                         )}
                         aria-current={active ? "page" : undefined}
                         aria-label={gt`Chat with ${{ name: bot.name }}`}
-                        aria-description={description ?? undefined}
                         onClick={() => openBot(bot)}
                       />
                     }
@@ -524,68 +510,6 @@ export function BotsSidebarSection(props: {
                     </div>
                   )}
                 </div>
-                {helpers.length > 0 ? (
-                  <div className="ms-5.5 mt-0.5 mb-1.5 border-s border-sidebar-border ps-2 text-xs">
-                    <p className="px-2 py-1 text-sidebar-muted-foreground">{helperCount}</p>
-                    <ul>
-                      {helpers.slice(0, VISIBLE_HELPER_LIMIT).map((helper) => {
-                        const ref = helper.threadRef;
-                        const selected =
-                          ref !== null &&
-                          props.activeThread?.environmentId === ref.environmentId &&
-                          props.activeThread.threadId === ref.threadId;
-                        const status = helper.needsAttention
-                          ? gt`Needs attention`
-                          : gt({ context: "thread status" })`Working`;
-                        const title = helper.title ?? gt`Helper`;
-                        const label = gt`${{ title }}. ${{ status }}.`;
-                        const className =
-                          "flex min-h-7 w-full items-center gap-2 rounded-md px-2 py-1 text-left";
-                        return (
-                          <li key={helper.key}>
-                            <SharedTooltipTrigger
-                              label={label}
-                              render={
-                                ref === null ? (
-                                  <span className={className} />
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className={cn(
-                                      className,
-                                      "hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none",
-                                      selected && "bg-sidebar-row-selected",
-                                    )}
-                                    aria-label={label}
-                                    aria-current={selected ? "page" : undefined}
-                                    onClick={() => props.onOpenThread(ref)}
-                                  />
-                                )
-                              }
-                            >
-                              <span
-                                className={cn(
-                                  "size-1.5 shrink-0 rounded-full",
-                                  helper.needsAttention
-                                    ? "bg-warning"
-                                    : "bg-sidebar-muted-foreground/70",
-                                )}
-                                aria-hidden
-                              />
-                              <span className="min-w-0 flex-1 truncate">{title}</span>
-                              {ref === null ? <span className="sr-only"> ({status})</span> : null}
-                            </SharedTooltipTrigger>
-                          </li>
-                        );
-                      })}
-                      {helpers.length > VISIBLE_HELPER_LIMIT ? (
-                        <li className="px-2 py-1 text-sidebar-muted-foreground">
-                          {gt`+${{ count: helpers.length - VISIBLE_HELPER_LIMIT }} more`}
-                        </li>
-                      ) : null}
-                    </ul>
-                  </div>
-                ) : null}
               </li>
             );
           })}

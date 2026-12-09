@@ -1,9 +1,9 @@
 import { useAtomRefresh } from "@effect/atom-react";
 import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
-import { indexBotActivity, type ActiveBotHelper } from "@t3tools/client-runtime/state/models";
+import { indexBotActivity } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
-import { part, plural, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useMemo, useRef, useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { Pressable, View } from "react-native";
@@ -24,7 +24,6 @@ import { botRowIndicator, botRowTimestamp, botThreadPreview } from "./botPresent
 
 type ScopedBot = EnvironmentBotSummary & { readonly environmentId: EnvironmentId };
 
-const VISIBLE_HELPER_LIMIT = 2;
 const ROW_MASCOT_SIZE = 52;
 
 /** A Home section title, shared by the Bots and Threads sections so they line up. */
@@ -60,7 +59,6 @@ function BotRow(props: {
   readonly connected: boolean;
   readonly selected: boolean;
   readonly working: boolean;
-  readonly helperCountLabel: string | null;
   readonly preview: string | null;
   readonly timestamp: string | null;
   readonly indicator: "attention" | "unread" | null;
@@ -112,12 +110,7 @@ function BotRow(props: {
         : props.working
           ? gt({ context: "thread status" })`Working`
           : null;
-  const label = [
-    bot.main ? gt`${{ name: bot.name }}, main bot` : bot.name,
-    status,
-    props.helperCountLabel,
-    time,
-  ]
+  const label = [bot.main ? gt`${{ name: bot.name }}, main bot` : bot.name, status, time]
     .filter(Boolean)
     .join(", ");
 
@@ -174,59 +167,6 @@ function BotRow(props: {
   );
 }
 
-function BotHelperRow(props: {
-  readonly helper: ActiveBotHelper;
-  readonly selected: boolean;
-  readonly environmentId: ScopedBot["environmentId"];
-  readonly handle: string;
-}) {
-  const gt = useGT();
-  const navigation = useNavigation();
-  const { helper } = props;
-  const ref = helper.threadRef;
-  const title = helper.title ?? gt`Helper`;
-  const status = helper.needsAttention
-    ? gt`Needs attention`
-    : gt({ context: "thread status" })`Working`;
-  const label = gt`${{ title }}. ${{ status }}.`;
-  const className = "min-h-[44px] flex-row items-center gap-2 rounded-lg px-2 android:min-h-[48px]";
-  const content = (
-    <>
-      <View
-        className={cn(
-          "size-1.5 rounded-full",
-          helper.needsAttention ? "bg-warning-foreground" : "bg-foreground-tertiary",
-        )}
-      />
-      <AppText className="flex-1" numberOfLines={1} textRole="footnote">
-        {title}
-      </AppText>
-    </>
-  );
-  return ref === null ? (
-    <View accessible accessibilityLabel={label} className={className}>
-      {content}
-    </View>
-  ) : (
-    <Pressable
-      accessibilityLabel={label}
-      accessibilityRole="button"
-      accessibilityState={{ selected: props.selected }}
-      className={cn(className, "active:bg-subtle", props.selected && "bg-subtle")}
-      onPress={() =>
-        navigation.dispatch(
-          StackActions.push("BotChat", {
-            environmentId: props.environmentId,
-            handle: props.handle,
-          }),
-        )
-      }
-    >
-      {content}
-    </Pressable>
-  );
-}
-
 export function HomeBotsSection(props: {
   readonly bots: ReadonlyArray<ScopedBot>;
   readonly environments: ReadonlyArray<{
@@ -250,61 +190,19 @@ export function HomeBotsSection(props: {
           bot.threadId === null ? null : scopedThreadKey(bot.environmentId, bot.threadId);
         const primaryThread =
           bot.threadId === null ? undefined : activity.thread(bot.environmentId, bot.threadId);
-        const { working, helpers } = activity.forBot(bot.environmentId, bot.id, bot.threadId);
+        const { working } = activity.forBot(bot.environmentId, bot.id, bot.threadId);
         const latestMessage = primaryThread?.source.latestVisibleMessage;
-        const helperCountLabel =
-          helpers.length === 0
-            ? null
-            : gt`${plural(
-                { count: helpers.length },
-                {
-                  one: part`${{ count: helpers.length }} active helper`,
-                  other: part`${{ count: helpers.length }} active helpers`,
-                },
-              )}`;
         return (
-          <View key={JSON.stringify([bot.environmentId, bot.id])}>
-            <BotRow
-              bot={bot}
-              selected={threadKey !== null && threadKey === props.selectedThreadKey}
-              connected={environment?.connectionState === "connected"}
-              working={working}
-              helperCountLabel={helperCountLabel}
-              preview={botThreadPreview(latestMessage)}
-              timestamp={botRowTimestamp(latestMessage)}
-              indicator={botRowIndicator(primaryThread)}
-            />
-            {helperCountLabel === null ? null : (
-              <View
-                className="mb-2 border-s border-input-border ps-2"
-                style={{ marginStart: 8 + ROW_MASCOT_SIZE / 2 }}
-              >
-                <AppText className="px-2 py-1 text-foreground-muted" textRole="caption">
-                  {helperCountLabel}
-                </AppText>
-                {helpers.slice(0, VISIBLE_HELPER_LIMIT).map((helper) => {
-                  const ref = helper.threadRef;
-                  return (
-                    <BotHelperRow
-                      key={helper.key}
-                      environmentId={bot.environmentId}
-                      handle={bot.handle}
-                      helper={helper}
-                      selected={
-                        ref !== null &&
-                        scopedThreadKey(ref.environmentId, ref.threadId) === props.selectedThreadKey
-                      }
-                    />
-                  );
-                })}
-                {helpers.length > VISIBLE_HELPER_LIMIT ? (
-                  <AppText className="px-2 py-1 text-foreground-muted" textRole="caption">
-                    {gt`+${{ count: helpers.length - VISIBLE_HELPER_LIMIT }} more`}
-                  </AppText>
-                ) : null}
-              </View>
-            )}
-          </View>
+          <BotRow
+            key={JSON.stringify([bot.environmentId, bot.id])}
+            bot={bot}
+            selected={threadKey !== null && threadKey === props.selectedThreadKey}
+            connected={environment?.connectionState === "connected"}
+            working={working}
+            preview={botThreadPreview(latestMessage)}
+            timestamp={botRowTimestamp(latestMessage)}
+            indicator={botRowIndicator(primaryThread)}
+          />
         );
       })}
     </View>

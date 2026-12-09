@@ -1,10 +1,11 @@
 import { useGT } from "gt-react";
 import { LoaderCircleIcon, XIcon } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect } from "react";
 
 import { cn } from "~/lib/utils";
 
 import ChatMarkdown from "../ChatMarkdown";
+import { BotMessageStack } from "./botMessageMedia.tsx";
 import { BotMascot, botNameColor } from "./BotMascot.tsx";
 import type { BotExchange, SideMessage } from "@t3tools/client-runtime/state/bot-chat";
 import type { BotCard } from "./botRegistry.ts";
@@ -87,9 +88,13 @@ export function InboundMessage(props: {
         <BotMascot shape={props.sender.shape} color={props.sender.color} size={16} />
         <BotName bot={props.sender} />
       </button>
-      <div className="max-w-[85%] min-w-0 rounded-2xl rounded-tl-md border border-border bg-message px-3.5 py-2 text-sm text-message-foreground">
-        <ChatMarkdown text={props.text} cwd={props.cwd} />
-      </div>
+      <BotMessageStack
+        className="max-w-[85%]"
+        text={props.text}
+        bubbleClassName="max-w-full min-w-0 rounded-2xl rounded-tl-md border border-border bg-message px-3.5 py-2 text-sm text-message-foreground"
+        renderText={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
+        renderVideo={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
+      />
     </div>
   );
 }
@@ -101,31 +106,35 @@ function SideBubble(props: {
 }) {
   const gt = useGT();
   const { message } = props;
-  let body: ReactNode;
-  if (message.text !== null) {
-    body = <ChatMarkdown text={message.text} cwd={props.cwd} />;
-  } else if (message.state === "running") {
-    body = (
+  const pending =
+    message.text !== null ? null : message.state === "running" ? (
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
         {gt`${{ name: props.bot.name }} is replying…`}
       </p>
-    );
-  } else {
-    body = (
+    ) : (
       <p className="text-xs text-muted-foreground">
         {message.note ?? gt`${{ name: props.bot.name }} didn't reply.`}
       </p>
     );
-  }
   return (
     <div className="flex w-full min-w-0 items-end gap-2" data-bot-side-message={message.from}>
       <BotMascot shape={props.bot.shape} color={props.bot.color} size={22} className="mb-1" />
       <div className="flex max-w-[85%] min-w-0 flex-col gap-1">
         <BotName bot={props.bot} className="ps-1 text-xs" />
-        <div className="min-w-0 rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground [&_pre]:max-w-full">
-          {body}
-        </div>
+        {message.text === null ? (
+          <div className="min-w-0 rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground [&_pre]:max-w-full">
+            {pending}
+          </div>
+        ) : (
+          <BotMessageStack
+            className="max-w-full"
+            text={message.text}
+            bubbleClassName="min-w-0 max-w-full rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground [&_pre]:max-w-full"
+            renderText={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
+            renderVideo={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
+          />
+        )}
       </div>
     </div>
   );
