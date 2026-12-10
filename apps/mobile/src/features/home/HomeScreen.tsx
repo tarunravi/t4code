@@ -410,7 +410,6 @@ export function HomeScreen(props: HomeScreenProps) {
     () => homeProjectIconFallbacksByKey(projectScopes),
     [projectScopes],
   );
-  const hasSearchQuery = props.searchQuery.trim().length > 0;
   const bots = useBotRoster(props.environments);
   const botThreadKeys = useMemo(
     () =>
