@@ -23,6 +23,7 @@ import { cn } from "~/lib/utils";
 import type { PendingApproval } from "~/session-logic";
 
 import ChatMarkdown from "../ChatMarkdown";
+import { BotMessageMenu } from "./BotMessageMenu.tsx";
 import { BotMessageStack } from "./botMessageMedia.tsx";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { PendingApprovalRow } from "../chat/TimelinePendingApprovalRow";
@@ -367,7 +368,7 @@ function BotReply(props: {
               }),
         }}
         renderText={markdown}
-        renderVideo={markdown}
+        renderMedia={markdown}
       />
     </Row>
   );
@@ -390,18 +391,30 @@ function EntryView(props: {
   const { entry } = props;
   switch (entry.kind) {
     case "user":
-      return <UserBubble text={entry.text} />;
+      return (
+        <BotMessageMenu text={entry.text} itemId={entry.id} threadRef={props.threadRef}>
+          <UserBubble text={entry.text} />
+        </BotMessageMenu>
+      );
     case "inbound": {
       const sender = props.senderOf(entry.senderThreadId);
       // A thread that is no bot's, such as a helper's, keeps the plain bubble.
-      if (sender === null) return <UserBubble text={entry.text} />;
+      if (sender === null) {
+        return (
+          <BotMessageMenu text={entry.text} itemId={entry.id} threadRef={props.threadRef}>
+            <UserBubble text={entry.text} />
+          </BotMessageMenu>
+        );
+      }
       return (
-        <InboundMessage
-          sender={sender}
-          text={entry.text}
-          cwd={props.cwd}
-          onOpen={() => props.onOpenSide({ kind: "received", senderBotId: sender.id })}
-        />
+        <BotMessageMenu text={entry.text} itemId={entry.id} threadRef={props.threadRef}>
+          <InboundMessage
+            sender={sender}
+            text={entry.text}
+            cwd={props.cwd}
+            onOpen={() => props.onOpenSide({ kind: "received", senderBotId: sender.id })}
+          />
+        </BotMessageMenu>
       );
     }
     case "messaged": {
@@ -419,13 +432,15 @@ function EntryView(props: {
     }
     case "bot":
       return (
-        <BotReply
-          text={entry.text}
-          cwd={props.cwd}
-          threadRef={props.threadRef}
-          streaming={entry.streaming}
-          itemId={entry.itemId}
-        />
+        <BotMessageMenu text={entry.text} itemId={entry.itemId} threadRef={props.threadRef}>
+          <BotReply
+            text={entry.text}
+            cwd={props.cwd}
+            threadRef={props.threadRef}
+            streaming={entry.streaming}
+            itemId={entry.itemId}
+          />
+        </BotMessageMenu>
       );
     case "tools":
       return (

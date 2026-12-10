@@ -93,7 +93,7 @@ export function InboundMessage(props: {
         text={props.text}
         bubbleClassName="max-w-full min-w-0 rounded-2xl rounded-tl-md border border-border bg-message px-3.5 py-2 text-sm text-message-foreground"
         renderText={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
-        renderVideo={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
+        renderMedia={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
       />
     </div>
   );
@@ -132,7 +132,7 @@ function SideBubble(props: {
             text={message.text}
             bubbleClassName="min-w-0 max-w-full rounded-2xl rounded-bl-md bg-message px-3.5 py-2 text-sm text-message-foreground [&_pre]:max-w-full"
             renderText={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
-            renderVideo={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
+            renderMedia={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
           />
         )}
       </div>

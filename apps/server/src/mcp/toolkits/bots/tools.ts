@@ -174,7 +174,7 @@ const BotSendTool = Tool.make("t3_bot_send", {
 const BotCreateTool = Tool.make("t3_bot_create", {
   ...shared,
   description:
-    "Create a bot with its own chat, on the bot default model. In Character Mode, `character` chooses the custom, Lumi or Kai persona preset. Returns the bot id, handle, chat threadId and projectId.",
+    "Create a bot with its own chat, on the bot default model. Called from a bot whose workspace is a Second Brain project, the new bot gets its own folder at personal/projects/<that project>/<handle>/ with AGENT.md. Do not put it inside the parent bot's bot/ directory, and do not pass a work directory unless the user named a different folder. In Character Mode, `character` chooses the custom, Lumi or Kai persona preset. Returns the bot id, handle, chat threadId and projectId.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BOT_NAME)),

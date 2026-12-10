@@ -62,6 +62,10 @@
     "./voice": {
       "types": "./src/voice.ts",
       "import": "./src/voice.ts"
+    },
+    "./workDirectory": {
+      "types": "./src/workDirectory.ts",
+      "import": "./src/workDirectory.ts"
     }
   },
   "scripts": {

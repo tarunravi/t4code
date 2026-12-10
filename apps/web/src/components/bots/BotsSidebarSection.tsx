@@ -1,4 +1,5 @@
 import { BOT_COLORS } from "@t3tools/bots/look";
+import { brainProjectDirectory } from "@t3tools/bots/workDirectory";
 import { MAX_BOT_NAME } from "@t3tools/bots/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { indexBotActivity, isBotHelperThread } from "@t3tools/client-runtime/state/models";
@@ -199,18 +200,34 @@ function MainBotStar() {
 function NewBotForm(props: {
   readonly machines: readonly BotMachineChoice[];
   readonly initialError?: string | null;
+  /** When this chat is already a bot in a Second Brain project, the new bot's folder goes there. */
+  readonly suggested?: {
+    readonly environmentId: EnvironmentId;
+    readonly directory: string;
+  } | null;
   readonly onDone: (bot: BotCard | null) => void;
   readonly onFailed: (error: string) => void;
 }) {
   const gt = useGT();
   const primaryId = usePrimaryEnvironmentId();
+  const suggested = props.suggested;
+  const suggestedId =
+    suggested != null &&
+    props.machines.some((machine) => machine.environmentId === suggested.environmentId)
+      ? suggested.environmentId
+      : undefined;
   const initial =
-    primaryId !== null && props.machines.some((machine) => machine.environmentId === primaryId)
+    suggestedId ??
+    (primaryId !== null && props.machines.some((machine) => machine.environmentId === primaryId)
       ? primaryId
-      : props.machines[0]?.environmentId;
+      : props.machines[0]?.environmentId);
   const [environmentId, setEnvironmentId] = useState<EnvironmentId | undefined>(initial);
   const [name, setName] = useState("");
-  const [workDirectory, setWorkDirectory] = useState("");
+  const suggestedDirectory = (environmentId: EnvironmentId | undefined) =>
+    props.suggested != null && props.suggested.environmentId === environmentId
+      ? props.suggested.directory
+      : "";
+  const [workDirectory, setWorkDirectory] = useState(() => suggestedDirectory(initial));
   const [shape, setShape] = useState("hex");
   const [color, setColor] = useState<string>(
     () => BOT_COLORS[Math.floor(Math.random() * BOT_COLORS.length)]!.id,
@@ -262,8 +279,9 @@ function NewBotForm(props: {
         machines={props.machines}
         value={chosen ?? ""}
         onChange={(value) => {
-          setEnvironmentId(value as EnvironmentId);
-          setWorkDirectory("");
+          const next = value as EnvironmentId;
+          setEnvironmentId(next);
+          setWorkDirectory(suggestedDirectory(next));
         }}
       />
       <div className="flex items-center gap-2">
@@ -353,6 +371,46 @@ export function BotsSidebarSection(props: {
     if (bot.threadId === null) return;
     props.onOpenThread(scopeThreadRef(bot.environmentId, bot.threadId as ThreadId));
   };
+  const projects = useListedProjects();
+  const activeThread = props.activeThread;
+  const suggested =
+    activeThread === null
+      ? null
+      : (() => {
+          const thread = threads.find(
+            (item) =>
+              item.environmentId === activeThread.environmentId &&
+              item.id === activeThread.threadId,
+          );
+          if (thread?.source.managedByBotId == null) return null;
+          const project = projects.find(
+            (item) => item.environmentId === thread.environmentId && item.id === thread.projectId,
+          );
+          const directory =
+            project === undefined ? null : brainProjectDirectory(project.workspaceRoot);
+          return directory === null ? null : { environmentId: thread.environmentId, directory };
+        })();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cmd+# is a window key listener that cycles the mounted bot list
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const hash = event.key === "#" || (event.shiftKey && event.code === "Digit3");
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || !hash || event.repeat) return;
+      if (window.location.pathname === "/usage") return;
+      if (listed.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const current = listed.findIndex(
+        (bot) =>
+          activeThread?.environmentId === bot.environmentId &&
+          activeThread.threadId === bot.threadId,
+      );
+      const next = listed[(current + 1) % listed.length];
+      if (next !== undefined) openBot(next);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [listed, activeThread, openBot]);
 
   return (
     <section
@@ -399,6 +457,7 @@ export function BotsSidebarSection(props: {
       {canCreate && creating ? (
         <NewBotForm
           machines={writable}
+          suggested={suggested}
           initialError={createError}
           onFailed={(message) => {
             setCreateError(message);

@@ -8,6 +8,7 @@ const VIDEO_IMAGE =
 
 export type BotMessagePart =
   | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "image"; readonly text: string }
   | { readonly kind: "video"; readonly text: string };
 
 function videoDestination(destination: string): string {
@@ -15,19 +16,19 @@ function videoDestination(destination: string): string {
   return trimmed.startsWith("<") && trimmed.endsWith(">") ? trimmed.slice(1, -1).trim() : trimmed;
 }
 
-/** Pulls video embeds out of a bot message so they can sit beside the text, not inside it. */
+/** Pulls images and videos out of a bot message so each one is its own part, not inside the text. */
 export function partitionBotMessageMedia(source: string): readonly BotMessagePart[] {
   const parts: BotMessagePart[] = [];
   let cursor = 0;
   for (const match of source.matchAll(VIDEO_IMAGE)) {
     const destination = match[1];
-    if (destination === undefined || mediaKindFromPath(videoDestination(destination)) !== "video") {
-      continue;
-    }
+    const kind =
+      destination === undefined ? null : mediaKindFromPath(videoDestination(destination));
+    if (kind !== "image" && kind !== "video") continue;
     const start = match.index ?? 0;
     const before = source.slice(cursor, start).trim();
     if (before.length > 0) parts.push({ kind: "text", text: before });
-    parts.push({ kind: "video", text: match[0] });
+    parts.push({ kind, text: match[0] });
     cursor = start + match[0].length;
   }
   if (parts.length === 0) return [{ kind: "text", text: source }];
@@ -42,11 +43,11 @@ export function BotMessageStack(props: {
   readonly bubbleClassName: string;
   readonly textAttributes?: Record<string, string>;
   readonly renderText: (text: string) => ReactNode;
-  readonly renderVideo: (markdown: string) => ReactNode;
+  readonly renderMedia: (markdown: string) => ReactNode;
 }) {
   const parts = partitionBotMessageMedia(props.text);
-  const hasVideo = parts.some((part) => part.kind === "video");
-  if (!hasVideo) {
+  const hasMedia = parts.some((part) => part.kind !== "text");
+  if (!hasMedia) {
     return (
       <div className={props.bubbleClassName} {...props.textAttributes}>
         {props.renderText(props.text)}
@@ -63,13 +64,13 @@ export function BotMessageStack(props: {
   return (
     <div className={cn("flex min-w-0 max-w-full flex-col items-start gap-2", props.className)}>
       {parts.map((part) =>
-        part.kind === "video" ? (
-          <div key={keyFor(part)} className="max-w-full" data-bot-chat-video>
-            {props.renderVideo(part.text)}
-          </div>
-        ) : (
+        part.kind === "text" ? (
           <div key={keyFor(part)} className={props.bubbleClassName} {...props.textAttributes}>
             {props.renderText(part.text)}
+          </div>
+        ) : (
+          <div key={keyFor(part)} className="max-w-full" data-bot-chat-media={part.kind}>
+            {props.renderMedia(part.text)}
           </div>
         ),
       )}

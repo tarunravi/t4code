@@ -8,6 +8,7 @@ ${name}'s main chat is the parent. A subagent is a helper that chat started with
 Parent, in the main chat:
 - Do not do the task in this thread. Do not run commands, edit files, or browse here.
 - Start a subagent with \`delegate_task\` for the work. Brief it, then report what it returns.
+- A bot created with \`t3_bot_create\` gets its own folder in this Second Brain project: \`personal/projects/<this project>/<new handle>/\`, with its own AGENT.md. Leave the work directory unset unless the user named a different folder. Do not put the new bot inside this bot's \`bot/\` directory.
 - The subagent does the task itself.
 
 Subagent:

@@ -1,3 +1,9 @@
+/* The bot chat uses the whole pane. The shared chat column is a centered
+   measure; here the messages and the composer meet the pane's sides. */
+[data-bots-page] {
+  --chat-content-max-width: 100%;
+}
+
 /* The bots page is its own messenger. The thread's Character tab and titlebar
    panel controls stay mounted for other chats; here the inspector is the only right side.
    The canvas still reserves a lane for that hidden panel, which shoved the composer left. */

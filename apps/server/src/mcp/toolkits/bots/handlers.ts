@@ -1,6 +1,7 @@
 import { parseEmailDraft, parseStripeRefundDraft } from "@t3tools/bots/connectorActions";
 import { parseConnectorWrite, presentConnectors } from "@t3tools/bots/connectors";
 import { parseBotSettingsPatch, parseNewBotInput } from "@t3tools/bots/settings";
+import { brainProjectDirectory } from "@t3tools/bots/workDirectory";
 import { OrchestratorMcpFailure, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,6 +26,7 @@ import {
 } from "../../../bots/connectorClients.ts";
 import { presentBot } from "../../../bots/http.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import { callerLinkOrigin } from "../../linkOrigin.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -51,6 +53,19 @@ const failureCode = (reason: BotMessaging.BotMessageError["reason"]) => {
 
 const fail = (code: OrchestratorMcpFailure["code"], message: string) =>
   Effect.fail(new OrchestratorMcpFailure({ code, message }));
+
+/** The caller's Second Brain project folder, when this chat already lives in one. */
+const brainDirectoryForCaller = Effect.fn("BotsMcp.brainDirectoryForCaller")(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const threadId = scope.thread?.threadId;
+  if (threadId === undefined) return null;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const records = yield* threads.getThreadRecords(threadId, []);
+  const projects = yield* ProjectService.ProjectService;
+  const project = yield* projects.getById(records.thread.projectId);
+  if (Option.isNone(project)) return null;
+  return brainProjectDirectory(project.value.workspaceRoot);
+});
 
 const errorText = (cause: unknown) =>
   cause instanceof Error && cause.message !== "" ? cause.message : String(cause);
@@ -374,7 +389,15 @@ const handlers = {
     Effect.gen(function* () {
       const parsed = parseNewBotInput(input);
       if (!parsed.ok) return yield* fail("invalid_request", parsed.error);
-      const bot = yield* BotRuntime.createBot(parsed.input).pipe(Effect.mapError(storeFailure));
+      // A bot created from another bot's chat belongs in that Second Brain project,
+      // as its own folder. A missing project must not block creating the bot.
+      const brainDirectory =
+        parsed.input.workDirectory === undefined
+          ? yield* brainDirectoryForCaller().pipe(Effect.catchCause(() => Effect.succeed(null)))
+          : null;
+      const bot = yield* BotRuntime.createBot(
+        brainDirectory === null ? parsed.input : { ...parsed.input, workDirectory: brainDirectory },
+      ).pipe(Effect.mapError(storeFailure));
       if (bot === null) return yield* fail("invalid_request", "Too many bots share that name.");
       const [described] = yield* describeBots([bot]);
       return described ?? (yield* fail("orchestration_error", "The new bot was not found."));

@@ -17,8 +17,13 @@ describe("partitionBotMessageMedia", () => {
     ]);
   });
 
-  it("keeps a still image inside the text", () => {
-    const source = "![still](clips/malik.png)\n\nLook.";
-    expect(partitionBotMessageMedia(source)).toEqual([{ kind: "text", text: source }]);
+  it("lifts a still image out of the message so it is not inside the text", () => {
+    const source =
+      "Rowan, from that reference.\n\n![Rowan](clips/rowan.png)\n\nThe earlier one was softer.";
+    expect(partitionBotMessageMedia(source)).toEqual([
+      { kind: "text", text: "Rowan, from that reference." },
+      { kind: "image", text: "![Rowan](clips/rowan.png)" },
+      { kind: "text", text: "The earlier one was softer." },
+    ]);
   });
 });
