@@ -60,15 +60,22 @@ vi.mock("../../components/ui/AppText", () => ({
     accessibilityLabel,
     value,
     onChangeText,
+    onSubmitEditing,
   }: {
     accessibilityLabel: string;
     value: string;
     onChangeText: (value: string) => void;
+    onSubmitEditing?: (event: { nativeEvent: { text: string } }) => void;
   }) => (
     <input
       aria-label={accessibilityLabel}
       value={value}
       onChange={(event) => onChangeText(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          onSubmitEditing?.({ nativeEvent: { text: event.currentTarget.value } });
+        }
+      }}
     />
   ),
 }));
@@ -118,10 +125,10 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
     harness.pendingConnectionError = message;
   },
   useRemoteConnections: () => ({
-    connectionPairingUrl: "",
+    connectionPairingDraft: null,
     connectedEnvironments: [],
     pairingConnectionError: harness.pendingConnectionError,
-    onChangeConnectionPairingUrl: vi.fn(),
+    onChangeConnectionPairingDraft: vi.fn(),
     onConnectPress: harness.connectPress,
     onSetEnvironmentEnabled: vi.fn(),
     onRemoveEnvironmentPress: vi.fn(),
@@ -130,10 +137,31 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
 
-it("splits a pasted pairing link and preserves the code during address edits", () => {
+function setInputValue(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+}
+
+it("does not show another feature's error as a pairing failure", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("__DEV__", false);
+  harness.pendingConnectionError = "Could not send the message.";
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
+
+  expect(container.textContent).not.toContain("Could not send the message.");
+  expect(container.textContent).toContain("For machines on your local network or tailnet.");
+
+  act(() => root.unmount());
+  // Leaving the form must not wipe an error that belongs to another screen.
+  expect(harness.pendingConnectionError).toBe("Could not send the message.");
+});
+
+it("splits a pasted pairing link and submits the edited address and code", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("__DEV__", false);
   harness.pendingConnectionError = null;
+  harness.connectPress.mockReset().mockResolvedValue({ ok: false, error: null });
   const container = document.createElement("div");
   const root = createRoot(container);
 
@@ -143,10 +171,7 @@ it("splits a pasted pairing link and preserves the code during address edits", (
     const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]')!;
     const enter = (input: HTMLInputElement, value: string) => {
       act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-          input,
-          value,
-        );
+        setInputValue(input, value);
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
     };
@@ -162,7 +187,52 @@ it("splits a pasted pairing link and preserves the code during address edits", (
       expect(address.value).toBe(value);
       expect(code.value).toBe("replacement-code");
     }
+    await act(async () => container.querySelector("button")!.click());
+    expect(harness.connectPress).toHaveBeenCalledExactlyOnceWith({
+      host: "http://100.82.53.92:3773/",
+      pairingCode: "replacement-code",
+    });
   } finally {
     act(() => root.unmount());
   }
 });
+
+it.each(["header", "keyboard"])(
+  "submits the latest pasted pairing code from the %s",
+  async (via) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("__DEV__", false);
+    harness.connectPress.mockReset().mockResolvedValue({ ok: false, error: null });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    try {
+      act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
+      const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
+      const code = container.querySelector<HTMLInputElement>('input[aria-label="Code"]')!;
+      const pairingCode = "fresh+code%2F&=#";
+      act(() => {
+        setInputValue(address, "100.82.53.91:3773");
+        address.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      await act(async () => {
+        setInputValue(code, pairingCode);
+        if (via === "header") {
+          code.dispatchEvent(new Event("input", { bubbles: true }));
+          container.querySelector("button")!.click();
+        } else {
+          code.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        }
+      });
+
+      expect(harness.connectPress).toHaveBeenCalledExactlyOnceWith({
+        host: "http://100.82.53.91:3773",
+        pairingCode,
+      });
+      expect(code.value).toBe(pairingCode);
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);

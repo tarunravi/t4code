@@ -28,6 +28,7 @@ import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
+import { threadRowShowsAccountBadge } from "./thread-provider-instance";
 import { environmentThreadDetails } from "../../state/threads";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { useEnvironments } from "../../state/environments";
@@ -234,7 +235,10 @@ function HandoffEndpoint(props: {
     model?.name ??
     props.model ??
     (provider ? resolveProviderInstanceDisplayName(provider) : props.instanceId);
-  const showBadge = provider !== undefined && shouldShowInstanceBadge(provider, props.providers);
+  const showBadge =
+    provider !== undefined &&
+    threadRowShowsAccountBadge(provider.driver) &&
+    shouldShowInstanceBadge(provider, props.providers);
   return (
     <Pressable
       accessibilityRole="button"

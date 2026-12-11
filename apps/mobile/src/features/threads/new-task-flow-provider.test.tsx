@@ -7,6 +7,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -479,7 +480,13 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     ...selection,
     options: [{ id: "reasoningEffort", value: "low" }],
   });
-  act(() => screen.current.setSelectedModelKey("codex:test-model", options));
+  act(() =>
+    screen.current.setSelectedModel(
+      { instanceId: ProviderInstanceId.make("codex"), model: "test-model" },
+      false,
+      options,
+    ),
+  );
   expect(screen.snapshot(screen.current.draftKey).modelSelection).toEqual({
     ...selection,
     options,

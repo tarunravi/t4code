@@ -357,17 +357,9 @@ export function ChatMarkdownVideo(props: {
       unavailableDetail={props.unavailableDetail}
       label={props.alt}
       originalUrl={props.originalUrl}
-      style={props.style}
       copyMarkdown={props.copyMarkdown}
-      className={cn(
-        CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME,
-        CHAT_MARKDOWN_MEDIA_MAX_WIDTH_CLASS_NAME,
-        "w-full",
-      )}
-      videoClassName={cn(
-        CHAT_MARKDOWN_MEDIA_BOUNDS_CLASS_NAME,
-        CHAT_MARKDOWN_MEDIA_FRAME_CLASS_NAME,
-      )}
+      presentation="poster"
+      className={cn(CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME, "w-auto max-w-full overflow-hidden")}
       onRetry={props.onRetry}
       actionsSource={props.actionsSource}
     />

@@ -484,6 +484,10 @@
       "types": "./src/usageLimits.ts",
       "import": "./src/usageLimits.ts"
     },
+    "./accountPooling": {
+      "types": "./src/accountPooling.ts",
+      "import": "./src/accountPooling.ts"
+    },
     "./desktopAppControl": {
       "types": "./src/desktopAppControl.ts",
       "import": "./src/desktopAppControl.ts"
@@ -563,6 +567,10 @@
     "./codexAuthCallback": {
       "types": "./src/codexAuthCallback.ts",
       "import": "./src/codexAuthCallback.ts"
+    },
+    "./gmailAuthCallback": {
+      "types": "./src/gmailAuthCallback.ts",
+      "import": "./src/gmailAuthCallback.ts"
     },
     "./codexAuthHandoff": {
       "types": "./src/codexAuthHandoff.ts",

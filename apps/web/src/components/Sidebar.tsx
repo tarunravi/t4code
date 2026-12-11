@@ -258,6 +258,8 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { BotsSidebarSection, SidebarThreadsHeader } from "./bots/BotsSidebarSection";
+import { useBotRegistry } from "./bots/botRegistry";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -403,6 +405,7 @@ const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
 const REVEAL_ROW_CLASS_NAME =
   "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
+const THREADS_SECTION_EXPANDED_KEY = "t3code:sidebar:threads-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
 
@@ -969,6 +972,14 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+  // With bots above, the thread list gets its own collapsible "Threads" header.
+  const hasBots = useBotRegistry().length > 0;
+  const [threadsSectionExpanded, setThreadsSectionExpanded] = useLocalStorage(
+    THREADS_SECTION_EXPANDED_KEY,
+    true,
+    Schema.Boolean,
+  );
+  const threadListShown = !hasBots || threadsSectionExpanded;
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -1171,6 +1182,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   });
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
+  // Bot threads open from the Bots section only, so no grouping, reveal or search lists them.
   const threads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
@@ -3534,6 +3546,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <BotsSidebarSection
+              activeThread={routeThreadRef}
+              onOpenThread={(ref) => void navigateToThread(ref)}
+            />
           </SidebarGroup>
         }
       >
@@ -3622,8 +3638,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </p>
             )
           ) : null}
+          {hasBots && !isSearchingThreads ? (
+            <SidebarThreadsHeader
+              count={
+                pinnedThreads.length +
+                activeThreads.length +
+                workingThreads.length +
+                snoozedThreads.length +
+                settledCount
+              }
+              expanded={threadsSectionExpanded}
+              onToggle={() => setThreadsSectionExpanded(!threadsSectionExpanded)}
+            />
+          ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {threadListShown && showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -3663,7 +3692,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {!isSearchingThreads ? (
+          {threadListShown && !isSearchingThreads ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}

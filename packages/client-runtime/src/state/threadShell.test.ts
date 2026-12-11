@@ -1,4 +1,6 @@
 import {
+  BotId,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
   RunId,
@@ -15,7 +17,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
-import { presentThreadShell } from "./models.ts";
+import { botModelDefaultsKey, indexBotActivity, presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
@@ -26,6 +28,239 @@ import { childThreadInputsTitle, createEnvironmentThreadShellAtoms } from "./thr
 const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
+
+it("invalidates bot model data for default selections but not unrelated settings", () => {
+  const defaults = DEFAULT_SERVER_SETTINGS;
+  const selection = v2ThreadShell.modelSelection;
+  const key = botModelDefaultsKey(defaults);
+  expect(botModelDefaultsKey({ ...defaults, defaultModelSelection: selection })).not.toBe(key);
+  expect(botModelDefaultsKey({ ...defaults, fallbackModelSelection: selection })).not.toBe(key);
+  expect(
+    botModelDefaultsKey({
+      ...defaults,
+      bots: { ...defaults.bots, parentModelSelection: selection },
+    }),
+  ).not.toBe(key);
+  expect(botModelDefaultsKey({ ...defaults, hideTaggedThreads: !defaults.hideTaggedThreads })).toBe(
+    key,
+  );
+});
+
+describe("bot activity from quiet thread shells", () => {
+  const parent = { ...v2ThreadShell, id: ThreadId.make("bot-main:kai") };
+  const helper = {
+    ...v2ThreadShell,
+    id: ThreadId.make("review"),
+    projectId: otherProjectId,
+    title: "Subagent: Review",
+    titleRenamed: true,
+    latestRunId: RunId.make("review-run"),
+    status: "queued" as const,
+    lineage: {
+      rootThreadId: parent.id,
+      parentThreadId: parent.id,
+      relationshipToParent: "subagent" as const,
+    },
+  };
+
+  it("merges the pending roster with live child shells, without displaying the task description", () => {
+    const waitingForShell = ThreadId.make("waiting-for-shell");
+    const parentWithTasks = presentThreadShell(environmentId, {
+      ...parent,
+      pendingBackgroundTasks: [
+        { taskId: "review-task", kind: "subagent" },
+        { taskId: "review-task", kind: "subagent", childThreadId: helper.id },
+        { taskId: "review-alias", kind: "subagent", childThreadId: helper.id },
+        { taskId: "unlinked", kind: "subagent", description: "A private task prompt" },
+        { taskId: "linked", kind: "subagent", childThreadId: waitingForShell },
+        { taskId: "dev-server", kind: "command" },
+      ],
+    });
+    const localHelper = presentThreadShell(environmentId, helper);
+    const otherEnvironmentHelper = presentThreadShell(remoteEnvironmentId, helper);
+    const activity = indexBotActivity([
+      parentWithTasks,
+      localHelper,
+      otherEnvironmentHelper,
+    ]).forBot(environmentId, "kai", parent.id);
+    expect(activity.working).toBe(true);
+    expect(activity.helpers).toHaveLength(3);
+    expect(activity.helpers[0]).toMatchObject({
+      title: "Review",
+      threadRef: { environmentId, threadId: helper.id },
+      needsAttention: false,
+    });
+    expect(activity.helpers[1]).toMatchObject({
+      title: null,
+      threadRef: null,
+    });
+    expect(activity.helpers[2]?.threadRef).toEqual({ environmentId, threadId: waitingForShell });
+  });
+
+  it("uses live roster references for runless native helpers and ignores generated titles", () => {
+    const child = presentThreadShell(environmentId, {
+      ...helper,
+      status: "idle",
+      latestRunId: null,
+      title: "Private delegated prompt",
+      titleRenamed: false,
+    });
+    const activityFor = (activeSubagents: OrchestrationV2ThreadShell["activeSubagents"]) =>
+      indexBotActivity([
+        presentThreadShell(environmentId, {
+          ...parent,
+          status: "running",
+          activeSubagents,
+          pendingBackgroundTasks: [],
+        }),
+        child,
+      ]).forBot(environmentId, "kai", parent.id);
+
+    const active = activityFor([
+      { taskId: "native", childThreadId: child.id },
+      { taskId: "alias", remoteChild: { environmentId, threadId: child.id } },
+    ]);
+    expect(active.working).toBe(true);
+    expect(active.helpers).toEqual([
+      {
+        key: JSON.stringify([environmentId, child.id]),
+        threadRef: { environmentId, threadId: child.id },
+        title: null,
+        needsAttention: false,
+      },
+    ]);
+    expect(activityFor([]).helpers).toEqual([]);
+  });
+
+  it("includes delegated work that needs attention and drops terminal, forked or archived children", () => {
+    const show = (
+      children: ReadonlyArray<ReturnType<typeof presentThreadShell>>,
+      pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"] = [],
+    ) =>
+      indexBotActivity([
+        presentThreadShell(environmentId, { ...parent, pendingBackgroundTasks }),
+        ...children,
+      ]).forBot(environmentId, "kai", parent.id);
+    const ignored = [
+      presentThreadShell(environmentId, { ...helper, status: "completed" }),
+      presentThreadShell(environmentId, {
+        ...helper,
+        id: ThreadId.make("failed"),
+        status: "failed",
+      }),
+      presentThreadShell(environmentId, {
+        ...helper,
+        id: ThreadId.make("archived"),
+        archivedAt: v2Now,
+      }),
+      presentThreadShell(environmentId, {
+        ...helper,
+        id: ThreadId.make("fork"),
+        lineage: { ...helper.lineage, relationshipToParent: "fork" },
+      }),
+    ];
+    expect(show(ignored)).toMatchObject({ working: false, helpers: [] });
+
+    const remote = presentThreadShell(remoteEnvironmentId, {
+      ...helper,
+      id: ThreadId.make("remote-review"),
+      title: "Second review",
+      lineage: v2ThreadShell.lineage,
+      delegatedFrom: { environmentId, threadId: parent.id, title: parent.title },
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("question"),
+        kind: "user_input",
+        createdAt: v2Now,
+      },
+    });
+    const local = presentThreadShell(environmentId, { ...helper, status: "running" });
+    const { working, helpers } = show(
+      [...ignored.slice(1), local, remote],
+      [
+        {
+          taskId: "remote-task",
+          kind: "subagent",
+          remoteChild: { environmentId: remoteEnvironmentId, threadId: remote.id },
+        },
+      ],
+    );
+    expect(working).toBe(true);
+    expect(helpers.map(({ title, needsAttention }) => [title, needsAttention])).toEqual([
+      ["Second review", true],
+      ["Review", false],
+    ]);
+    expect(helpers[0]?.threadRef).toEqual({
+      environmentId: remoteEnvironmentId,
+      threadId: remote.id,
+    });
+  });
+
+  it("does not keep a completed helper only for a stale user-input mark", () => {
+    const completedInput = presentThreadShell(environmentId, {
+      ...helper,
+      status: "completed",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("stale-question"),
+        kind: "user_input",
+        createdAt: v2Now,
+      },
+    });
+    const activity = indexBotActivity([
+      presentThreadShell(environmentId, parent),
+      completedInput,
+    ]).forBot(environmentId, "kai", parent.id);
+    expect(activity.working).toBe(false);
+    expect(activity.helpers).toEqual([]);
+
+    const completedApproval = presentThreadShell(environmentId, {
+      ...helper,
+      status: "completed",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("pending-approval"),
+        kind: "command",
+        createdAt: v2Now,
+      },
+    });
+    const attention = indexBotActivity([
+      presentThreadShell(environmentId, parent),
+      completedApproval,
+    ]).forBot(environmentId, "kai", parent.id);
+    expect(attention.helpers).toHaveLength(1);
+    expect(attention.helpers[0]?.needsAttention).toBe(true);
+  });
+
+  it("does not treat helper threads as bot parents or owned preview threads", () => {
+    const botId = BotId.make("kai");
+    const ownedParent = presentThreadShell(environmentId, {
+      ...parent,
+      managedByBotId: botId,
+    });
+    const ownedHelper = presentThreadShell(environmentId, {
+      ...helper,
+      managedByBotId: botId,
+      status: "running",
+    });
+    const grandchild = presentThreadShell(environmentId, {
+      ...helper,
+      id: ThreadId.make("grandchild-review"),
+      title: "Grandchild review",
+      status: "running",
+      lineage: {
+        rootThreadId: parent.id,
+        parentThreadId: helper.id,
+        relationshipToParent: "subagent",
+      },
+    });
+    const activity = indexBotActivity([ownedParent, ownedHelper, grandchild]).forBot(
+      environmentId,
+      "kai",
+      parent.id,
+    );
+    expect(activity.ownedThreads.map((thread) => thread.id)).toEqual([parent.id]);
+    expect(activity.helpers).toHaveLength(1);
+    expect(activity.helpers[0]?.threadRef).toEqual({ environmentId, threadId: helper.id });
+  });
+});
 
 function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
   const connectionPhaseAtom = Atom.family((_environmentId: EnvironmentId) =>

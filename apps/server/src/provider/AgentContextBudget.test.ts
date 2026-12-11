@@ -8,10 +8,15 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { AssetSigner } from "../assets/AssetSigner.ts";
+import { BotMemory } from "../bots/BotMemory.ts";
+import { BotStore } from "../bots/BotStore.ts";
+import { BotComputerService } from "../bots/computer/BotComputerService.ts";
+import { BotTurnContext } from "../bots/BotTurnContext.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { DeviceService } from "../device/DeviceService.ts";
@@ -68,12 +73,17 @@ import budget from "./agentContextBudget.json" with { type: "json" };
 const toolHandlerServices = Layer.mergeAll(
   Layer.mock(AnalyticsService)({}),
   Layer.mock(AssetSigner)({}),
+  Layer.mock(BotMemory)({}),
+  Layer.mock(BotComputerService)({}),
+  Layer.mock(BotStore)({ listComputers: () => Effect.succeed([]) }),
+  Layer.mock(BotTurnContext)({}),
   Layer.mock(DeviceService)({}),
   Layer.mock(DocumentText)({}),
   Layer.mock(EnvironmentThemeService)({}),
   Layer.mock(GitVcsDriver)({}),
   Layer.mock(GitWorkflowService)({}),
   Layer.mock(HostResources)({}),
+  FetchHttpClient.layer,
   Layer.mock(McpSignIn)({}),
   Layer.mock(TaskFolders)({}),
   Layer.mock(WorkspaceFolders)({}),
@@ -179,9 +189,11 @@ it.effect("agent context matches the committed budget", () =>
             // No agent in a thread is offered these, so they cost no agent any context.
             .filter(({ annotations }) => {
               const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+              // Only a bot's own thread is offered botThreadsOnly tools; other agents pay nothing.
               return (
                 enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                enabledWhen !== McpInvocationContext.linkedCallersOnly
+                enabledWhen !== McpInvocationContext.linkedCallersOnly &&
+                enabledWhen !== McpInvocationContext.botThreadsOnly
               );
             })
             .map(({ tool }) => ({

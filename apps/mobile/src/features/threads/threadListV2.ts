@@ -17,6 +17,7 @@ import {
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { threadRowShowsAccountBadge } from "./thread-provider-instance";
 import { resolveThreadProviderStack } from "@t3tools/client-runtime/state/models";
 import {
   filterSearchableThreads,
@@ -83,7 +84,18 @@ export function resolveThreadListV2ProviderStack(
     return provider === undefined ? [] : [provider];
   });
   const currentInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-  return stack.at(-1)?.instanceId === currentInstanceId ? stack : [];
+  if (stack.at(-1)?.instanceId !== currentInstanceId) return [];
+  const seenPooled = new Set<string>();
+  const collapsed: ThreadListProvider[] = [];
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    const entry = stack[i]!;
+    if (!threadRowShowsAccountBadge(entry.driver)) {
+      if (seenPooled.has(entry.driver)) continue;
+      seenPooled.add(entry.driver);
+    }
+    collapsed.push(entry);
+  }
+  return collapsed.reverse();
 }
 
 export type ThreadListV2Status = ThreadListStatus;

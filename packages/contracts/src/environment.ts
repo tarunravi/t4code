@@ -150,6 +150,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Boolean),
   usageModelAliases: Schema.optionalKey(Schema.Boolean),
+  /** Honors `antigravityModelAccounts`; older servers drop the patch and never route models. */
+  antigravityModelAccounts: Schema.optionalKey(Schema.Boolean),
+  /** Honors `modelAccounts`: per-model account pins, and threads sticking to one account. */
+  modelAccounts: Schema.optionalKey(Schema.Boolean),
+  /** Honors `accountPools` and pins Codex models; older servers drop the patch. */
+  accountPools: Schema.optionalKey(Schema.Boolean),
   threadPinning: Schema.optionalKey(Schema.Boolean),
   threadPinReorder: Schema.optionalKey(Schema.Boolean),
   threadActiveReorder: Schema.optionalKey(Schema.Boolean),
@@ -217,6 +223,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkClientPairing: Schema.optionalKey(Schema.Boolean),
   /** The same route also mints a pairing code for a link from another environment. */
   linkPairingForLink: Schema.optionalKey(Schema.Boolean),
+  /** A full-access link can import one distributed provider credential through the narrow peer-link route. */
+  providerCredentialImport: Schema.optionalKey(Schema.Boolean),
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as
       `resultRun`, never a run another send started or its restart. */
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),

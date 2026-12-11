@@ -1,0 +1,202 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId } from "@t3tools/contracts";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
+import { AudioLines } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { SidebarInset } from "~/components/ui/sidebar";
+import { cn } from "~/lib/utils";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { useQuietThreadShells } from "~/state/entities";
+
+import ChatView from "../ChatView";
+import { BotInspector } from "./BotInspector.tsx";
+import { BotMascot } from "./BotMascot.tsx";
+import { BotPageChromeProvider } from "./botPageChrome.tsx";
+import { setVoiceMode } from "./botViewStore.ts";
+import { botIsWorking, botPreview, mainFirst } from "./botSidebar.logic.ts";
+import { resolveOpenBot, useBotRegistry, type BotCard } from "./botRegistry.ts";
+import { BotComputerFrame } from "./computer/BotComputerFrame.tsx";
+import { computerAwake } from "./computer/botComputerClient.ts";
+import "./BotsPage.css";
+
+/** The black voice control on the right of the floating composer. */
+function BotPageVoiceButton() {
+  const gt = useGT();
+  return (
+    <button
+      type="button"
+      data-bot-page-voice
+      aria-label={gt`Voice`}
+      className="flex size-8 items-center justify-center rounded-full bg-black text-white"
+      onClick={() => setVoiceMode(true)}
+    >
+      <AudioLines aria-hidden className="size-4" />
+    </button>
+  );
+}
+
+/** A bot's own page: a rail of marks, that bot's thread, and its computer. */
+export function BotsPage() {
+  const gt = useGT();
+  const search = useSearch({ from: "/_chat/bots" });
+  const navigate = useNavigate();
+  const bots = mainFirst(useBotRegistry());
+  const threads = useQuietThreadShells(false, true);
+  const selected = resolveOpenBot(bots, search);
+  const [drawer, setDrawer] = useState(false);
+  const [computer, setComputer] = useState(false);
+  const threadRef = selected?.threadId
+    ? scopeThreadRef(selected.environmentId, ThreadId.make(selected.threadId))
+    : null;
+
+  const openBot = (bot: BotCard) => {
+    setDrawer(false);
+    setComputer(bot.computer?.pendingTakeover === true);
+    void navigate({
+      to: "/bots",
+      search: { bot: bot.handle, environment: bot.environmentId },
+      replace: true,
+    });
+  };
+
+  // ChatView opens the Character tab for a bot thread. This page's right side is the
+  // inspector, and only after the header mark is clicked.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the thread right panel closed while this page is mounted
+  useEffect(() => {
+    if (threadRef === null) return;
+    const ref = threadRef;
+    const shut = () => {
+      const panels = useRightPanelStore.getState();
+      const current = selectThreadRightPanelState(panels.byThreadKey, ref);
+      if (current.maximized === true) panels.setMaximized(ref, false);
+      if (current.isOpen) panels.close(ref);
+    };
+    shut();
+    return useRightPanelStore.subscribe(shut);
+  }, [threadRef]);
+
+  return (
+    <SidebarInset className="relative h-dvh min-h-0 overflow-hidden">
+      <div data-bots-page className="flex min-h-0 flex-1 bg-background">
+        <div className="flex min-h-0 flex-1">
+          <nav
+            aria-label={gt`Bots`}
+            data-bot-rail
+            className="relative z-20 flex w-[72px] shrink-0 flex-col items-center gap-3 overflow-visible border-r border-black/6 py-3"
+          >
+            {bots.length === 0 ? (
+              <p className="px-2 text-center text-xs text-muted-foreground">
+                <T>No bots yet</T>
+              </p>
+            ) : (
+              bots.map((bot) => {
+                const ownThreads = threads.filter(
+                  (thread) => thread.environmentId === bot.environmentId,
+                );
+                const working = botIsWorking(ownThreads, bot.id);
+                const current =
+                  bot.handle === selected?.handle && bot.environmentId === selected?.environmentId;
+                const preview = botPreview(ownThreads, bot.id);
+                return (
+                  <div
+                    key={`${bot.environmentId}:${bot.id}`}
+                    className="group relative"
+                    data-bot-environment={bot.environmentId}
+                  >
+                    <button
+                      type="button"
+                      aria-current={current ? "page" : undefined}
+                      aria-label={bot.name}
+                      data-bot-rail-mark
+                      className={cn(
+                        "relative flex size-11 items-center justify-center overflow-hidden rounded-full",
+                        current && "ring-2 ring-black",
+                      )}
+                      onClick={() => openBot(bot)}
+                    >
+                      <BotMascot
+                        shape={bot.shape}
+                        color={bot.color}
+                        size={44}
+                        working={working}
+                        disc
+                      />
+                      {bot.computer?.pendingTakeover ? (
+                        <span
+                          aria-hidden
+                          className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-warning"
+                        />
+                      ) : computerAwake(bot.computer) ? (
+                        <span
+                          aria-hidden
+                          className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-success"
+                        />
+                      ) : null}
+                    </button>
+                    <div
+                      data-bot-rail-card
+                      className="pointer-events-none absolute top-1/2 left-full z-20 ml-2 hidden w-52 -translate-y-1/2 rounded-xl border border-black/8 p-2.5 text-left group-hover:block group-focus-within:block"
+                    >
+                      <p className="flex items-center gap-2 text-sm font-medium">
+                        <BotMascot shape={bot.shape} color={bot.color} size={16} disc />
+                        <span className="truncate">{bot.name}</span>
+                      </p>
+                      {preview === null ? null : (
+                        <p className="mt-0.5 line-clamp-2 text-xs leading-snug text-muted-foreground">
+                          {preview}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </nav>
+          <div className="flex min-h-0 min-w-0 flex-1">
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+              {selected === null ? (
+                <p className="m-auto text-sm text-muted-foreground">
+                  {bots.length === 0 ? <T>No bots yet</T> : <T>Choose a bot</T>}
+                </p>
+              ) : threadRef === null ? (
+                <p className="m-auto text-sm text-muted-foreground">
+                  <T>This bot has no thread yet.</T>
+                </p>
+              ) : (
+                <BotPageChromeProvider openDrawer={() => setDrawer(true)}>
+                  <ChatView
+                    key={`${threadRef.environmentId}:${threadRef.threadId}`}
+                    environmentId={threadRef.environmentId}
+                    threadId={threadRef.threadId}
+                    routeKind="server"
+                    reserveTitleBarControlInset={false}
+                  />
+                </BotPageChromeProvider>
+              )}
+              {selected !== null && threadRef !== null ? <BotPageVoiceButton /> : null}
+            </div>
+            {drawer && selected !== null ? (
+              <BotInspector
+                key={`${selected.environmentId}:${selected.handle}`}
+                bot={selected}
+                onClose={() => setDrawer(false)}
+                onOpenComputer={() => setComputer(true)}
+              />
+            ) : null}
+          </div>
+        </div>
+      </div>
+      {computer && selected !== null ? (
+        <BotComputerFrame
+          key={`${selected.environmentId}:${selected.handle}`}
+          handle={selected.handle}
+          threadId={selected.threadId}
+          environmentId={selected.environmentId}
+          onClose={() => setComputer(false)}
+        />
+      ) : null}
+    </SidebarInset>
+  );
+}

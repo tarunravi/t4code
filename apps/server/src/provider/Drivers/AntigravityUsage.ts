@@ -185,6 +185,7 @@ const make = Effect.gen(function* () {
       readonly existingDirs: ReadonlySet<string>;
     },
     markRefreshing: boolean,
+    dirInstances: ReadonlyMap<string, ProviderInstanceId>,
   ): ProviderUsageScan[] => {
     const scanned: ProviderUsageScan[] = [];
     for (const dir of dirs) {
@@ -196,8 +197,10 @@ const make = Effect.gen(function* () {
         !exists && !failed ? null : result.files.filter((file) => file.root === dir);
       const hasRecords =
         filesForDir !== null && filesForDir.some((file) => file.records.length > 0);
+      const instanceId = dirInstances.get(dir);
       scanned.push({
         dir,
+        ...(instanceId === undefined ? {} : { instanceId }),
         files: filesForDir,
         status: failed ? "partial" : "ok",
         ...(failed ? { message: "Some Antigravity history could not be read." } : {}),
@@ -218,9 +221,13 @@ const make = Effect.gen(function* () {
     if (instances.length === 0) return [];
     yield* ensureLoaded;
     const roots: Array<string> = [];
+    // Each profile is one instance's Google account; history on shared roots names no account.
+    const rootInstances = new Map<string, ProviderInstanceId>();
     for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
     for (const { instanceId } of instances) {
-      roots.push(path.join(yield* profileDirectory(instanceId), "antigravity-acp"));
+      const root = path.join(yield* profileDirectory(instanceId), "antigravity-acp");
+      roots.push(root);
+      rootInstances.set(root, instanceId);
     }
     const unreadProfiles = new Set<string>();
     for (const instanceId of unreadInstanceIds)
@@ -235,6 +242,7 @@ const make = Effect.gen(function* () {
       if (!unreadProfiles.has(profileDir)) roots.push(path.join(profileDir, "antigravity-acp"));
     }
     const conversationDirs = new Set<string>();
+    const dirInstances = new Map<string, ProviderInstanceId>();
     for (const root of roots) {
       const resolvedRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
       const nested = path.join(resolvedRoot, "conversations");
@@ -243,7 +251,10 @@ const make = Effect.gen(function* () {
         .pipe(Effect.catchCause(() => Effect.succeed(false))))
         ? nested
         : resolvedRoot;
-      conversationDirs.add(yield* fileSystem.realPath(dir).pipe(Effect.orElseSucceed(() => dir)));
+      const conversationDir = yield* fileSystem.realPath(dir).pipe(Effect.orElseSucceed(() => dir));
+      conversationDirs.add(conversationDir);
+      const instanceId = rootInstances.get(root);
+      if (instanceId !== undefined) dirInstances.set(conversationDir, instanceId);
     }
     const dirs = [...conversationDirs];
     const rootsKey = dirs.join("\0");
@@ -253,7 +264,7 @@ const make = Effect.gen(function* () {
         Effect.provideService(Path.Path, path),
       );
       if (cachedResult.files.some((file) => file.records.length > 0)) {
-        return buildScanned(dirs, cachedResult, true);
+        return buildScanned(dirs, cachedResult, true, dirInstances);
       }
     }
 
@@ -268,7 +279,7 @@ const make = Effect.gen(function* () {
       const cachedResult = yield* readAntigravityUsageFromCache(dirs, windowStartMs, cache).pipe(
         Effect.provideService(Path.Path, path),
       );
-      return buildScanned(dirs, cachedResult, false);
+      return buildScanned(dirs, cachedResult, false, dirInstances);
     }
 
     return yield* scanLock.withPermit(
@@ -286,7 +297,7 @@ const make = Effect.gen(function* () {
             windowStartMs,
             cache,
           ).pipe(Effect.provideService(Path.Path, path));
-          return buildScanned(dirs, cachedResult, false);
+          return buildScanned(dirs, cachedResult, false, dirInstances);
         }
         const result = yield* readAntigravityUsage(dirs, windowStartMs, cache).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -295,7 +306,7 @@ const make = Effect.gen(function* () {
         // Never mark a partial scan fresh; a transient DB lock must retry on the next read.
         cache.lastScannedAtMs = result.errors.length === 0 ? yield* Clock.currentTimeMillis : 0;
         if (cache.dirty) yield* schedulePersist;
-        return buildScanned(dirs, result, false);
+        return buildScanned(dirs, result, false, dirInstances);
       }),
     );
   });

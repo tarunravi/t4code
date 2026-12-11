@@ -44,6 +44,8 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { BotModelSettings, DEFAULT_BOT_MODEL_SETTINGS } from "./botSettings.ts";
+import { SparkCollectorTarget } from "./sparkCollector.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
@@ -58,6 +60,7 @@ import {
   PreviewZoomFactor,
 } from "./preview.ts";
 import {
+  defaultInstanceIdForDriver,
   ProviderInstanceConfig,
   ProviderInstanceId,
   ProviderDriverKind,
@@ -1526,6 +1529,10 @@ export const ServerSettings = Schema.Struct({
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Model defaults for bots: parent model, fallback chain, and the subagent allow-list. */
+  bots: BotModelSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_MODEL_SETTINGS)),
+  ),
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
@@ -1631,6 +1638,10 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Empty uses the machine's name. */
   environmentName: EnvironmentName.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** SSH target (`user@host`) for the Spark dashboard. Empty until someone sets it. */
+  sparkCollector: SparkCollectorTarget.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** First-run already asked for the Spark collector, even when it was left empty. */
+  sparkCollectorPrompted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Null inherits t3.json, then local; omit it on the wire for older clients requiring a literal. */
   defaultThreadEnvMode: OmittedWhenNull(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.Boolean.pipe(
@@ -1697,6 +1708,18 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
   textGenerators: Schema.Record(ProviderInstanceId, TextGeneratorConfig).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /**
+   * Per driver, a model slug to the one instance (account) that bills it. A model without an entry
+   * bills from all of the driver's accounts: each thread sticks to one, chosen by headroom.
+   */
+  modelAccounts: Schema.Record(
+    ProviderDriverKind,
+    Schema.Record(TrimmedNonEmptyString, ProviderInstanceId),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** Per driver, whether its accounts pool; a driver without an entry keeps its default. */
+  accountPools: Schema.Record(ProviderDriverKind, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
@@ -2019,6 +2042,119 @@ export const resolveProjectProviderInstanceEnabled = (
     : isUnconfiguredDefaultInstanceEnabled(instanceId);
 };
 
+/**
+ * Drivers whose instances are accounts of one service, so any of them can bill a model and a
+ * model can be pinned to one. Whether new threads also pool across them is `accountPools`.
+ */
+export const MULTI_ACCOUNT_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
+  ["antigravity", "cursor", "codex"].map((driver) => ProviderDriverKind.make(driver)),
+);
+
+/** Drivers whose accounts pool only when `accountPools` turns them on. */
+const OPT_IN_POOL_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
+  ["codex"].map((driver) => ProviderDriverKind.make(driver)),
+);
+
+/** Whether a multi-account driver pools when `accountPools` has no entry for it. */
+export const accountPoolDefault = (driver: ProviderDriverKind): boolean =>
+  MULTI_ACCOUNT_DRIVERS.has(driver) && !OPT_IN_POOL_DRIVERS.has(driver);
+
+/**
+ * Whether new threads of a driver are placed across its accounts and may fail over between them:
+ * its `accountPools` entry, else its default. Pins apply either way.
+ */
+export const isAccountPoolEnabled = (
+  settings: Partial<Pick<ServerSettings, "accountPools">>,
+  driver: ProviderDriverKind,
+): boolean => {
+  if (!MULTI_ACCOUNT_DRIVERS.has(driver)) return false;
+  const pools = settings.accountPools ?? {};
+  return (Object.hasOwn(pools, driver) ? pools[driver] : undefined) ?? accountPoolDefault(driver);
+};
+
+const configuredInstance = (
+  settings: Pick<ServerSettings, "providerInstances">,
+  instanceId: ProviderInstanceId,
+) =>
+  Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
+
+/** The multi-account driver an instance belongs to; an unconfigured default instance counts. */
+export const multiAccountDriverOf = (
+  settings: Pick<ServerSettings, "providerInstances">,
+  instanceId: ProviderInstanceId,
+): ProviderDriverKind | undefined => {
+  const driver =
+    configuredInstance(settings, instanceId)?.driver ??
+    [...MULTI_ACCOUNT_DRIVERS].find((kind) => defaultInstanceIdForDriver(kind) === instanceId);
+  return driver !== undefined && MULTI_ACCOUNT_DRIVERS.has(driver) ? driver : undefined;
+};
+
+/**
+ * The account a model is pinned to, or undefined when it bills from all accounts. A pin counts
+ * only while its target is a configured instance of the driver that is enabled (for the project,
+ * when given); a pin to a removed or disabled account falls back to all accounts.
+ */
+export const modelAccountRoute = (
+  settings: Pick<
+    ServerSettings,
+    "providerInstances" | "projectSettingsOverrides" | "modelAccounts"
+  >,
+  driver: ProviderDriverKind,
+  model: string,
+  projectId: ProjectId | null = null,
+): ProviderInstanceId | undefined => {
+  const routes = Object.hasOwn(settings.modelAccounts, driver)
+    ? settings.modelAccounts[driver]
+    : undefined;
+  const targetId = routes !== undefined && Object.hasOwn(routes, model) ? routes[model] : undefined;
+  return targetId !== undefined &&
+    configuredInstance(settings, targetId)?.driver === driver &&
+    resolveProjectProviderInstanceEnabled(settings, projectId, targetId)
+    ? targetId
+    : undefined;
+};
+
+/** Moves a selection to the account its model is pinned to; a stale pin leaves it as is. */
+export const routePinnedModelAccount = (
+  settings: Pick<
+    ServerSettings,
+    "providerInstances" | "projectSettingsOverrides" | "modelAccounts"
+  >,
+  projectId: ProjectId | null,
+  selection: ModelSelection,
+): ModelSelection => {
+  const driver = multiAccountDriverOf(settings, selection.instanceId);
+  const targetId =
+    driver === undefined
+      ? undefined
+      : modelAccountRoute(settings, driver, selection.model, projectId);
+  return targetId === undefined || targetId === selection.instanceId
+    ? selection
+    : { ...selection, instanceId: targetId };
+};
+
+/**
+ * Settings files saved before `modelAccounts` kept Antigravity's routes in
+ * `antigravityModelAccounts`. Folds them in before decoding; routes already in the new map win.
+ */
+export const foldLegacyModelAccounts = (file: unknown): unknown => {
+  if (file === null || typeof file !== "object" || Array.isArray(file)) return file;
+  const { antigravityModelAccounts: legacy, ...rest } = file as Record<string, unknown>;
+  if (legacy === undefined) return file;
+  if (legacy === null || typeof legacy !== "object" || Array.isArray(legacy)) return rest;
+  const current = isPlainRecord(rest.modelAccounts) ? rest.modelAccounts : {};
+  const antigravity = isPlainRecord(current.antigravity) ? current.antigravity : {};
+  return {
+    ...rest,
+    modelAccounts: { ...current, antigravity: { ...legacy, ...antigravity } },
+  };
+};
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
 /** The text generator a selection names, if any; it takes precedence over a provider instance. */
 export const textGeneratorForSelection = (
   settings: Pick<ServerSettings, "textGenerators">,
@@ -2245,6 +2381,8 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Replaces the whole bot model settings; omitted keys take their defaults. */
+  bots: Schema.optionalKey(BotModelSettings),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(
@@ -2301,6 +2439,8 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultAppearanceSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   environmentIcon: Schema.optionalKey(Schema.NullOr(EnvironmentMachineKind)),
   environmentName: Schema.optionalKey(EnvironmentName),
+  sparkCollector: Schema.optionalKey(SparkCollectorTarget),
+  sparkCollectorPrompted: Schema.optionalKey(Schema.Boolean),
   defaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: Schema.optionalKey(Schema.NullOr(WorktreeSubmodules)),
@@ -2346,6 +2486,21 @@ export const ServerSettingsPatch = Schema.Struct({
       ProviderInstanceId,
       Schema.NullOr(Schema.Union([TextGeneratorConfig, TextGeneratorUpdate])),
     ),
+  ),
+  // Merge per driver and model; null returns a model to all accounts.
+  modelAccounts: Schema.optionalKey(
+    Schema.Record(
+      ProviderDriverKind,
+      Schema.Record(TrimmedNonEmptyString, Schema.NullOr(ProviderInstanceId)),
+    ),
+  ),
+  // Merge per driver; null returns a driver to its default.
+  accountPools: Schema.optionalKey(
+    Schema.Record(ProviderDriverKind, Schema.NullOr(Schema.Boolean)),
+  ),
+  /** Older clients' Antigravity routes; applied to `modelAccounts.antigravity`. */
+  antigravityModelAccounts: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(ProviderInstanceId)),
   ),
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
@@ -2402,7 +2557,10 @@ export function requiredScopesForServerSettingsPatch(
       key === "textGenerators" ||
       key === "secretProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.
-      key === "mcpServers"
+      key === "mcpServers" ||
+      key === "modelAccounts" ||
+      key === "accountPools" ||
+      key === "antigravityModelAccounts"
     ) {
       changesProviders = true;
     } else {

@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import {
+  BotId,
   ForwardCompatibleArray,
   NonBlankString,
   NonNegativeInt,
@@ -22,6 +23,7 @@ export const UsageProviderKind = Schema.Literals([
   "antigravity",
   "pi",
   "muse",
+  "devin",
 ]);
 export type UsageProviderKind = typeof UsageProviderKind.Type;
 
@@ -62,6 +64,11 @@ export const UsageBucket = Schema.Struct({
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
   sourcePath: Schema.optional(NonBlankString),
+  /**
+   * The bot whose thread spent this usage, including helpers its threads delegated. Absent for
+   * usage outside bot threads and from servers that predate bot attribution.
+   */
+  botId: Schema.optional(BotId),
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
   cacheSavingsUsd: Schema.Number,
@@ -108,6 +115,8 @@ export const UsageSource = Schema.Struct({
   message: Schema.NullOr(TrimmedNonEmptyString),
   /** Cached response during refresh; repeat with awaitRefresh for fresh data. */
   refreshing: Schema.optionalKey(Schema.Literal(true)),
+  /** The provider instance whose account this source reads, for drivers with one per account. */
+  instanceId: Schema.optionalKey(ProviderInstanceId),
 });
 export type UsageSource = typeof UsageSource.Type;
 

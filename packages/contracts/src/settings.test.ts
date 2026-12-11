@@ -16,10 +16,18 @@ import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
+  requiredScopesForServerSettingsPatch,
+  foldLegacyModelAccounts,
+  accountPoolDefault,
+  isAccountPoolEnabled,
+  modelAccountRoute,
+  multiAccountDriverOf,
+  routePinnedModelAccount,
   ServerSettings,
   ServerSettingsPatch,
   withIdleCompaction,
 } from "./settings.ts";
+import { botSubagentModelAllowed, DEFAULT_BOT_MODEL_SETTINGS } from "./botSettings.ts";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
@@ -73,6 +81,354 @@ describe("storage cleanup settings", () => {
     expect(() =>
       decodeServerSettingsPatch({ storageCleanup: { worktreeKeepWhen: "unknown" } }),
     ).toThrow();
+  });
+});
+
+describe("Model accounts", () => {
+  const antigravity = ProviderDriverKind.make("antigravity");
+  const cursor = ProviderDriverKind.make("cursor");
+  const accountA = ProviderInstanceId.make("antigravity");
+  const accountB = ProviderInstanceId.make("antigravity_work");
+  const cursorWork = ProviderInstanceId.make("cursor_work");
+  const settings = decodeServerSettings({
+    providerInstances: {
+      [accountA]: { driver: antigravity, enabled: true },
+      [accountB]: { driver: antigravity, enabled: true, displayName: "Work account" },
+      off: { driver: antigravity, enabled: false },
+      codex: { driver: "codex", enabled: true },
+      [cursorWork]: { driver: cursor, enabled: true },
+    },
+    modelAccounts: {
+      antigravity: {
+        "gemini-4-neon": accountA,
+        "gemini-4-hydrogen": accountB,
+        "gemini-4-argon": "off",
+        "gpt-5": "codex",
+        "gemini-4-carbon": "removed",
+      },
+      cursor: { "composer-2": cursorWork },
+    },
+  });
+  const select = (instanceId: string, model: string) => ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    model,
+  });
+
+  it("decodes settings saved before routes existed", () => {
+    expect(decodeServerSettings({}).modelAccounts).toEqual({});
+  });
+
+  it("folds Antigravity routes saved under the old key into modelAccounts", () => {
+    const legacy = {
+      antigravityModelAccounts: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+    };
+    const decoded = decodeServerSettings(foldLegacyModelAccounts(legacy));
+    expect(decoded.modelAccounts).toEqual({
+      antigravity: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+    });
+    expect(decoded).not.toHaveProperty("antigravityModelAccounts");
+    // A route already in the new map wins, and other drivers' routes stay.
+    expect(
+      decodeServerSettings(
+        foldLegacyModelAccounts({
+          ...legacy,
+          modelAccounts: {
+            antigravity: { "gemini-4-neon": accountB },
+            cursor: { "composer-2": cursorWork },
+          },
+        }),
+      ).modelAccounts,
+    ).toEqual({
+      antigravity: { "gemini-4-neon": accountB, "gemini-4-hydrogen": accountB },
+      cursor: { "composer-2": cursorWork },
+    });
+    const current = { modelAccounts: { cursor: { "composer-2": cursorWork } } };
+    expect(foldLegacyModelAccounts(current)).toBe(current);
+    expect(foldLegacyModelAccounts({ antigravityModelAccounts: "bad" })).toEqual({});
+  });
+
+  it("runs a pinned model on its account, whichever account picked it", () => {
+    expect(routePinnedModelAccount(settings, null, select(accountA, "gemini-4-hydrogen"))).toEqual(
+      select(accountB, "gemini-4-hydrogen"),
+    );
+    expect(routePinnedModelAccount(settings, null, select(accountB, "gemini-4-neon"))).toEqual(
+      select(accountA, "gemini-4-neon"),
+    );
+    expect(routePinnedModelAccount(settings, null, select("cursor", "composer-2"))).toEqual(
+      select(cursorWork, "composer-2"),
+    );
+    const options = { instanceId: accountA, model: "gemini-4-hydrogen", options: [] };
+    expect(routePinnedModelAccount(settings, null, options)).toEqual({
+      ...options,
+      instanceId: accountB,
+    });
+  });
+
+  it("keeps the picked instance for unpinned models and unusable pins", () => {
+    for (const selection of [
+      select(accountA, "gemini-4-flash"),
+      select(accountB, "gemini-4-hydrogen"),
+      select(accountA, "gemini-4-argon"),
+      select(accountA, "gpt-5"),
+      select(accountA, "gemini-4-carbon"),
+      select("codex", "gemini-4-hydrogen"),
+      select(accountA, "composer-2"),
+    ]) {
+      expect(routePinnedModelAccount(settings, null, selection)).toBe(selection);
+    }
+  });
+
+  it("knows the multi-account driver of configured and default instances", () => {
+    expect(multiAccountDriverOf(settings, accountB)).toBe(antigravity);
+    expect(multiAccountDriverOf(settings, ProviderInstanceId.make("cursor"))).toBe(cursor);
+    expect(multiAccountDriverOf(settings, ProviderInstanceId.make("codex"))).toBe(
+      ProviderDriverKind.make("codex"),
+    );
+    expect(multiAccountDriverOf(settings, ProviderInstanceId.make("claudeAgent"))).toBeUndefined();
+    expect(modelAccountRoute(settings, cursor, "composer-2")).toBe(cursorWork);
+    expect(modelAccountRoute(settings, cursor, "gpt-5")).toBeUndefined();
+  });
+
+  it("pools Codex accounts only when accountPools opts in, and lets a driver opt out", () => {
+    const codex = ProviderDriverKind.make("codex");
+    expect([cursor, antigravity, codex].map(accountPoolDefault)).toEqual([true, true, false]);
+    expect(isAccountPoolEnabled(settings, codex)).toBe(false);
+    expect(isAccountPoolEnabled({ accountPools: { [codex]: true } }, codex)).toBe(true);
+    expect(isAccountPoolEnabled({}, cursor)).toBe(true);
+    expect(isAccountPoolEnabled({ accountPools: { [cursor]: false } }, cursor)).toBe(false);
+    const claude = ProviderDriverKind.make("claudeAgent");
+    expect(isAccountPoolEnabled({ accountPools: { [claude]: true } }, claude)).toBe(false);
+  });
+
+  it("keeps routing pinned models while pooling is off", () => {
+    const unpooled = { ...settings, accountPools: { [cursor]: false } };
+    expect(routePinnedModelAccount(unpooled, null, select("cursor", "composer-2"))).toEqual(
+      select(cursorWork, "composer-2"),
+    );
+  });
+
+  it("counts a pin only while its target is a configured, enabled account of the driver", () => {
+    expect(modelAccountRoute(settings, antigravity, "gemini-4-hydrogen")).toBe(accountB);
+    for (const stale of ["gemini-4-argon", "gpt-5", "gemini-4-carbon"]) {
+      expect(modelAccountRoute(settings, antigravity, stale)).toBeUndefined();
+    }
+    const project = ProjectId.make("project-personal");
+    const withOverride = {
+      ...settings,
+      projectSettingsOverrides: {
+        [project]: { providerInstances: { [accountB]: { enabled: false } } },
+      },
+    };
+    expect(modelAccountRoute(withOverride, antigravity, "gemini-4-hydrogen", project)).toBe(
+      undefined,
+    );
+  });
+
+  it("ignores a pin to an account the project disables", () => {
+    const project = ProjectId.make("project-personal");
+    const withOverride = {
+      ...settings,
+      projectSettingsOverrides: {
+        [project]: { providerInstances: { [accountB]: { enabled: false } } },
+      },
+    };
+    const selection = select(accountA, "gemini-4-hydrogen");
+    expect(routePinnedModelAccount(withOverride, project, selection)).toBe(selection);
+    expect(routePinnedModelAccount(withOverride, null, selection)).toEqual(
+      select(accountB, "gemini-4-hydrogen"),
+    );
+  });
+
+  it("patches one pin at a time and needs provider authority", () => {
+    expect(
+      decodeServerSettingsPatch({
+        modelAccounts: { antigravity: { "gemini-4-neon": accountA, "gemini-4-hydrogen": null } },
+      }).modelAccounts,
+    ).toEqual({ antigravity: { "gemini-4-neon": accountA, "gemini-4-hydrogen": null } });
+    expect(
+      decodeServerSettingsPatch({ antigravityModelAccounts: { "gemini-4-neon": null } })
+        .antigravityModelAccounts,
+    ).toEqual({ "gemini-4-neon": null });
+    expect(
+      requiredScopesForServerSettingsPatch({ modelAccounts: { [cursor]: { x: null } } }),
+    ).toEqual(["providers:manage"]);
+    expect(requiredScopesForServerSettingsPatch({ antigravityModelAccounts: { x: null } })).toEqual(
+      ["providers:manage"],
+    );
+  });
+});
+
+describe("Model accounts", () => {
+  const antigravity = ProviderDriverKind.make("antigravity");
+  const cursor = ProviderDriverKind.make("cursor");
+  const accountA = ProviderInstanceId.make("antigravity");
+  const accountB = ProviderInstanceId.make("antigravity_work");
+  const cursorWork = ProviderInstanceId.make("cursor_work");
+  const settings = decodeServerSettings({
+    providerInstances: {
+      [accountA]: { driver: antigravity, enabled: true },
+      [accountB]: { driver: antigravity, enabled: true, displayName: "Work account" },
+      off: { driver: antigravity, enabled: false },
+      codex: { driver: "codex", enabled: true },
+      [cursorWork]: { driver: cursor, enabled: true },
+    },
+    modelAccounts: {
+      antigravity: {
+        "gemini-4-neon": accountA,
+        "gemini-4-hydrogen": accountB,
+        "gemini-4-argon": "off",
+        "gpt-5": "codex",
+        "gemini-4-carbon": "removed",
+      },
+      cursor: { "composer-2": cursorWork },
+    },
+  });
+  const select = (instanceId: string, model: string) => ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    model,
+  });
+
+  it("decodes settings saved before routes existed", () => {
+    expect(decodeServerSettings({}).modelAccounts).toEqual({});
+  });
+
+  it("folds Antigravity routes saved under the old key into modelAccounts", () => {
+    const legacy = {
+      antigravityModelAccounts: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+    };
+    const decoded = decodeServerSettings(foldLegacyModelAccounts(legacy));
+    expect(decoded.modelAccounts).toEqual({
+      antigravity: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+    });
+    expect(decoded).not.toHaveProperty("antigravityModelAccounts");
+    // A route already in the new map wins, and other drivers' routes stay.
+    expect(
+      decodeServerSettings(
+        foldLegacyModelAccounts({
+          ...legacy,
+          modelAccounts: {
+            antigravity: { "gemini-4-neon": accountB },
+            cursor: { "composer-2": cursorWork },
+          },
+        }),
+      ).modelAccounts,
+    ).toEqual({
+      antigravity: { "gemini-4-neon": accountB, "gemini-4-hydrogen": accountB },
+      cursor: { "composer-2": cursorWork },
+    });
+    const current = { modelAccounts: { cursor: { "composer-2": cursorWork } } };
+    expect(foldLegacyModelAccounts(current)).toBe(current);
+    expect(foldLegacyModelAccounts({ antigravityModelAccounts: "bad" })).toEqual({});
+  });
+
+  it("runs a pinned model on its account, whichever account picked it", () => {
+    expect(routePinnedModelAccount(settings, null, select(accountA, "gemini-4-hydrogen"))).toEqual(
+      select(accountB, "gemini-4-hydrogen"),
+    );
+    expect(routePinnedModelAccount(settings, null, select(accountB, "gemini-4-neon"))).toEqual(
+      select(accountA, "gemini-4-neon"),
+    );
+    expect(routePinnedModelAccount(settings, null, select("cursor", "composer-2"))).toEqual(
+      select(cursorWork, "composer-2"),
+    );
+    const options = { instanceId: accountA, model: "gemini-4-hydrogen", options: [] };
+    expect(routePinnedModelAccount(settings, null, options)).toEqual({
+      ...options,
+      instanceId: accountB,
+    });
+  });
+
+  it("keeps the picked instance for unpinned models and unusable pins", () => {
+    for (const selection of [
+      select(accountA, "gemini-4-flash"),
+      select(accountB, "gemini-4-hydrogen"),
+      select(accountA, "gemini-4-argon"),
+      select(accountA, "gpt-5"),
+      select(accountA, "gemini-4-carbon"),
+      select("codex", "gemini-4-hydrogen"),
+      select(accountA, "composer-2"),
+    ]) {
+      expect(routePinnedModelAccount(settings, null, selection)).toBe(selection);
+    }
+  });
+
+  it("knows the multi-account driver of configured and default instances", () => {
+    expect(multiAccountDriverOf(settings, accountB)).toBe(antigravity);
+    expect(multiAccountDriverOf(settings, ProviderInstanceId.make("cursor"))).toBe(cursor);
+    expect(multiAccountDriverOf(settings, ProviderInstanceId.make("codex"))).toBe(
+      ProviderDriverKind.make("codex"),
+    );
+    expect(multiAccountDriverOf(settings, ProviderInstanceId.make("claudeAgent"))).toBeUndefined();
+    expect(modelAccountRoute(settings, cursor, "composer-2")).toBe(cursorWork);
+    expect(modelAccountRoute(settings, cursor, "gpt-5")).toBeUndefined();
+  });
+
+  it("pools Codex accounts only when accountPools opts in, and lets a driver opt out", () => {
+    const codex = ProviderDriverKind.make("codex");
+    expect([cursor, antigravity, codex].map(accountPoolDefault)).toEqual([true, true, false]);
+    expect(isAccountPoolEnabled(settings, codex)).toBe(false);
+    expect(isAccountPoolEnabled({ accountPools: { [codex]: true } }, codex)).toBe(true);
+    expect(isAccountPoolEnabled({}, cursor)).toBe(true);
+    expect(isAccountPoolEnabled({ accountPools: { [cursor]: false } }, cursor)).toBe(false);
+    const claude = ProviderDriverKind.make("claudeAgent");
+    expect(isAccountPoolEnabled({ accountPools: { [claude]: true } }, claude)).toBe(false);
+  });
+
+  it("keeps routing pinned models while pooling is off", () => {
+    const unpooled = { ...settings, accountPools: { [cursor]: false } };
+    expect(routePinnedModelAccount(unpooled, null, select("cursor", "composer-2"))).toEqual(
+      select(cursorWork, "composer-2"),
+    );
+  });
+
+  it("counts a pin only while its target is a configured, enabled account of the driver", () => {
+    expect(modelAccountRoute(settings, antigravity, "gemini-4-hydrogen")).toBe(accountB);
+    for (const stale of ["gemini-4-argon", "gpt-5", "gemini-4-carbon"]) {
+      expect(modelAccountRoute(settings, antigravity, stale)).toBeUndefined();
+    }
+    const project = ProjectId.make("project-personal");
+    const withOverride = {
+      ...settings,
+      projectSettingsOverrides: {
+        [project]: { providerInstances: { [accountB]: { enabled: false } } },
+      },
+    };
+    expect(modelAccountRoute(withOverride, antigravity, "gemini-4-hydrogen", project)).toBe(
+      undefined,
+    );
+  });
+
+  it("ignores a pin to an account the project disables", () => {
+    const project = ProjectId.make("project-personal");
+    const withOverride = {
+      ...settings,
+      projectSettingsOverrides: {
+        [project]: { providerInstances: { [accountB]: { enabled: false } } },
+      },
+    };
+    const selection = select(accountA, "gemini-4-hydrogen");
+    expect(routePinnedModelAccount(withOverride, project, selection)).toBe(selection);
+    expect(routePinnedModelAccount(withOverride, null, selection)).toEqual(
+      select(accountB, "gemini-4-hydrogen"),
+    );
+  });
+
+  it("patches one pin at a time and needs provider authority", () => {
+    expect(
+      decodeServerSettingsPatch({
+        modelAccounts: { antigravity: { "gemini-4-neon": accountA, "gemini-4-hydrogen": null } },
+      }).modelAccounts,
+    ).toEqual({ antigravity: { "gemini-4-neon": accountA, "gemini-4-hydrogen": null } });
+    expect(
+      decodeServerSettingsPatch({ antigravityModelAccounts: { "gemini-4-neon": null } })
+        .antigravityModelAccounts,
+    ).toEqual({ "gemini-4-neon": null });
+    expect(
+      requiredScopesForServerSettingsPatch({ modelAccounts: { [cursor]: { x: null } } }),
+    ).toEqual(["providers:manage"]);
+    expect(requiredScopesForServerSettingsPatch({ antigravityModelAccounts: { x: null } })).toEqual(
+      ["providers:manage"],
+    );
   });
 });
 
@@ -341,3 +697,55 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("bot model settings", () => {
+  it("defaults to no parent, no fallbacks, and any subagent model", () => {
+    expect(decodeServerSettings({}).bots).toEqual(DEFAULT_BOT_MODEL_SETTINGS);
+    expect(DEFAULT_BOT_MODEL_SETTINGS).toMatchObject({
+      parentModelSelection: null,
+      fallbackModelSelections: [],
+      subagentModels: null,
+    });
+    expect(
+      botSubagentModelAllowed(DEFAULT_BOT_MODEL_SETTINGS, { instanceId: "grok", model: "x" }),
+    ).toBe(true);
+  });
+
+  it("decodes a parent model, an ordered fallback chain, and an allow-list", () => {
+    const bots = decodeServerSettings({
+      bots: {
+        parentModelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+        fallbackModelSelections: [
+          { instanceId: "codex", model: "gpt-6.2" },
+          { provider: "grok", model: "grok-4.7" },
+        ],
+        subagentModels: [{ instanceId: "codex", model: " gpt-6.2 " }],
+      },
+    }).bots;
+    expect(bots.parentModelSelection).toEqual({
+      instanceId: "claudeAgent",
+      model: "claude-opus-5-5",
+    });
+    expect(bots.fallbackModelSelections.map((entry) => entry.instanceId)).toEqual([
+      "codex",
+      "grok",
+    ]);
+    expect(bots.subagentModels).toEqual([{ instanceId: "codex", model: "gpt-6.2" }]);
+    expect(botSubagentModelAllowed(bots, { instanceId: "codex", model: "gpt-6.2" })).toBe(true);
+    expect(botSubagentModelAllowed(bots, { instanceId: "grok", model: "grok-4.7" })).toBe(false);
+  });
+
+  it("refuses an allow-list entry without a model", () => {
+    expect(() =>
+      decodeServerSettings({ bots: { subagentModels: [{ instanceId: "codex", model: "" }] } }),
+    ).toThrow();
+  });
+
+  it("accepts a whole bot settings value in a patch", () => {
+    expect(
+      decodeServerSettingsPatch({
+        bots: { parentModelSelection: { instanceId: "grok", model: "grok-4.7" } },
+      }).bots?.fallbackModelSelections,
+    ).toEqual([]);
+  });
+});

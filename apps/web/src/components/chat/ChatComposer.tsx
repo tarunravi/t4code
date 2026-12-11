@@ -110,7 +110,7 @@ import {
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
-import { threadHasStarted } from "../../lib/chatThreadActions";
+import { composerPicksAccount, threadHasStarted } from "../../lib/chatThreadActions";
 import {
   dataTransferHasComposerMention,
   makeComposerMentionDragHandlers,
@@ -436,6 +436,8 @@ export interface ChatComposerHandle {
     environmentContexts: EnvironmentContextRecord[];
     selectedPromptEffort: string | null;
     selectedModelSelection: ModelSelection;
+    /** The user picked another account of the thread's driver, so pooling leaves it there. */
+    explicitAccount: boolean | undefined;
     multipleModelSelections: ReadonlyArray<ModelSelection> | null;
     providerAvailable: boolean;
     selectedProvider: ProviderDriverKind;
@@ -448,6 +450,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Set in a bot's chat: the composer says "Message <name>" and leaves out its model and mode controls. */
+  botName?: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -587,7 +591,7 @@ export interface ChatComposerProps {
   onProviderModelSelect: (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
+    options?: { focusComposer?: boolean; explicitAccount?: boolean | undefined },
   ) => void;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
@@ -1238,6 +1242,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     selectedModelOptionsForDispatch,
   );
+  const explicitAccount = composerPicksAccount({
+    serverThread: routeKind === "server",
+    draft: composerDraft,
+    picked: selectedInstanceId,
+    threadSelection: activeThreadModelSelection,
+    driverOf: (instanceId) =>
+      providerInstanceEntries.find((entry) => entry.instanceId === instanceId)?.driverKind,
+  });
   const selectedModelForPicker = selectedModel;
   const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<AppModelOption>>();
   for (const entry of providerInstanceEntries) {
@@ -3056,58 +3068,59 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
-  const composerControls = (
-    <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
-      <ComposerControlsBar
-        environmentId={environmentId}
-        workspaceCwd={gitCwd}
-        routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
-        routeThreadRef={routeThreadRef}
-        draftId={typeof composerDraftTarget === "string" ? composerDraftTarget : draftId}
-        selectedProvider={selectedProvider}
-        selectedInstanceId={selectedInstanceId}
-        selectedModel={selectedModel}
-        selectedProviderModels={selectedProviderModels}
-        composerModelOptions={composerModelOptions}
-        reportedModelSelection={reportedModelSelection}
-        promptUltrathink={promptUltrathink}
-        onPromptEdit={editPromptFromTraitsStable}
-        compatibleRuntimeMode={compatibleRuntimeMode}
-        defaultRuntimeMode={props.defaultRuntimeMode}
-        compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
-        handleRuntimeModeChange={handleRuntimeModeChange}
-        composerControlsCollapsed={composerControlsCollapsed}
-        effortDisplay={settings.effortDisplay}
-        permissionsShownInStrip={props.permissionsShownInStrip}
-        composerControlsHidden={composerMenusClosed}
-        restingHiddenBlockCount={restingHiddenBlockCount}
-        iconOnlyBlockCount={iconOnlyBlockCount}
-        showProviderUnavailable={showProviderUnavailable}
-        providerSetupInstanceId={providerSetupInstanceId}
-        onOpenProviderSetup={onOpenProviderSetup}
-        onAddProvider={canAddProvider ? openAddProvider : undefined}
-        providerCatalogPending={providerCatalogPending}
-        isSendBusy={isSendBusy}
-        multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
-        multipleModelSelections={multipleModelSelections}
-        onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
-        selectedModelSelection={selectedModelSelection}
-        onProviderModelSelect={onProviderModelSelect}
-        activeThreadModelSelection={activeThreadModelSelection}
-        selectedModelForPickerWithCustomFallback={selectedModelForPickerWithCustomFallback}
-        lockedProvider={lockedProvider}
-        lockedContinuationGroupKey={lockedContinuationGroupKey}
-        providerInstanceEntries={providerInstanceEntries}
-        keybindings={keybindings}
-        modelOptionsByInstance={modelOptionsByInstance}
-        terminalOpen={terminalOpen}
-        modelPickerOpen={isComposerModelPickerOpen}
-        onModelPickerOpenChange={setIsComposerModelPickerOpen}
-        modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
-        getModelDisabledReason={getModelDisabledReason}
-      />
-    </RuntimeModeLimitsTargetContext>
-  );
+  const composerControls =
+    props.botName !== undefined ? null : (
+      <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
+        <ComposerControlsBar
+          environmentId={environmentId}
+          workspaceCwd={gitCwd}
+          routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
+          routeThreadRef={routeThreadRef}
+          draftId={typeof composerDraftTarget === "string" ? composerDraftTarget : draftId}
+          selectedProvider={selectedProvider}
+          selectedInstanceId={selectedInstanceId}
+          selectedModel={selectedModel}
+          selectedProviderModels={selectedProviderModels}
+          composerModelOptions={composerModelOptions}
+          reportedModelSelection={reportedModelSelection}
+          promptUltrathink={promptUltrathink}
+          onPromptEdit={editPromptFromTraitsStable}
+          compatibleRuntimeMode={compatibleRuntimeMode}
+          defaultRuntimeMode={props.defaultRuntimeMode}
+          compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
+          handleRuntimeModeChange={handleRuntimeModeChange}
+          composerControlsCollapsed={composerControlsCollapsed}
+          effortDisplay={settings.effortDisplay}
+          permissionsShownInStrip={props.permissionsShownInStrip}
+          composerControlsHidden={composerMenusClosed}
+          restingHiddenBlockCount={restingHiddenBlockCount}
+          iconOnlyBlockCount={iconOnlyBlockCount}
+          showProviderUnavailable={showProviderUnavailable}
+          providerSetupInstanceId={providerSetupInstanceId}
+          onOpenProviderSetup={onOpenProviderSetup}
+          onAddProvider={canAddProvider ? openAddProvider : undefined}
+          providerCatalogPending={providerCatalogPending}
+          isSendBusy={isSendBusy}
+          multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
+          multipleModelSelections={multipleModelSelections}
+          onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
+          selectedModelSelection={selectedModelSelection}
+          onProviderModelSelect={onProviderModelSelect}
+          activeThreadModelSelection={activeThreadModelSelection}
+          selectedModelForPickerWithCustomFallback={selectedModelForPickerWithCustomFallback}
+          lockedProvider={lockedProvider}
+          lockedContinuationGroupKey={lockedContinuationGroupKey}
+          providerInstanceEntries={providerInstanceEntries}
+          keybindings={keybindings}
+          modelOptionsByInstance={modelOptionsByInstance}
+          terminalOpen={terminalOpen}
+          modelPickerOpen={isComposerModelPickerOpen}
+          onModelPickerOpenChange={setIsComposerModelPickerOpen}
+          modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
+          getModelDisabledReason={getModelDisabledReason}
+        />
+      </RuntimeModeLimitsTargetContext>
+    );
   // An open question owns the space above the composer. Only a machine problem,
   // which is why an answer could not go through, stays beside it.
   const replyTo = composerDraft?.replyTo ?? null;
@@ -4171,6 +4184,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         environmentContexts: composerEnvironmentContexts,
         selectedPromptEffort,
         selectedModelSelection,
+        explicitAccount,
         multipleModelSelections:
           routeKind === "draft" && multipleModelSelections !== null
             ? multipleModelSelections.map((selection) =>
@@ -4262,6 +4276,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedInstanceId,
       reportedModelSelection,
       selectedModelSelection,
+      explicitAccount,
       multipleModelSelections,
       setMultipleModelSelections,
       routeKind,
@@ -4689,7 +4704,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : props.botName !== undefined
+                                ? gt`Message ${{ name: props.botName }}`
+                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (

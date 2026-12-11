@@ -101,7 +101,7 @@ function enrichedStyle(
       fontFamily: style.boldFontFamily,
       fontWeight: boldFontWeight,
     },
-    link: { color: style.linkColor, underline: false },
+    link: { color: style.linkColor, underline: style.linkUnderline ?? false },
     code: {
       fontFamily: monospace,
       color: style.inlineCodeColor,
@@ -164,7 +164,7 @@ function enrichedStyle(
       ...block,
       headerFontFamily: style.boldFontFamily,
       headerTextColor: style.strongColor,
-      headerBackgroundColor: style.codeBlockBackgroundColor,
+      headerBackgroundColor: style.tableHeaderBackgroundColor ?? style.codeBlockBackgroundColor,
       rowEvenBackgroundColor: "transparent",
       rowOddBackgroundColor: "transparent",
       cellPaddingHorizontal: 10,

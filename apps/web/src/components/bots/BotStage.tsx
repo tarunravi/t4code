@@ -1,0 +1,322 @@
+import { activityIsLive, poseForActivity } from "@t3tools/bots/avatar";
+import type { OrchestrationV2ThreadShell, ScopedThreadRef } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { useGT } from "gt-react";
+import { AudioLines, MessageSquareText, Mic, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { Button } from "~/components/ui/button";
+import { cn } from "~/lib/utils";
+import { useThreadVisibleTurnItems } from "~/state/entities";
+
+import { BotAvatar } from "./BotAvatar.tsx";
+import { activityOf, statusText } from "./botPose.ts";
+import { botForThread, useBotRegistry } from "./botRegistry.ts";
+import { fetchSpeech, playSpeech, unlockAudio, type SpeechPlayback } from "./botSpeech.ts";
+import { setSpeakReplies, setVoiceMode, useBotView } from "./botViewStore.ts";
+import { transcribeClip, VoiceInput, type MicState } from "./botVoiceInput.ts";
+import { usePointerGaze } from "./usePointerGaze.ts";
+
+/** Gap between the floating controls and whatever sits under the stage. */
+const CONTROLS_GAP_PX = 16;
+/** Voice mode keeps this much room under the stage for the composer (Tailwind pb-40). */
+const VOICE_COMPOSER_PX = 160;
+/** A reply older than this when its turn settles is history, not something to say. */
+const FRESH_REPLY_MS = 30_000;
+/** Wait after a turn settles before speaking its last reply. */
+const SETTLE_MS = 700;
+
+/**
+ * How a thread shows its bot's character: `character` when Character Mode is the
+ * main view (it replaces the chat), `voice` for the voice stage over the chat,
+ * `off` for neither.
+ */
+export type BotStageMode = "off" | "voice" | "character";
+
+function botStageModeFor(
+  bot: { readonly characterMode?: boolean } | null,
+  voiceMode: boolean,
+): BotStageMode {
+  if (bot === null) return "off";
+  if (bot.characterMode === true) return "character";
+  return voiceMode ? "voice" : "off";
+}
+
+export function useBotStageMode(thread: OrchestrationV2ThreadShell | null): BotStageMode {
+  const bots = useBotRegistry();
+  const { voiceMode } = useBotView();
+  if (thread === null) return "off";
+  return botStageModeFor(botForThread(bots, thread), voiceMode);
+}
+
+interface LatestReply {
+  readonly id: string;
+  readonly text: string;
+  readonly at: number | null;
+}
+
+/**
+ * Voice-first view of a bot's thread: the avatar reads each new reply aloud,
+ * mouth following the audio. Hold to talk or go hands-free; what you say is
+ * sent to the thread. "Show chat" brings the timeline back.
+ */
+export function BotStage(props: {
+  readonly thread: OrchestrationV2ThreadShell;
+  readonly threadRef: ScopedThreadRef | null;
+  /** Sends words heard in voice mode as the next message. False when it could not send. */
+  readonly onSendText: (text: string) => boolean;
+  /** Character Mode: room to leave under the stage for the full-width composer. */
+  readonly bottomInset?: number;
+}) {
+  const gt = useGT();
+  const bots = useBotRegistry();
+  const { voiceMode, speakReplies } = useBotView();
+  const bot = botForThread(bots, props.thread);
+  const mode = botStageModeFor(bot, voiceMode);
+  const active = bot !== null && mode !== "off";
+  // Looks at the viewer; follows the pointer a little while it is over the character.
+  const { stageRef: avatarRef, gaze } = usePointerGaze();
+  const items = useThreadVisibleTurnItems(active ? props.threadRef : null);
+  const [playback, setPlayback] = useState<SpeechPlayback | null>(null);
+  const [mic, setMic] = useState<MicState>("off");
+  const [handsFree, setHandsFree] = useState(false);
+  const [hearing, setHearing] = useState(false);
+  const spokenRef = useRef(new Set<string>());
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const speakingAllowedRef = useRef(true);
+  const inputRef = useRef<VoiceInput | null>(null);
+  const sendText = props.onSendText;
+
+  let latest: LatestReply | null = null;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]?.item;
+    if (item?.type === "assistant_message" && item.text.trim() !== "") {
+      latest = {
+        id: item.id,
+        text: item.text,
+        at: item.completedAt === null ? null : DateTime.toEpochMillis(item.completedAt),
+      };
+      break;
+    }
+  }
+
+  const botHandle = bot?.handle ?? null;
+  // Mid-turn progress notes are assistant messages too; only the last one,
+  // once the turn has settled, is the reply worth saying.
+  const turnLive = activityIsLive(activityOf(props.thread));
+  const replyId = latest?.id ?? null;
+  const replyText = latest?.text ?? "";
+  const replyAt = latest?.at ?? null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads each new finished reply aloud once
+  useEffect(() => {
+    if (
+      !active ||
+      !speakReplies ||
+      turnLive ||
+      botHandle === null ||
+      replyId === null ||
+      replyAt === null
+    ) {
+      return;
+    }
+    // oxlint-disable-next-line react/purity -- runs in the effect, not during render
+    if (spokenRef.current.has(replyId) || replyAt < Date.now() - FRESH_REPLY_MS) return;
+    // A beat after the turn settles, so a reply landing just after the status
+    // replaces a progress note instead of both being read.
+    const timer = setTimeout(() => {
+      if (spokenRef.current.has(replyId)) return;
+      spokenRef.current.add(replyId);
+      // Fetch now, play after any line still playing, so replies never cut each other off.
+      const clip = fetchSpeech(botHandle, replyText);
+      queueRef.current = queueRef.current.then(async () => {
+        const ready = await clip;
+        if (ready === null || !speakingAllowedRef.current) return;
+        const started = await playSpeech(ready);
+        if (started === null) return;
+        setPlayback(started);
+        await started.finished;
+        setPlayback((current) => (current === started ? null : current));
+      });
+    }, SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [
+    active,
+    speakReplies,
+    turnLive,
+    botHandle,
+    replyId,
+    replyText,
+    replyAt,
+    spokenRef,
+    queueRef,
+    speakingAllowedRef,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets queued lines know voice mode closed or was muted
+  useEffect(() => {
+    speakingAllowedRef.current = active && speakReplies;
+  }, [active, speakReplies, speakingAllowedRef]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the audio when voice mode closes, is muted or unmounts
+  useEffect(() => {
+    if (!active || !speakReplies) playback?.stop();
+    return () => playback?.stop();
+  }, [active, speakReplies, playback]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the microphone for this stage
+  useEffect(() => {
+    if (!active || botHandle === null) return;
+    const input = new VoiceInput(
+      (clip) => {
+        setHearing(true);
+        void transcribeClip(botHandle, clip).then((text) => {
+          setHearing(false);
+          if (text === null) return;
+          sendText(text);
+        });
+      },
+      (state) => setMic(state),
+    );
+    inputRef.current = input;
+    return () => {
+      input.dispose();
+      inputRef.current = null;
+      setMic("off");
+      setHandsFree(false);
+    };
+  }, [active, botHandle, inputRef, sendText]);
+
+  // oxlint-disable-next-line react/purity -- compares the thread's timestamps with the current time
+  const nowMs = Date.now();
+  const base = activityOf(props.thread);
+  const activity = {
+    ...base,
+    assistantFinishedAtMs: base.assistantFinishedAtMs ?? latest?.at ?? null,
+  };
+  const restingPose = poseForActivity(activity, nowMs);
+  const speaking = playback !== null;
+  const pose = speaking ? { ...restingPose, character: "speaking" as const } : restingPose;
+  const busy = speaking || pose.character === "thinking" || hearing;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands-free stops listening while the bot talks or thinks
+  useEffect(() => {
+    inputRef.current?.setPaused(busy);
+  }, [busy, inputRef]);
+
+  if (!active) return null;
+  const status = speaking
+    ? gt`Speaking`
+    : hearing
+      ? gt`Listening to you`
+      : mic === "recording"
+        ? gt`Hearing you`
+        : statusText(gt, pose, activity);
+
+  const toggleHandsFree = async () => {
+    const next = !handsFree;
+    const ok = (await inputRef.current?.setHandsFree(next)) ?? false;
+    setHandsFree(next && ok);
+  };
+
+  const character = mode === "character";
+  const micLive = mic === "recording" || handsFree || hearing;
+  const controlsBottom =
+    (character ? (props.bottomInset ?? 0) : VOICE_COMPOSER_PX) + CONTROLS_GAP_PX;
+  return (
+    <section
+      className={cn(
+        "group/stage flex flex-col items-center bg-background",
+        character
+          ? "relative min-h-0 min-w-0 flex-1 overflow-hidden"
+          : "absolute inset-0 z-50 pb-40",
+      )}
+      style={character ? { paddingBottom: props.bottomInset ?? 0 } : undefined}
+      aria-label={
+        character ? gt`${{ name: bot.name }}'s character` : gt`${{ name: bot.name }} voice mode`
+      }
+      data-bot-stage={mode}
+    >
+      {/* The header pill shows the bot's status; this only tells screen readers about voice. */}
+      <p className="sr-only" role="status" data-character={pose.character} data-bot-stage-status>
+        {status}
+      </p>
+      <div ref={avatarRef} className="relative min-h-0 w-full flex-1 pt-4" data-bot-stage-figure>
+        <BotAvatar bot={bot} pose={pose} size="stage" mouth={playback?.mouth ?? null} gaze={gaze} />
+      </div>
+      <div
+        role="toolbar"
+        aria-label={gt`${{ name: bot.name }} voice controls`}
+        className={cn(
+          "absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-border/60 bg-background/70 p-1 shadow-sm backdrop-blur-md transition-opacity duration-200 motion-reduce:transition-none",
+          micLive
+            ? "opacity-100"
+            : "opacity-0 group-hover/stage:opacity-100 group-focus-within/stage:opacity-100",
+        )}
+        style={{ bottom: controlsBottom }}
+        data-bot-stage-controls
+        data-mic-live={micLive ? "" : undefined}
+      >
+        {/* Quiet icon controls: they fade in on hover or keyboard focus and stay while the mic is live. */}
+        <Button
+          variant={mic === "recording" ? "secondary" : "ghost-muted"}
+          size="icon-sm"
+          aria-pressed={mic === "recording"}
+          aria-label={mic === "recording" && !handsFree ? gt`Release to send` : gt`Hold to talk`}
+          title={gt`Hold to talk`}
+          data-bot-push-to-talk
+          onPointerDown={(event) => {
+            event.preventDefault();
+            unlockAudio();
+            playback?.stop();
+            void inputRef.current?.begin();
+          }}
+          onPointerUp={() => inputRef.current?.end()}
+          onPointerLeave={() => inputRef.current?.end()}
+        >
+          <Mic />
+        </Button>
+        <Button
+          variant={handsFree ? "secondary" : "ghost-muted"}
+          size="icon-sm"
+          aria-pressed={handsFree}
+          aria-label={gt`Hands-free`}
+          title={gt`Hands-free`}
+          data-bot-hands-free
+          onClick={() => void toggleHandsFree()}
+        >
+          <AudioLines />
+        </Button>
+        <Button
+          variant="ghost-muted"
+          size="icon-sm"
+          aria-pressed={speakReplies}
+          aria-label={
+            speakReplies ? gt`Mute ${{ name: bot.name }}` : gt`Unmute ${{ name: bot.name }}`
+          }
+          title={speakReplies ? gt`Mute ${{ name: bot.name }}` : gt`Unmute ${{ name: bot.name }}`}
+          onClick={() => {
+            unlockAudio();
+            setSpeakReplies(!speakReplies);
+          }}
+        >
+          {speakReplies ? <Volume2 /> : <VolumeX />}
+        </Button>
+        {character ? null : (
+          <>
+            <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
+            <Button
+              variant="ghost-muted"
+              size="icon-sm"
+              aria-label={gt`Show chat`}
+              title={gt`Show chat`}
+              onClick={() => setVoiceMode(false)}
+            >
+              <MessageSquareText />
+            </Button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

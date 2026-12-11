@@ -1,3 +1,4 @@
+import { parseSparkCollectorTarget } from "@t3tools/contracts";
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -47,6 +48,7 @@ import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { MOBILE_APP_URL } from "../../branding";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
 import { useCloudLinkState } from "../../cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
@@ -119,6 +121,7 @@ import {
 } from "./WelcomeAgentSetup";
 import { ACPRegistryIcon } from "../Icons";
 import { Button, InlineButton } from "../ui/button";
+import { Input } from "../ui/input";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { QRCodeSvg } from "../ui/qr-code";
@@ -162,6 +165,15 @@ export function WelcomePage({
   const projectsOpen = agentReady || reviewProjects;
   // The phone and `t3` on PATH belong to the primary computer, so only it offers them.
   const isPrimary = usePrimaryEnvironmentId() === environmentId;
+  const serverSettings = useEnvironmentSettings(environmentId);
+  const saveSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "spark collector",
+    reportFailure: false,
+  });
+  const askCollector = serverSettings.sparkCollectorPrompted !== true;
+  const [collectorDraft, setCollectorDraft] = useState<string | null>(null);
+  const [collectorError, setCollectorError] = useState<string | null>(null);
+  const collectorValue = collectorDraft ?? serverSettings.sparkCollector;
   // The same access Settings → Sharing & access checks.
   const canReadRelay = useEnvironmentScope(environmentId, AuthRelayReadScope);
   const canWriteRelay = useEnvironmentScope(environmentId, AuthRelayWriteScope);
@@ -287,6 +299,20 @@ export function WelcomePage({
   const selected = projectImport.canWrite && projectsOpen ? projectImport.selected : [];
   const newCount = selected.filter(projectImport.isNew).length;
   const start = () => {
+    if (askCollector) {
+      const parsed = parseSparkCollectorTarget(collectorValue);
+      if (!parsed.ok) {
+        setCollectorError(parsed.error);
+        return;
+      }
+      setCollectorError(null);
+      void saveSettings({
+        environmentId,
+        input: {
+          patch: { sparkCollector: parsed.target, sparkCollectorPrompted: true },
+        },
+      });
+    }
     keepChoicesRef.current =
       scans.some((scan) => scan.data === null) ||
       (!projectsOpen && projectImport.selected.length > 0);
@@ -337,6 +363,35 @@ export function WelcomePage({
               </div>
             ) : null}
             {projectsOpen && showPhone ? <PhoneSection environmentId={environmentId} /> : null}
+            {askCollector ? (
+              <div className="mt-8 flex flex-col gap-2">
+                <label className="text-sm font-medium" htmlFor={`spark-collector:${environmentId}`}>
+                  {gt`Spark collector`}
+                </label>
+                <p className="text-sm text-muted-foreground">
+                  {gt`The machine that runs the Spark dashboard, as user@host. Leave it empty to set this up later in Settings.`}
+                </p>
+                <Input
+                  id={`spark-collector:${environmentId}`}
+                  size="sm"
+                  className="max-w-sm"
+                  value={collectorValue}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  placeholder="user@host"
+                  aria-label={gt`Spark collector`}
+                  aria-invalid={collectorError !== null}
+                  onChange={(event) => {
+                    setCollectorDraft(event.target.value);
+                    if (collectorError !== null) setCollectorError(null);
+                  }}
+                />
+                {collectorError === null ? null : (
+                  <p className="text-xs text-destructive">{collectorError}</p>
+                )}
+              </div>
+            ) : null}
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               {projectsOpen ? (
                 <span />

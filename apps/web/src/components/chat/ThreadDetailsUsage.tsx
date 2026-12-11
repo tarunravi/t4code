@@ -86,7 +86,9 @@ export function ThreadDetailsUsage({
     >
       <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
         {resolved?.kind === "pool" ? (
-          resolved.windows.map((window) => <PoolRow key={window.id} window={window} now={now} />)
+          resolved.rows.map(({ key, window, accountLabel }) => (
+            <PoolRow key={key} window={window} accountLabel={accountLabel} now={now} />
+          ))
         ) : resolved?.limits.needsUsageAccess && providerInstanceId !== null ? (
           <UsageAccessRow
             environmentId={environmentId}
@@ -298,7 +300,15 @@ function LimitRow({
   );
 }
 
-function PoolRow({ window, now }: { readonly window: LimitPoolWindow; readonly now: number }) {
+function PoolRow({
+  window,
+  accountLabel,
+  now,
+}: {
+  readonly window: LimitPoolWindow;
+  readonly accountLabel: string | null;
+  readonly now: number;
+}) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
   const m = useMessages();
@@ -328,7 +338,7 @@ function PoolRow({ window, now }: { readonly window: LimitPoolWindow; readonly n
   ].filter((detail) => detail !== null);
   return (
     <UsageRow
-      label={window.label}
+      label={accountLabel ? `${accountLabel} · ${window.label}` : window.label}
       fill={displayed}
       tone={limitTone(left)}
       tick={

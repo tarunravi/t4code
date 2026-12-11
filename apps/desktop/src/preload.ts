@@ -147,6 +147,18 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     return () => ipcRenderer.removeListener(IpcChannels.TRACKPAD_SCROLL_END_CHANNEL, handler);
   },
   revealWindow: () => ipcRenderer.invoke(IpcChannels.REVEAL_WINDOW_CHANNEL),
+  setPetSignal: (signal) => ipcRenderer.invoke(IpcChannels.PET_SET_SIGNAL_CHANNEL, signal),
+  onPetOpenThread: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, target: unknown) => {
+      if (typeof target !== "object" || target === null) return;
+      const { environmentId, threadId } = target as Record<string, unknown>;
+      if (typeof environmentId === "string" && typeof threadId === "string") {
+        listener({ environmentId, threadId });
+      }
+    };
+    ipcRenderer.on(IpcChannels.PET_OPEN_THREAD_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.PET_OPEN_THREAD_CHANNEL, handler);
+  },
   allowThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL, name),
   revealThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.REVEAL_THREAD_POPOUT_CHANNEL, name),
   getPrimaryPasteEnabled: () => primaryPasteEnabled,
@@ -294,6 +306,11 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_PREPARE_CHANNEL, locale),
     transcribe: (input: { locale: string; pcm: Uint8Array }) =>
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TRANSCRIBE_CHANNEL, input),
+  },
+  codexSpeech: {
+    supported: () => ipcRenderer.invoke(IpcChannels.CODEX_SPEECH_SUPPORTED_CHANNEL, undefined),
+    transcribe: (input: { pcm: Uint8Array; language?: string }) =>
+      ipcRenderer.invoke(IpcChannels.CODEX_SPEECH_TRANSCRIBE_CHANNEL, input),
   },
   openSystemSettings: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),

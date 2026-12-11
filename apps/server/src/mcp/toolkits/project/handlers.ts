@@ -48,6 +48,7 @@ import {
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as BotOwnership from "../bots/ownership.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
@@ -231,6 +232,19 @@ const withSavedProjectSettings = Effect.gen(function* () {
       scripts: resolveProjectScripts(settings, project),
     };
   };
+});
+
+/** Marks a bot's own project with its bot. */
+const withBotRefs = Effect.fn("ProjectMcp.withBotRefs")(function* <
+  P extends { readonly id: string },
+>(projects: ReadonlyArray<P>) {
+  const refs = yield* BotOwnership.botRefs(
+    projects.map((project) => BotOwnership.botIdIn(project.id)),
+  );
+  return projects.map((project) => {
+    const bot = refs.get(BotOwnership.botIdIn(project.id) ?? "");
+    return bot === undefined ? project : { ...project, bot };
+  });
 });
 
 // The project is already committed, so a failed Settings read must not report the create as failed.
@@ -717,9 +731,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const projects = yield* access;
       // Identities are resolved: linked environments find this side's project by repository.
       const page = yield* projects
-        .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
+        .listPage({
+          cursor: input.cursor ?? 0,
+          limit: input.limit ?? 20,
+          keep: (projectId) => BotOwnership.keeps(input.bots, BotOwnership.botIdIn(projectId)),
+        })
         .pipe(Effect.mapError(unavailable));
-      return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
+      const settled = page.projects.map(yield* withSavedProjectSettings);
+      return { ...page, projects: yield* withBotRefs(settled) };
     }),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
@@ -731,7 +750,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           code: "invalid_request",
           message: "The project was not found.",
         });
-      return (yield* withSavedProjectSettings)(result.value);
+      const project = (yield* withSavedProjectSettings)(result.value);
+      const botId = BotOwnership.botIdIn(project.id);
+      const bot = (yield* BotOwnership.botRefs([botId])).get(botId ?? "");
+      return bot === undefined ? project : { ...project, bot };
     }),
   ),
   t3_project_create: McpToolAccess.writesEnvironment(

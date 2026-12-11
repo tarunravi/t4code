@@ -77,6 +77,7 @@ import {
   buildThreadFeed,
   createThreadFeedCache,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { picksThreadAccount } from "./thread-outbox-model";
 import {
   acknowledgedThreadMessagesAtom,
   pruneCaughtUpAcknowledgedThreadMessages,
@@ -88,6 +89,7 @@ import {
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationMessage } from "./pending-thread-creation";
+import { isBotManagedThread } from "../features/bots/botPresentation";
 import type { SideChatMessage } from "../features/threads/useStartSideChat";
 import {
   composerAttachmentUploadBlockReason,
@@ -107,6 +109,7 @@ import {
   scheduleUnusedComposerAttachmentCleanup,
   setComposerDraftText,
   setFreshSessionPending,
+  updateComposerDraftSettings,
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
@@ -359,11 +362,13 @@ export function useThreadComposerState(input: {
   const threadDraftSettings = useComposerDraftSettings(selectedThreadKey);
   const selectedThreadQueueCount = selectedThreadQueuedMessages.length;
   const selectedThread = selectedThreadShell;
+  const botChat = selectedThread !== null && isBotManagedThread(selectedThread);
   const serverConfig = selectedEnvironmentRuntime?.serverConfig;
   const threadModelSelection = selectedThread
     ? resolveThreadModelSelection(serverConfig, selectedThread)
     : null;
-  const modelSelection = selectedDraft.modelSelection ?? threadModelSelection;
+  const modelSelection =
+    (botChat ? undefined : selectedDraft.modelSelection) ?? threadModelSelection;
   const pendingHandoff = resolvePendingHandoff(
     selectedThreadProjection?.projection,
     isModelSelectionUnavailable(serverConfig, modelSelection, selectedThread?.projectId ?? null)
@@ -604,6 +609,8 @@ export function useThreadComposerState(input: {
         ...(!edit.followsThreadSelection || draft.modelSelection
           ? { modelSelection: draft.modelSelection ?? thread.modelSelection }
           : {}),
+        // The edit draft holds the run's own selection or the user's pick, either one decided.
+        ...(draft.explicitAccount !== undefined ? { explicitAccount: draft.explicitAccount } : {}),
         edit: {
           messageId: edit.messageId,
           attachments: payload.attachments,
@@ -683,7 +690,8 @@ export function useThreadComposerState(input: {
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
     const modelSelection =
-      draft.modelSelection ?? resolveThreadModelSelection(serverConfig, thread);
+      (botChat ? undefined : draft.modelSelection) ??
+      resolveThreadModelSelection(serverConfig, thread);
     const modelUnavailable =
       selectedEnvironmentRuntime?.connectionState === "connected" &&
       isModelSelectionUnavailable(serverConfig, modelSelection, thread.projectId);
@@ -871,6 +879,7 @@ export function useThreadComposerState(input: {
         current.text !== draft.text ||
         JSON.stringify(current.context) !== JSON.stringify(draft.context) ||
         JSON.stringify(current.modelSelection) !== JSON.stringify(draft.modelSelection) ||
+        current.explicitAccount !== draft.explicitAccount ||
         current.runtimeMode !== draft.runtimeMode ||
         current.interactionMode !== draft.interactionMode ||
         current.attachments.length !== attachments.length ||
@@ -912,6 +921,10 @@ export function useThreadComposerState(input: {
       appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] !== true &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
+    const picksAccount = picksThreadAccount(draftModel, thread, serverConfig?.providers);
+    const explicitAccount = botChat
+      ? undefined
+      : (draft.explicitAccount ?? (picksAccount ? true : undefined));
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
@@ -923,6 +936,7 @@ export function useThreadComposerState(input: {
       attachments,
       context: draft.context,
       modelSelection,
+      ...(explicitAccount !== undefined ? { explicitAccount } : {}),
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(compactBeforeSend
@@ -941,6 +955,10 @@ export function useThreadComposerState(input: {
         scheduleUnusedComposerAttachmentCleanup(attachments);
       },
       (error: unknown) => {
+        updateComposerDraftSettings(threadKey, {
+          modelSelection: draft.modelSelection,
+          explicitAccount: draft.explicitAccount,
+        });
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.
         void mergeComposerDraftContent(threadKey, {
           text,
@@ -1098,6 +1116,7 @@ export function useThreadComposerState(input: {
     cancelQueuedRunEdit,
     onRemoveQueuedEditAttachment,
     modelSelection,
+    explicitAccount: botChat ? undefined : selectedDraft.explicitAccount,
     pendingHandoff,
     canSwitchThreadProvider,
     runtimeMode,

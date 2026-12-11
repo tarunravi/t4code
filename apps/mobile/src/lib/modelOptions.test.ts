@@ -10,8 +10,11 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 
+import { providerAccounts } from "../features/settings/providerAccountGroups";
 import {
+  automaticRoutingModelOption,
   buildModelOptions,
+  modelOptionForSelection,
   describeUnavailableModelSelection,
   groupByProvider,
   isModelSelectionUnavailable,
@@ -134,11 +137,435 @@ describe("mobile model options", () => {
         models: [{ slug: "test", name: "Test", capabilities: null }],
       })),
     } as unknown as ServerConfig;
+    const options = buildModelOptions(config, null, ProviderInstanceId.make("codex"), null);
+    expect(options.map((option) => option.providerKey)).toEqual(["codex"]);
+    expect(options.map((option) => option.selection.instanceId)).toEqual(["codex"]);
+    expect(options[0]?.accountOptions?.map((option) => option.selection.instanceId)).toEqual([
+      "codex",
+      "codex_work",
+    ]);
+  });
+
+  it("matches the web driver fallback without moving unknown Antigravity history", () => {
+    const config = {
+      providers: [
+        { instanceId: "codex", driver: "codex" },
+        { instanceId: "codex_work", driver: "codex" },
+        { instanceId: "google", driver: "antigravity" },
+        { instanceId: "google_work", driver: "antigravity" },
+      ].map((provider) => ({
+        ...provider,
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test", name: "Test", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
     expect(
       buildModelOptions(config, null, ProviderInstanceId.make("codex"), null).map(
         (option) => option.providerKey,
       ),
-    ).toEqual(["codex", "codex_work"]);
+    ).toEqual(["codex"]);
+    expect(
+      buildModelOptions(config, null, ProviderInstanceId.make("google"), null).map(
+        (option) => option.providerKey,
+      ),
+    ).toEqual(["antigravity"]);
+  });
+
+  it("suppresses account badges inside a logical multi-account provider", () => {
+    const config = {
+      providers: [
+        { instanceId: "codex", driver: "codex", displayName: "Personal" },
+        { instanceId: "codex_work", driver: "codex", displayName: "Work", accentColor: "#123456" },
+      ].map((provider) => ({
+        ...provider,
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test", name: "Test", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+    const selection = { instanceId: ProviderInstanceId.make("codex_work"), model: "saved" };
+    const options = buildModelOptions(config, selection, undefined, null);
+    expect(options.map((option) => option.providerBadge)).toEqual([undefined, undefined]);
+    expect(options.map((option) => option.providerKey)).toEqual(["codex", "codex"]);
+    expect(options[0]?.selection.instanceId).toBe("codex_work");
+    expect(options[1]?.selection.instanceId).toBe("codex_work");
+    expect(
+      buildModelOptions(
+        { ...config, providers: config.providers.slice(0, 1) },
+        null,
+        undefined,
+        null,
+      )[0]?.providerBadge,
+    ).toBeUndefined();
+  });
+
+  it("uses the logical provider id when a merged row is chosen for automatic routing", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "gpt", name: "GPT", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+    const row = buildModelOptions(config, { instanceId: work, model: "gpt" }, undefined, null).find(
+      (option) => option.selection.model === "gpt",
+    );
+
+    expect(row?.selection.instanceId).toBe("codex_work");
+    expect(row?.accountOptions?.map((option) => option.explicitAccount)).toEqual([true, true]);
+    expect(automaticRoutingModelOption(row!).selection.instanceId).toBe("codex");
+    expect(automaticRoutingModelOption(row!).explicitAccount).not.toBe(true);
+  });
+
+  it("merges account catalogs and chooses pinned compatible accounts", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [personal]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          [work]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+        modelAccounts: { codex: { shared: work } },
+      },
+      providers: [
+        {
+          instanceId: personal,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [
+            { slug: "shared", name: "Shared", capabilities: null },
+            { slug: "personal-only", name: "Personal Only", capabilities: null },
+          ],
+        },
+        {
+          instanceId: work,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [
+            { slug: "shared", name: "Shared", capabilities: null },
+            { slug: "work-only", name: "Work Only", capabilities: null },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(config, null, undefined, null);
+
+    expect(options.map((option) => option.selection.model)).toEqual([
+      "shared",
+      "personal-only",
+      "work-only",
+    ]);
+    expect(options.map((option) => option.providerKey)).toEqual(["codex", "codex", "codex"]);
+    expect(options.map((option) => option.providerLabel)).toEqual(["Codex", "Codex", "Codex"]);
+    expect(options.map((option) => option.selection.instanceId)).toEqual([work, personal, work]);
+    expect(groupByProvider(options)).toHaveLength(1);
+
+    const personalOnly = options.find((option) => option.selection.model === "personal-only");
+    expect(personalOnly?.accountOptions).toEqual([
+      expect.objectContaining({ selection: expect.objectContaining({ instanceId: personal }) }),
+      expect.objectContaining({
+        selection: expect.objectContaining({ instanceId: work }),
+        isUnavailable: true,
+        explicitAccount: true,
+      }),
+    ]);
+  });
+
+  it("uses the pinned account before the current account for a merged logical row", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [personal]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          [work]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+        modelAccounts: { codex: { shared: work } },
+      },
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "shared", name: "Shared", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+
+    const [option] = buildModelOptions(
+      config,
+      { instanceId: personal, model: "shared" },
+      undefined,
+      null,
+    );
+
+    expect(option?.selection.instanceId).toBe(work);
+    expect(
+      modelOptionForSelection([option!], { instanceId: personal, model: "shared" }),
+    ).toMatchObject({
+      selection: { instanceId: personal, model: "shared" },
+    });
+  });
+
+  it("keeps an alias's account-specific capabilities when reopening the picker", () => {
+    const personal = ProviderInstanceId.make("cursor");
+    const work = ProviderInstanceId.make("cursor_work");
+    const capabilities = { optionDescriptors: [] };
+    const config = {
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "cursor",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models:
+          instanceId === personal
+            ? [{ slug: "shared", name: "Shared", capabilities: null }]
+            : [{ slug: "work-slug", aliases: ["shared"], name: "Work model", capabilities }],
+      })),
+    } as unknown as ServerConfig;
+    const selection = { instanceId: work, model: "shared" };
+    const options = buildModelOptions(config, selection, undefined, null);
+
+    expect(modelOptionForSelection(options, selection)).toMatchObject({
+      selection,
+      capabilities,
+    });
+    const staleConfig = {
+      ...config,
+      providers: config.providers.map((provider) =>
+        provider.instanceId === work ? { ...provider, models: [] } : provider,
+      ),
+    };
+    const row = buildModelOptions(staleConfig, selection, undefined, null)[0];
+    expect(row?.selection.instanceId).toBe(personal);
+    expect(
+      row?.accountOptions?.find((choice) => choice.selection.instanceId === work)?.isUnavailable,
+    ).toBe(true);
+  });
+
+  it("keeps the current account as the merged row's compatible selection", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "shared", name: "Shared", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+
+    const [option] = buildModelOptions(
+      config,
+      { instanceId: work, model: "shared" },
+      undefined,
+      null,
+    );
+
+    expect(option?.providerKey).toBe("codex");
+    expect(option?.selection.instanceId).toBe(work);
+  });
+
+  it("uses the logical provider id when a merged row is chosen for automatic routing", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "gpt", name: "GPT", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+    const row = buildModelOptions(config, { instanceId: work, model: "gpt" }, undefined, null).find(
+      (option) => option.selection.model === "gpt",
+    );
+
+    expect(row?.selection.instanceId).toBe("codex_work");
+    expect(row?.accountOptions?.map((option) => option.explicitAccount)).toEqual([true, true]);
+    expect(automaticRoutingModelOption(row!).selection.instanceId).toBe("codex");
+    expect(automaticRoutingModelOption(row!).explicitAccount).not.toBe(true);
+  });
+
+  it("merges account catalogs and chooses pinned compatible accounts", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [personal]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          [work]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+        modelAccounts: { codex: { shared: work } },
+      },
+      providers: [
+        {
+          instanceId: personal,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [
+            { slug: "shared", name: "Shared", capabilities: null },
+            { slug: "personal-only", name: "Personal Only", capabilities: null },
+          ],
+        },
+        {
+          instanceId: work,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [
+            { slug: "shared", name: "Shared", capabilities: null },
+            { slug: "work-only", name: "Work Only", capabilities: null },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(config, null, undefined, null);
+
+    expect(options.map((option) => option.selection.model)).toEqual([
+      "shared",
+      "personal-only",
+      "work-only",
+    ]);
+    expect(options.map((option) => option.providerKey)).toEqual(["codex", "codex", "codex"]);
+    expect(options.map((option) => option.providerLabel)).toEqual(["Codex", "Codex", "Codex"]);
+    expect(options.map((option) => option.selection.instanceId)).toEqual([work, personal, work]);
+    expect(groupByProvider(options)).toHaveLength(1);
+
+    const personalOnly = options.find((option) => option.selection.model === "personal-only");
+    expect(personalOnly?.accountOptions).toEqual([
+      expect.objectContaining({ selection: expect.objectContaining({ instanceId: personal }) }),
+      expect.objectContaining({
+        selection: expect.objectContaining({ instanceId: work }),
+        isUnavailable: true,
+        explicitAccount: true,
+      }),
+    ]);
+  });
+
+  it("uses the pinned account before the current account for a merged logical row", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [personal]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          [work]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+        modelAccounts: { codex: { shared: work } },
+      },
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "shared", name: "Shared", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+
+    const [option] = buildModelOptions(
+      config,
+      { instanceId: personal, model: "shared" },
+      undefined,
+      null,
+    );
+
+    expect(option?.selection.instanceId).toBe(work);
+    expect(
+      modelOptionForSelection([option!], { instanceId: personal, model: "shared" }),
+    ).toMatchObject({
+      selection: { instanceId: personal, model: "shared" },
+    });
+  });
+
+  it("keeps an alias's account-specific capabilities when reopening the picker", () => {
+    const personal = ProviderInstanceId.make("cursor");
+    const work = ProviderInstanceId.make("cursor_work");
+    const capabilities = { optionDescriptors: [] };
+    const config = {
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "cursor",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models:
+          instanceId === personal
+            ? [{ slug: "shared", name: "Shared", capabilities: null }]
+            : [{ slug: "work-slug", aliases: ["shared"], name: "Work model", capabilities }],
+      })),
+    } as unknown as ServerConfig;
+    const selection = { instanceId: work, model: "shared" };
+    const options = buildModelOptions(config, selection, undefined, null);
+
+    expect(modelOptionForSelection(options, selection)).toMatchObject({
+      selection,
+      capabilities,
+    });
+    const staleConfig = {
+      ...config,
+      providers: config.providers.map((provider) =>
+        provider.instanceId === work ? { ...provider, models: [] } : provider,
+      ),
+    };
+    const row = buildModelOptions(staleConfig, selection, undefined, null)[0];
+    expect(row?.selection.instanceId).toBe(personal);
+    expect(
+      row?.accountOptions?.find((choice) => choice.selection.instanceId === work)?.isUnavailable,
+    ).toBe(true);
+  });
+
+  it("keeps the current account as the merged row's compatible selection", () => {
+    const personal = ProviderInstanceId.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const config = {
+      providers: [personal, work].map((instanceId) => ({
+        instanceId,
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "shared", name: "Shared", capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+
+    const [option] = buildModelOptions(
+      config,
+      { instanceId: work, model: "shared" },
+      undefined,
+      null,
+    );
+
+    expect(option?.providerKey).toBe("codex");
+    expect(option?.selection.instanceId).toBe(work);
   });
 
   it.each(["disabled", "unavailable", "missing"] as const)(
@@ -211,6 +638,150 @@ describe("mobile model options", () => {
     expect(isModelSelectionUnavailable(config, disabled, null)).toBe(true);
     expect(isModelSelectionUnavailable(config, removed, null)).toBe(false);
     expect(resolveSelectableModelSelection(null, disabled, null)).toBe(disabled);
+  });
+
+  describe("Antigravity selections", () => {
+    const selection = {
+      instanceId: ProviderInstanceId.make("google_work"),
+      model: "gemini-3.1-pro-high",
+      options: [{ id: "native-option", value: "saved/opaque-choice" }],
+    };
+    const model = {
+      slug: selection.model,
+      name: "Gemini 3.1 Pro High",
+      subProvider: "Google",
+      isCustom: false,
+      isDefault: true,
+      isLegacy: true,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "native-option",
+            label: "Native option",
+            type: "select",
+            options: [{ id: "current/default", label: "Default", isDefault: true }],
+            currentValue: "current/default",
+          },
+        ],
+      },
+    };
+    const config = {
+      providers: [
+        {
+          instanceId: selection.instanceId,
+          driver: "antigravity",
+          displayName: "Google Work",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [model],
+        },
+      ],
+    } as unknown as ServerConfig;
+
+    it.each([
+      ["disabled", { enabled: false }],
+      ["signed out", { auth: { status: "unauthenticated" } }],
+    ] as const)("keeps a %s provider's selection and known model details", (_state, update) => {
+      const unavailableConfig = {
+        ...config,
+        providers: config.providers.map((provider) => ({ ...provider, ...update })),
+      };
+
+      expect(resolveSelectableModelSelection(unavailableConfig, selection, null)).toBe(selection);
+      expect(resolveDefaultableModelSelection(unavailableConfig, selection, null)).toBe(selection);
+      expect(isModelSelectionUnavailable(unavailableConfig, selection, null)).toBe(true);
+      expect(buildModelOptions(unavailableConfig, null, undefined, null)).toEqual([]);
+      const [option] = buildModelOptions(unavailableConfig, selection, undefined, null);
+      expect(option).toMatchObject({
+        key: `antigravity:${selection.model}`,
+        label: model.name,
+        subtitle: "Google",
+        providerKey: "antigravity",
+        providerLabel: "Antigravity",
+        providerDriver: "antigravity",
+        isDefault: false,
+        isLegacy: true,
+        isUnavailable: true,
+        capabilities: model.capabilities,
+      });
+      expect(option?.selection).toBe(selection);
+    });
+
+    it("keeps an exact selection when its model leaves and returns to the catalog", () => {
+      const changedConfig = {
+        ...config,
+        providers: config.providers.map((provider) => ({
+          ...provider,
+          models: provider.models.map((model) => ({ ...model, slug: "gemini-3.1-pro-low" })),
+        })),
+      };
+
+      expect(resolveDefaultableModelSelection(changedConfig, selection, null)).toBe(selection);
+      expect(isModelSelectionUnavailable(changedConfig, selection, null)).toBe(true);
+      const options = buildModelOptions(changedConfig, selection, undefined, null);
+      const missing = options.find((option) => option.selection.model === selection.model);
+      expect(missing).toMatchObject({
+        label: selection.model,
+        providerLabel: "Antigravity",
+        providerDriver: "antigravity",
+        isUnavailable: true,
+        capabilities: null,
+      });
+      expect(missing?.selection).toBe(selection);
+      expect(
+        resolveNewTaskModelSelection({
+          draftSelection: null,
+          projectDefaultSelection: resolveDefaultableModelSelection(changedConfig, selection, null),
+          stickySelection: null,
+          modelOptions: options,
+        }),
+      ).toBe(selection);
+
+      const [restored] = buildModelOptions(config, selection, undefined, null);
+      expect(isModelSelectionUnavailable(config, selection, null)).toBe(false);
+      expect(restored?.isUnavailable).not.toBe(true);
+      expect(restored?.selection).toBe(selection);
+      expect(resolveDefaultableModelSelection(config, selection, null)).toBe(selection);
+      expect(
+        buildModelOptions(config, null, undefined, null)[0]?.selection.options,
+      ).toBeUndefined();
+    });
+
+    it("uses configured instance metadata when provider status is missing", () => {
+      const missingStatusConfig = {
+        providers: [],
+        settings: {
+          providerInstances: {
+            [selection.instanceId]: { driver: "antigravity", displayName: "Google Work" },
+          },
+        },
+      } as unknown as ServerConfig;
+
+      expect(resolveDefaultableModelSelection(missingStatusConfig, selection, null)).toBe(
+        selection,
+      );
+      expect(isModelSelectionUnavailable(missingStatusConfig, selection, null)).toBe(true);
+      expect(buildModelOptions(missingStatusConfig, selection, undefined, null)).toMatchObject([
+        {
+          providerDriver: "antigravity",
+          providerLabel: "Antigravity",
+          isUnavailable: true,
+          selection,
+        },
+      ]);
+    });
+
+    it("keeps offline selections without assuming that an unknown instance is Antigravity", () => {
+      const unknownConfig = { ...config, providers: [] };
+
+      expect(resolveDefaultableModelSelection(null, selection, null)).toBe(selection);
+      expect(isModelSelectionUnavailable(null, selection, null)).toBe(false);
+      expect(buildModelOptions(null, selection, undefined, null)[0]?.selection).toBe(selection);
+      expect(buildModelOptions(null, selection, undefined, null)[0]?.isUnavailable).not.toBe(true);
+      expect(isModelSelectionUnavailable(unknownConfig, selection, null)).toBe(false);
+      expect(resolveSelectableModelSelection(unknownConfig, selection, null)).toBeNull();
+    });
   });
 
   it("keeps legacy models out of implicit defaults", () => {
@@ -368,18 +939,92 @@ describe("synchronized mobile model visibility", () => {
     })),
   } as unknown as ServerConfig;
 
-  it("applies server visibility and ordering independently to each provider instance", () => {
+  it("applies logical provider visibility and ordering across a driver's accounts", () => {
     const options = buildModelOptions(config, null, undefined, null);
+    expect(options.map((option) => option.providerKey)).toEqual(["codex", "codex", "codex"]);
+    expect(options.map((option) => option.selection.model)).toEqual(["second", "first", "custom"]);
+    expect(new Set(options.map((option) => option.selection.instanceId))).toEqual(
+      new Set([provider]),
+    );
+  });
+
+  it("keeps logical ordering global when models are split across accounts", () => {
+    const splitConfig = {
+      ...config,
+      providers: config.providers.map((providerConfig, index) => ({
+        ...providerConfig,
+        models: index === 0 ? [models[1]!] : [models[2]!, models[3]!],
+      })),
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(splitConfig, null, undefined, null);
+
+    expect(options.map((option) => option.selection.model)).toEqual(["second", "first", "custom"]);
+    expect(options).toHaveLength(3);
+  });
+
+  it("exposes hidden built-ins for management without offering custom visibility controls", () => {
+    const options = buildModelOptions(
+      config,
+      { instanceId: provider, model: "hidden" },
+      provider,
+      null,
+      true,
+    );
+    expect(options.map((option) => option.selection.model)).toEqual([
+      "second",
+      "first",
+      "hidden",
+      "custom",
+    ]);
+    expect(options.find((option) => option.selection.model === "hidden")).toMatchObject({
+      isHidden: true,
+      canHide: true,
+    });
+    expect(options.find((option) => option.selection.model === "custom")).toMatchObject({
+      isHidden: false,
+      canHide: false,
+    });
+  });
+
+  it.each(["hidden", "missing"])("does not resurrect the hidden fallback %s", (model) => {
     expect(
-      options
-        .filter((option) => option.providerKey === provider)
-        .map((option) => option.selection.model),
+      buildModelOptions(config, { instanceId: provider, model }, provider, null).map(
+        (option) => option.selection.model,
+      ),
     ).toEqual(["second", "first", "custom"]);
+  });
+
+  // regression: #16816 sync model favorites and visibility across clients
+  it("keeps custom models visible and restores built-in models when the server clears hidden models", () => {
     expect(
-      options
-        .filter((option) => option.providerKey === other)
-        .map((option) => option.selection.model),
+      buildModelOptions(config, { instanceId: provider, model: "custom" }, provider, null).map(
+        (option) => option.selection.model,
+      ),
+    ).toContain("custom");
+    const cleared = { ...config, settings: { ...config.settings, providerModelPreferences: {} } };
+    expect(
+      buildModelOptions(cleared, null, provider, null).map((option) => option.selection.model),
     ).toEqual(["hidden", "first", "second", "custom"]);
+  });
+
+  it("offers the fallback on an instance named constructor without model preferences", () => {
+    const instanceId = ProviderInstanceId.make("constructor");
+    const named = {
+      ...config,
+      settings: {
+        ...config.settings,
+        providerInstances: {
+          [instanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+      },
+      providers: [{ ...config.providers[0], instanceId }],
+    } as unknown as ServerConfig;
+    expect(
+      buildModelOptions(named, { instanceId, model: "fallback" }, instanceId, null).map(
+        (option) => option.selection.model,
+      ),
+    ).toContain("fallback");
   });
 
   it("keeps a saved default alias on its catalog row and hides that row by its slug", () => {
@@ -474,5 +1119,154 @@ describe("synchronized mobile model visibility", () => {
         detail: "Example Corp's policy does not allow the Claude provider. Choose another model.",
       });
     });
+  });
+
+  it("matches a logical provider selection even when only a secondary account is enabled", () => {
+    const workId = ProviderInstanceId.make("codex_work");
+    const config = {
+      providers: [
+        {
+          instanceId: workId,
+          driver: "codex",
+          displayName: "Codex - Work",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "gpt-5.6-sol", name: "GPT", isCustom: false, capabilities: null }],
+        },
+      ],
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(config, null, undefined, null);
+    const logical = automaticRoutingModelOption(options[0]!);
+    expect(logical.selection).toEqual({ instanceId: "codex", model: "gpt-5.6-sol" });
+    expect(modelOptionForSelection(options, logical.selection)).toBe(options[0]);
+  });
+
+  it("collapses Cursor accounts that offer grok-4.7, and keeps exhausted accounts off their own row", () => {
+    const cursor = ProviderDriverKind.make("cursor");
+    const exhausted = {
+      checkedAt: "2026-06-01T00:00:00.000Z",
+      windows: [
+        {
+          id: "apiPercentUsed",
+          kind: "monthly" as const,
+          label: "API",
+          usedPercent: 100,
+          resetsAt: "2099-01-01T00:00:00.000Z",
+        },
+        {
+          id: "autoPercentUsed",
+          kind: "monthly" as const,
+          label: "Auto",
+          usedPercent: 100,
+          resetsAt: "2099-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    const account = (instanceId: string, displayName: string, limits?: typeof exhausted) => ({
+      instanceId,
+      driver: "cursor",
+      displayName,
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      models: [{ slug: "grok-4.7", name: "Grok 4.7", isCustom: false, capabilities: null }],
+      ...(limits ? { usageLimits: limits } : {}),
+    });
+    const providers = [
+      account("cursor_2", "Cursor account 2"),
+      account("cursor_3", "Cursor account 3"),
+      account("cursor_4", "Cursor account 4", exhausted),
+    ];
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          cursor_2: { driver: cursor, enabled: true, displayName: "Cursor account 2" },
+          cursor_3: { driver: cursor, enabled: true, displayName: "Cursor account 3" },
+          cursor_4: { driver: cursor, enabled: true, displayName: "Cursor account 4" },
+        },
+        modelAccounts: { cursor: { "grok-4.7": ProviderInstanceId.make("cursor_3") } },
+      },
+      providers,
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(config, null, undefined, null);
+    const rows = options.filter((option) => option.selection.model === "grok-4.7");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.providerLabel).toBe("Grok Build");
+    expect(rows.map((option) => option.accountLabel)).toEqual([undefined]);
+    expect(rows[0]?.poolBlock).toBeUndefined();
+    expect(automaticRoutingModelOption(rows[0]!).selection.instanceId).toBe("cursor");
+    expect(
+      providerAccounts(
+        cursor,
+        config.providers,
+        { "grok-4.7": ProviderInstanceId.make("cursor_3") },
+        new Set(),
+      ).accounts.map((account) => account.label),
+    ).toEqual(["Cursor account 2", "Cursor account 3", "Cursor account 4"]);
+
+    const spent = buildModelOptions(
+      {
+        ...config,
+        providers: providers.map((provider) => ({ ...provider, usageLimits: exhausted })),
+      } as unknown as ServerConfig,
+      null,
+      undefined,
+      null,
+    );
+    expect(spent.filter((option) => option.slug === "grok-4.7")).toEqual([
+      expect.objectContaining({ poolBlock: "exhausted", isUnavailable: true }),
+    ]);
+  });
+
+  it("pools Cursor, Codex, and Antigravity into one section each", () => {
+    const account = (instanceId: string, driver: string, slug: string) => ({
+      instanceId,
+      driver,
+      displayName: instanceId,
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      models: [{ slug, name: slug, isCustom: false, capabilities: null }],
+    });
+    const cursor = ProviderDriverKind.make("cursor");
+    const codex = ProviderDriverKind.make("codex");
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const config = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          cursor_a: { driver: cursor, enabled: true, displayName: "Cursor A" },
+          cursor_b: { driver: cursor, enabled: true, displayName: "Cursor B" },
+          codex_a: { driver: codex, enabled: true, displayName: "Codex A" },
+          codex_b: { driver: codex, enabled: true, displayName: "Codex B" },
+          google_a: { driver: antigravity, enabled: true, displayName: "Google A" },
+          google_b: { driver: antigravity, enabled: true, displayName: "Google B" },
+        },
+        accountPools: { codex: true },
+      },
+      providers: [
+        account("cursor_a", "cursor", "grok-4.7"),
+        account("cursor_b", "cursor", "grok-4.7"),
+        account("codex_a", "codex", "gpt-5.5"),
+        account("codex_b", "codex", "gpt-5.5"),
+        account("google_a", "antigravity", "gemini-3"),
+        account("google_b", "antigravity", "gemini-3"),
+      ],
+    } as unknown as ServerConfig;
+
+    const groups = groupByProvider(buildModelOptions(config, null, undefined, null));
+
+    expect(
+      groups.map((group) => [group.providerKey, group.providerLabel, group.models.length]),
+    ).toEqual([
+      ["cursor", "Grok Build", 1],
+      ["codex", "Codex", 1],
+      ["antigravity", "Antigravity", 1],
+    ]);
   });
 });

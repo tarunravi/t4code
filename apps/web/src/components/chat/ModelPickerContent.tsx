@@ -71,8 +71,15 @@ import {
   isProviderInstancePickerReady,
   isProviderInstancePickerVisible,
   shouldShowInstanceBadge,
+  type LogicalProviderInstanceEntry,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import {
+  modelAccountChoices,
+  modelRowAccountChipLabels,
+  type PooledModelDisabledReason,
+} from "./ProviderModelPicker.logical";
+import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
 
@@ -142,6 +149,66 @@ function shouldOfferModelPickerSetup(
       entry.snapshot.auth.status === "unauthenticated" ||
       !options.some((option) => !option.isUnavailable))
   );
+}
+
+function ModelAccountSelect({
+  logicalEntry,
+  model,
+  currentAccountInstanceId,
+  accountOffersModel,
+  getAccountDisabledReason,
+  onPick,
+}: {
+  readonly logicalEntry: LogicalProviderInstanceEntry;
+  readonly model: string;
+  readonly currentAccountInstanceId: ProviderInstanceId | undefined;
+  readonly accountOffersModel: (entry: ProviderInstanceEntry, model: string) => boolean;
+  readonly getAccountDisabledReason?:
+    | ((instanceId: ProviderInstanceId, model: string) => string | null)
+    | undefined;
+  readonly onPick: (accountInstanceId: ProviderInstanceId) => void;
+}) {
+  const gt = useGT();
+  const choices = modelAccountChoices(logicalEntry, model, accountOffersModel);
+  if (choices.length < 2) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-0.5">
+      {choices.map((choice) => {
+        const label = choice.entry.displayName;
+        const unavailable = choice.selectable
+          ? (getAccountDisabledReason?.(choice.entry.instanceId, model) ?? null)
+          : choice.compatible
+            ? gt`${{ account: label }} is unavailable for ${{ model }}`
+            : gt`${{ account: label }} does not offer ${{ model }}`;
+        return (
+          <InlineButton
+            key={choice.entry.instanceId}
+            tone={choice.entry.instanceId === currentAccountInstanceId ? "default" : "muted"}
+            disabled={unavailable !== null}
+            aria-label={unavailable ?? gt`Use ${{ account: label }} for ${{ model }}`}
+            title={unavailable ?? label}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPick(choice.entry.instanceId);
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {providerInstanceInitials(label)}
+          </InlineButton>
+        );
+      })}
+    </span>
+  );
+}
+
+function pooledModelDisabledLabel(
+  reason: PooledModelDisabledReason,
+  gt: ReturnType<typeof useGT>,
+): string {
+  return reason === "exhausted"
+    ? gt`Every account is out of usage for this model`
+    : gt`No signed-in account can run this model`;
 }
 
 function adjacentModelPickerProvider(input: {
@@ -349,19 +416,29 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   /** Keeps the open provider tab's catalog fresh for this directory. */
   workspaceCwd?: string | null;
   activeInstanceId: ProviderInstanceId;
+  /** Concrete account behind the logical active provider, when they differ. */
+  activeAccountInstanceId?: ProviderInstanceId;
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
-  instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  instanceEntries: ReadonlyArray<LogicalProviderInstanceEntry>;
   keybindings?: ResolvedKeybindingsConfig;
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   terminalOpen: boolean;
   onRequestClose?: () => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
-  onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  accountOffersModel: (entry: ProviderInstanceEntry, model: string) => boolean;
+  getAccountDisabledReason?:
+    | ((instanceId: ProviderInstanceId, model: string) => string | null)
+    | undefined;
+  onInstanceModelChange: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    accountInstanceId?: ProviderInstanceId,
+  ) => void;
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
   searchInputRef: RefObject<HTMLInputElement | null>;
   /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */
@@ -393,6 +470,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   useLayoutEffect(() => registerModelPickerContent(), []);
   const highlightedModelKeyRef = useRef<string | null>(null);
   const { favorites } = useEnvironmentModelPreferences(props.environmentId);
+  const logicalInstanceIdFor = (instanceId: ProviderInstanceId) =>
+    instanceEntries.find(
+      (entry) =>
+        entry.instanceId === instanceId ||
+        entry.accountEntries.some((account) => account.instanceId === instanceId),
+    )?.instanceId ?? instanceId;
+  const logicalFavorites = favorites.map((favorite) => ({
+    ...favorite,
+    provider: logicalInstanceIdFor(favorite.provider),
+  }));
   const activeEntry = props.instanceEntries.find(
     (entry) => entry.instanceId === props.activeInstanceId,
   );
@@ -407,13 +494,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     ? modelPickerModelKey(props.activeInstanceId, activeModelSlug)
     : null;
   const selectedModelKeys = props.selectedModels?.map((selection) => {
-    const entry = instanceEntries.find((entry) => entry.instanceId === selection.instanceId);
+    const selectionInstanceId = logicalInstanceIdFor(selection.instanceId);
+    const entry = instanceEntries.find((entry) => entry.instanceId === selectionInstanceId);
     const model = resolveModelPickerSelectedModel({
       driverKind: entry?.driverKind,
       model: selection.model,
-      options: modelOptionsByInstance.get(selection.instanceId) ?? [],
+      options: modelOptionsByInstance.get(selectionInstanceId) ?? [],
     });
-    return modelPickerModelKey(selection.instanceId, model?.slug ?? selection.model);
+    return modelPickerModelKey(selectionInstanceId, model?.slug ?? selection.model);
   });
   const selectedModelKeySet = new Set(
     selectedModelKeys ?? (activeModelKey ? [activeModelKey] : []),
@@ -445,7 +533,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ) {
         return props.activeInstanceId;
       }
-      const hasPickableFavorite = favorites.some((favorite) => {
+      const hasPickableFavorite = logicalFavorites.some((favorite) => {
         const entry = instanceEntries.find((entry) => entry.instanceId === favorite.provider);
         return (
           entry !== undefined &&
@@ -467,9 +555,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const { scanning: workspaceModelsScanning } = useProviderWorkspaceSnapshotRefresh({
     environmentId: props.environmentId,
     gitCwd: props.workspaceCwd ?? null,
-    instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
+    instanceId:
+      selectedInstanceId === "favorites"
+        ? undefined
+        : (instanceEntries.find((entry) => entry.instanceId === selectedInstanceId)
+            ?.accountEntries[0]?.instanceId ?? selectedInstanceId),
   });
-  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
+  const favoritesSet = new Set(
+    logicalFavorites.map((fav) => providerModelKey(fav.provider, fav.model)),
+  );
   const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
     () =>
       new Set<ProviderInstanceId>(
@@ -526,12 +620,27 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     });
   };
 
+  const modelDisabledReason = (instanceId: ProviderInstanceId, modelSlug: string) => {
+    const locked = getModelDisabledReason?.(instanceId, modelSlug);
+    if (locked) return locked;
+    const entry = instanceEntries.find((candidate) => candidate.instanceId === instanceId);
+    const block = entry
+      ? modelAccountChoices(entry, modelSlug, props.accountOffersModel)[0]?.disabledReason
+      : undefined;
+    return block ? pooledModelDisabledLabel(block, gt) : null;
+  };
+
   const handleModelSelect = (
     modelSlug: string,
     instanceId: ProviderInstanceId,
     additive = false,
+    accountInstanceId?: ProviderInstanceId,
   ): string | null => {
-    if (getModelDisabledReason?.(instanceId, modelSlug)) {
+    if (
+      modelDisabledReason(instanceId, modelSlug) ||
+      (accountInstanceId !== undefined &&
+        props.getAccountDisabledReason?.(accountInstanceId, modelSlug))
+    ) {
       return null;
     }
     const options = modelOptionsByInstance.get(instanceId);
@@ -547,7 +656,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     if (additive && onToggleModel) {
       onToggleModel(instanceId, resolvedModel);
     } else {
-      onInstanceModelChange(instanceId, resolvedModel);
+      onInstanceModelChange(instanceId, resolvedModel, accountInstanceId);
     }
     return resolvedModel;
   };
@@ -563,12 +672,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
   const entryByInstanceId = new Map(instanceEntries.map((entry) => [entry.instanceId, entry]));
   const matchesLockedProvider = (
-    entry: Pick<ProviderInstanceEntry, "driverKind" | "continuationGroupKey">,
+    entry: Pick<ProviderInstanceEntry, "instanceId" | "driverKind" | "continuationGroupKey">,
   ): boolean => {
     if (lockedProvider === null) return true;
     if (entry.driverKind !== lockedProvider) return false;
     if (!lockedContinuationGroupKey) return true;
-    return entry.continuationGroupKey === lockedContinuationGroupKey;
+    return (
+      entry.continuationGroupKey === lockedContinuationGroupKey ||
+      entryByInstanceId
+        .get(entry.instanceId)
+        ?.accountEntries.some(
+          (account) => account.continuationGroupKey === lockedContinuationGroupKey,
+        ) === true
+    );
   };
 
   const selectableUnavailableInstanceIds = (() => {
@@ -844,7 +960,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   });
 
   const modelJumpModelKeys = visibleModels
-    .filter((model) => !getModelDisabledReason?.(model.instanceId, model.slug))
+    .filter((model) => !modelDisabledReason(model.instanceId, model.slug))
     .slice(0, MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length)
     .map((model) => modelPickerModelKey(model.instanceId, model.slug));
   const allItemKeys = ((): string[] => [
@@ -1212,14 +1328,33 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 if (!model) {
                   return null;
                 }
-                const disabledReason =
-                  getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                const disabledReason = modelDisabledReason(model.instanceId, model.slug);
+                const rowEntry = entryByInstanceId.get(model.instanceId);
+                const accountSelect = rowEntry ? (
+                  <ModelAccountSelect
+                    logicalEntry={rowEntry}
+                    model={model.slug}
+                    accountOffersModel={props.accountOffersModel}
+                    getAccountDisabledReason={props.getAccountDisabledReason}
+                    currentAccountInstanceId={
+                      model.slug === activeModelSlug ? props.activeAccountInstanceId : undefined
+                    }
+                    onPick={(accountInstanceId) => {
+                      handleModelSelect(model.slug, model.instanceId, false, accountInstanceId);
+                    }}
+                  />
+                ) : null;
                 return (
                   <ModelListRow
                     key={modelKey}
                     index={index}
                     slug={model.slug}
                     name={model.name}
+                    accountChipLabels={modelRowAccountChipLabels(
+                      rowEntry
+                        ? modelAccountChoices(rowEntry, model.slug, props.accountOffersModel)
+                        : [],
+                    )}
                     subProvider={model.subProvider}
                     instanceId={model.instanceId}
                     driverKind={model.driverKind}
@@ -1239,6 +1374,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     unavailable={model.isUnavailable === true}
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
+                    accountSelect={accountSelect}
                     onToggleFavorite={toggleFavorite}
                   />
                 );

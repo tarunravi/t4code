@@ -1,4 +1,5 @@
 import type {
+  BotId,
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
   OrchestrationV2SearchThreadInput,
@@ -16,6 +17,12 @@ import {
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadIssueKeysEqual } from "@t3tools/contracts";
+import {
+  limitedAccountOf,
+  routeCommandModelAccount,
+  type ModelAccountSwitch,
+} from "./modelAccountRouting.ts";
+import { ModelAccountPool, recordPlacement } from "./ModelAccountPool.ts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -621,6 +628,17 @@ export interface OrchestratorV2Shape {
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
   ) => Effect.Effect<ThreadId | null, OrchestratorV2Error>;
+  /** A live thread tagged with this bot, archived ones included. */
+  readonly findManagedBotThreadId: (
+    botId: BotId,
+  ) => Effect.Effect<ThreadId | null, OrchestratorV2Error>;
+  readonly listManagedBotThreadIds: (
+    botId: BotId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
+  /** Like the projection read: a missing thread is null. */
+  readonly findThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<OrchestrationV2AppThread | null, OrchestratorV2Error>;
   /** Titles of the given threads that exist, archived ones included. */
   readonly getThreadLinkMetadata: (
     threadIds: ReadonlyArray<ThreadId>,
@@ -942,6 +960,7 @@ function threadCreateInitialMessage(
     commandId: command.commandId,
     threadId: command.threadId,
     modelSelection: command.modelSelection,
+    ...(command.explicitAccount !== undefined ? { explicitAccount: command.explicitAccount } : {}),
     dispatchMode:
       workspaceStrategy === undefined
         ? { type: "start_immediately" }
@@ -1859,6 +1878,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Optional so harnesses without provider snapshots still build; threads then keep their account.
+  const modelAccountPool = yield* Effect.serviceOption(ModelAccountPool);
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -4427,6 +4448,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
+      ...(command.managedByBotId === undefined ? {} : { managedByBotId: command.managedByBotId }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
@@ -8914,6 +8936,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ordinal,
         providerInstanceId: modelSelection.instanceId,
         modelSelection,
+        ...(command.explicitAccount !== undefined
+          ? { explicitAccount: command.explicitAccount }
+          : {}),
         providerThreadId: queuedProviderThread.id,
         userMessageId: command.messageId,
         rootNodeId,
@@ -9361,6 +9386,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ordinal,
         providerInstanceId: modelSelection.instanceId,
         modelSelection,
+        ...(command.explicitAccount !== undefined
+          ? { explicitAccount: command.explicitAccount }
+          : {}),
         providerThreadId,
         userMessageId: command.messageId,
         rootNodeId,
@@ -13752,10 +13780,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
-    let updatedRun =
-      command.modelSelection === undefined
-        ? queuedRun
-        : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
+    let updatedRun = queuedRun;
+    if (command.modelSelection !== undefined) {
+      // A replacement selection recomputes provenance: only an explicit pick on this edit pins
+      // the account; an ordinary logical pick remains poolable, while a text-only edit keeps both.
+      const { explicitAccount: _previousExplicitAccount, ...withoutPreviousExplicitAccount } =
+        queuedRun;
+      updatedRun = {
+        ...withoutPreviousExplicitAccount,
+        modelSelection,
+        providerInstanceId: modelSelection.instanceId,
+        ...(command.explicitAccount !== undefined
+          ? { explicitAccount: command.explicitAccount }
+          : {}),
+      };
+    }
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
       (isSlashCommand({
@@ -18478,8 +18517,173 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const routeModelAccount = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    return yield* routeCommandModelAccount(
+      yield* serverSettings.getSettings.pipe(Effect.orDie),
+      command,
+      {
+        nowMs,
+        // A thread that cannot be read routes machine-wide; the dispatch then reports the failure.
+        thread: (threadId) =>
+          projectionStore.getThreadShell(threadId).pipe(
+            Effect.map((shell) =>
+              shell === null
+                ? null
+                : {
+                    projectId: shell.projectId,
+                    modelSelection: shell.modelSelection,
+                    parentThreadId: shell.lineage.parentThreadId,
+                    limitedInstanceId: limitedAccountOf(shell, nowMs),
+                  },
+            ),
+            Effect.orElseSucceed(() => null),
+          ),
+        pool: Option.match(modelAccountPool, {
+          onNone: () => Effect.succeed(null),
+          onSome: (pool) =>
+            Effect.all({
+              providers: pool.providers,
+              cooldowns: pool.cooldowns,
+              reservations: pool.reservations,
+            }),
+        }),
+      },
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      ),
+    );
+  });
+
+  // Left at the end of the last run on the old account, so it reads before the next turn.
+  const recordModelAccountSwitch = Effect.fn("Orchestrator.recordModelAccountSwitch")(function* (
+    switched: ModelAccountSwitch,
+    commandId: CommandId,
+  ) {
+    const { runs } = yield* projectionStore.getThreadRecords(switched.threadId, ["runs"]);
+    const run = runs
+      .filter((candidate) => candidate.providerInstanceId === switched.from)
+      .reduce<OrchestrationV2Run | undefined>(
+        (latest, candidate) =>
+          latest === undefined || candidate.ordinal > latest.ordinal ? candidate : latest,
+        undefined,
+      );
+    if (run === undefined) return;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const name = (instanceId: ProviderInstanceId) =>
+      settings.providerInstances[instanceId]?.displayName?.trim() || instanceId;
+    const now = yield* DateTime.now;
+    yield* writeSystemEvents([
+      {
+        type: "turn-item.updated",
+        threadId: switched.threadId,
+        runId: run.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: idAllocator.derive.runSignalTurnItem({
+            runId: run.id,
+            signal: `account-switch:${commandId}`,
+          }),
+          threadId: switched.threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: run.ordinal * 100 + 99,
+          type: "system_notice" as const,
+          status: "completed" as const,
+          level: "info" as const,
+          title: "Switched account",
+          message:
+            switched.reason === "usage_limit"
+              ? `${name(switched.from)} hit its usage limit, so this thread continues on ${name(switched.to)}.`
+              : `${name(switched.from)} can't run this thread right now, so it continues on ${name(switched.to)}.`,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      },
+    ]);
+  });
+
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
-  const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
+  const dispatchWithReceipt = Effect.fnUntraced(function* (requestedCommand: DispatchCommand) {
+    const routing: { switched: ModelAccountSwitch | null; reserved: boolean } = {
+      switched: null,
+      reserved: false,
+    };
+    const routeAccount = (command: DispatchCommand) =>
+      routeModelAccount(command).pipe(
+        Effect.map((routed) => {
+          routing.switched = routed.switched;
+          return routed.command;
+        }),
+      );
+    // Routing reads the thread's binding, so it runs under the thread's lock: two turns racing on
+    // one thread cannot each pick an account from the same stale binding. A new thread's
+    // placement also holds the pool's lock until it reserves, so threads started together spread.
+    const route = (command: DispatchCommand) => {
+      if (!("modelSelection" in command) || command.modelSelection === undefined) {
+        return Effect.succeed(command);
+      }
+      if (
+        Option.isNone(modelAccountPool) ||
+        (command.type !== "thread.create" && command.type !== "delegated_task.request")
+      ) {
+        return routeAccount(command);
+      }
+      const pool = modelAccountPool.value;
+      return pool.withPlacement(
+        routeAccount(command).pipe(
+          Effect.tap((routed) =>
+            "modelSelection" in routed && routed.modelSelection !== undefined
+              ? recordPlacement(pool, requestedCommand.commandId, routed.modelSelection).pipe(
+                  Effect.map((reserved) => {
+                    routing.reserved = reserved;
+                  }),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+    };
+    const result = yield* dispatchRoutedWithReceipt(requestedCommand, route).pipe(
+      // A replayed or refused command created no thread, so its placement no longer counts.
+      Effect.onExit((exit) =>
+        routing.reserved &&
+        Option.isSome(modelAccountPool) &&
+        (Exit.isFailure(exit) || exit.value.replayed === true)
+          ? modelAccountPool.value.release(requestedCommand.commandId)
+          : Effect.void,
+      ),
+    );
+    const { switched } = routing;
+    if (switched !== null && result.replayed !== true) {
+      yield* recordModelAccountSwitch(switched, requestedCommand.commandId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.model-account-switch.notice-failed", {
+            threadId: switched.threadId,
+            cause,
+          }),
+        ),
+      );
+    }
+    return result;
+  });
+
+  const dispatchRoutedWithReceipt = Effect.fnUntraced(function* (
+    command: DispatchCommand,
+    route: (command: DispatchCommand) => Effect.Effect<DispatchCommand, OrchestratorDispatchError>,
+  ) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (
@@ -18495,9 +18699,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* awaitLaunchWorktree(command.threadId);
     }
+    // Routing keeps the thread id, so the lock it runs under is the routed command's lock too.
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command),
+      route(command).pipe(Effect.flatMap((routed) => dispatchWithReceiptEffect(routed))),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
@@ -19399,6 +19604,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return projectionStore
         .findGuestShareThreadId(shareId)
         .pipe(Effect.mapError(shellProjectionError));
+    }),
+    findManagedBotThreadId: Effect.fn("OrchestratorV2.findManagedBotThreadId")(function (botId) {
+      return projectionStore
+        .findManagedBotThreadId(botId)
+        .pipe(Effect.mapError(shellProjectionError));
+    }),
+    listManagedBotThreadIds: Effect.fn("OrchestratorV2.listManagedBotThreadIds")(function (botId) {
+      return projectionStore
+        .listManagedBotThreadIds(botId)
+        .pipe(Effect.mapError(shellProjectionError));
+    }),
+    findThread: Effect.fn("OrchestratorV2.findThread")(function (threadId) {
+      return projectionStore
+        .findThread(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     }),
     getThreadLinkMetadata: Effect.fn("OrchestratorV2.getThreadLinkMetadata")(function (threadIds) {
       return projectionStore

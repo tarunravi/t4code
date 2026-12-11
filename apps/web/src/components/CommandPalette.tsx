@@ -156,7 +156,7 @@ import {
   useDescendantSubagentShells,
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
-  useProjects,
+  useListedProjects,
   useQuietThreadProjection,
   useServerConfigs,
   useVisibleThreadShells,
@@ -564,7 +564,7 @@ function OpenCommandPaletteDialog(props: {
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
   const paletteRouteTarget = useThreadRouteTarget();
-  const projects = useProjects();
+  const projects = useListedProjects();
   const referenceThreadRef =
     pathname === "/pull-requests"
       ? environments.some((environment) => environment.serverConfig !== null)

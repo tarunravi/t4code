@@ -1,16 +1,20 @@
 import {
+  ForwardCompatibleArray,
   USAGE_CONTRACT_VERSION,
   USAGE_MERGE_COMPATIBLE_SINCE,
+  BotId,
   type EnvironmentId,
-  type UsageBucket,
+  ProviderInstanceId,
+  UsageBucket,
   type UsageDay,
-  type UsageProviderKind,
+  UsageProviderKind,
+  UsageSource,
   UsageSummary,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
+import { isModelCostUnknown, mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
 
@@ -45,6 +49,7 @@ function summary(
     volumeId?: string;
     physicalSourceId?: string;
     distinctSessions?: number;
+    instanceId?: ProviderInstanceId;
   }[],
   contractVersion: number = USAGE_CONTRACT_VERSION,
 ): UsageSummary {
@@ -71,6 +76,7 @@ function summary(
       malformedRecords: 0,
       distinctSessions: source.distinctSessions ?? 1,
       message: null,
+      ...(source.instanceId === undefined ? {} : { instanceId: source.instanceId }),
     })),
     pricing: { status: "fresh", source: "litellm", fetchedAt: null, knownModels: 10 },
     scanDurationMs: 1,
@@ -82,6 +88,154 @@ function environment(id: string, usageSummary: UsageSummary): EnvironmentUsage {
 }
 
 describe("mergeUsage", () => {
+  it("splits usage by the account each source reads", () => {
+    const personal = ProviderInstanceId.make("antigravity");
+    const work = ProviderInstanceId.make("antigravity_work");
+    const source = (homePath: string, instanceId?: ProviderInstanceId) => ({
+      provider: "antigravity" as const,
+      hostId: "mac",
+      homePath,
+      ...(instanceId === undefined ? {} : { instanceId }),
+    });
+    const merged = mergeUsage(
+      [
+        environment(
+          "mac",
+          summary(
+            [
+              bucket({ provider: "antigravity", sourcePath: "/profiles/a", costUsd: 6 }),
+              bucket({
+                provider: "antigravity",
+                sourcePath: "/profiles/a",
+                day: "2026-08-08" as UsageDay,
+                costUsd: 6,
+              }),
+              bucket({ provider: "antigravity", sourcePath: "/profiles/b", costUsd: 4 }),
+              bucket({ provider: "antigravity", sourcePath: "/shared", costUsd: 4 }),
+            ],
+            [source("/profiles/a", personal), source("/profiles/b", work), source("/shared")],
+          ),
+        ),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(
+      merged.accounts.map((account) => [account.instanceId, account.costUsd, account.costShare]),
+    ).toEqual([
+      [personal, 12, 0.6],
+      [work, 4, 0.2],
+    ]);
+  });
+
+  it("splits usage by bot, with one row for everything no bot spent", () => {
+    const lumi = BotId.make("bot-lumi");
+    const kai = BotId.make("bot-kai");
+    const merged = mergeUsage(
+      [
+        environment(
+          "mac",
+          summary(
+            [
+              bucket({ botId: lumi, costUsd: 5 }),
+              bucket({ botId: lumi, day: "2026-08-08" as UsageDay, costUsd: 1 }),
+              bucket({ botId: kai, costUsd: 2 }),
+              bucket({ costUsd: 2 }),
+            ],
+            [{ provider: "claude", hostId: "mac", homePath: "/Users/t/.claude" }],
+          ),
+        ),
+        environment(
+          "linux",
+          summary(
+            [bucket({ costUsd: 10 })],
+            [{ provider: "claude", hostId: "linux", homePath: "/home/t/.claude" }],
+          ),
+        ),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.bots.map((bot) => [bot.environmentId, bot.botId, bot.costUsd])).toEqual([
+      [null, null, 12],
+      ["mac", lumi, 6],
+      ["mac", kai, 2],
+    ]);
+    expect(merged.bots[1]?.costShare).toBe(0.3);
+  });
+
+  it("splits usage by the account each source reads", () => {
+    const personal = ProviderInstanceId.make("antigravity");
+    const work = ProviderInstanceId.make("antigravity_work");
+    const source = (homePath: string, instanceId?: ProviderInstanceId) => ({
+      provider: "antigravity" as const,
+      hostId: "mac",
+      homePath,
+      ...(instanceId === undefined ? {} : { instanceId }),
+    });
+    const merged = mergeUsage(
+      [
+        environment(
+          "mac",
+          summary(
+            [
+              bucket({ provider: "antigravity", sourcePath: "/profiles/a", costUsd: 6 }),
+              bucket({
+                provider: "antigravity",
+                sourcePath: "/profiles/a",
+                day: "2026-08-08" as UsageDay,
+                costUsd: 6,
+              }),
+              bucket({ provider: "antigravity", sourcePath: "/profiles/b", costUsd: 4 }),
+              bucket({ provider: "antigravity", sourcePath: "/shared", costUsd: 4 }),
+            ],
+            [source("/profiles/a", personal), source("/profiles/b", work), source("/shared")],
+          ),
+        ),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(
+      merged.accounts.map((account) => [account.instanceId, account.costUsd, account.costShare]),
+    ).toEqual([
+      [personal, 12, 0.6],
+      [work, 4, 0.2],
+    ]);
+  });
+
+  it("splits usage by bot, with one row for everything no bot spent", () => {
+    const lumi = BotId.make("bot-lumi");
+    const kai = BotId.make("bot-kai");
+    const merged = mergeUsage(
+      [
+        environment(
+          "mac",
+          summary(
+            [
+              bucket({ botId: lumi, costUsd: 5 }),
+              bucket({ botId: lumi, day: "2026-08-08" as UsageDay, costUsd: 1 }),
+              bucket({ botId: kai, costUsd: 2 }),
+              bucket({ costUsd: 2 }),
+            ],
+            [{ provider: "claude", hostId: "mac", homePath: "/Users/t/.claude" }],
+          ),
+        ),
+        environment(
+          "linux",
+          summary(
+            [bucket({ costUsd: 10 })],
+            [{ provider: "claude", hostId: "linux", homePath: "/home/t/.claude" }],
+          ),
+        ),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.bots.map((bot) => [bot.environmentId, bot.botId, bot.costUsd])).toEqual([
+      [null, null, 12],
+      ["mac", lumi, 6],
+      ["mac", kai, 2],
+    ]);
+    expect(merged.bots[1]?.costShare).toBe(0.3);
+  });
+
   it("counts a shared transcript directory once", () => {
     const shared = { provider: "claude" as const, hostId: "mac", homePath: "/home/theo/.claude" };
     const merged = mergeUsage(
@@ -362,5 +516,179 @@ describe("mergeUsage", () => {
         expect(merged.duplicateSources).toEqual([`windows: ${windows.homePath}`]);
       }
     });
+  });
+
+  it("older usage codecs keep known buckets and sources alongside Devin", () => {
+    const legacyProvider = Schema.Literals(
+      UsageProviderKind.literals.filter((kind) => kind !== "devin"),
+    );
+    const legacySummary = UsageSummary.mapFields((fields) => ({
+      ...fields,
+      buckets: ForwardCompatibleArray(
+        UsageBucket.mapFields((bucket) => ({ ...bucket, provider: legacyProvider })),
+      ),
+      sources: ForwardCompatibleArray(
+        UsageSource.mapFields((source) => ({
+          ...source,
+          fingerprint: source.fingerprint.mapFields((fingerprint) => ({
+            ...fingerprint,
+            provider: legacyProvider,
+          })),
+        })),
+      ),
+    }));
+    const legacyData = summary(
+      [bucket()],
+      [{ provider: "claude", homePath: "/claude", hostId: "mac" }],
+    );
+    const currentData = summary(
+      [...legacyData.buckets, bucket({ provider: "devin" })],
+      [
+        { provider: "claude", homePath: "/claude", hostId: "mac" },
+        { provider: "devin", homePath: "/devin", hostId: "mac" },
+      ],
+    );
+
+    expect(Schema.decodeUnknownSync(legacySummary)(currentData)).toEqual(legacyData);
+  });
+
+  it("merges Devin buckets and keeps unpriced Devin tokens in provider and model totals", () => {
+    const devinBucket = bucket({
+      provider: "devin",
+      model: "swe-2-1-medium",
+      sourcePath: "/devin/cli",
+      costUsd: 0,
+      cacheSavingsUsd: 0,
+      costSource: "unpriced",
+      records: 3,
+      unpricedRecords: 3,
+      unpricedTokens: 1160,
+    });
+    const decoded = decodeSummary(
+      summary(
+        [devinBucket],
+        [
+          {
+            provider: "devin",
+            hostId: "mac",
+            homePath: "/devin/cli",
+            distinctSessions: 2,
+          },
+        ],
+      ),
+    );
+    const merged = mergeUsage(
+      [
+        environment("env-a", decoded),
+        environment("env-b", decodeSummary(decoded)),
+        environment("older", summary([], [], USAGE_MERGE_COMPATIBLE_SINCE)),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    expect(merged.contractMismatches).toEqual([]);
+    expect(merged.totalTokens).toBe(1160);
+    expect(merged.costUsd).toBe(0);
+    expect(merged.providers).toEqual([
+      {
+        provider: "devin",
+        costUsd: 0,
+        totalTokens: 1160,
+        records: 3,
+        sessions: 2,
+        costShare: 0,
+        tokenShare: 1,
+      },
+    ]);
+    expect(merged.models.filter(isModelCostUnknown).map((model) => model.model)).toEqual([
+      "swe-2-1-medium",
+    ]);
+  });
+
+  it("older usage codecs keep known buckets and sources alongside Devin", () => {
+    const legacyProvider = Schema.Literals(
+      UsageProviderKind.literals.filter((kind) => kind !== "devin"),
+    );
+    const legacySummary = UsageSummary.mapFields((fields) => ({
+      ...fields,
+      buckets: ForwardCompatibleArray(
+        UsageBucket.mapFields((bucket) => ({ ...bucket, provider: legacyProvider })),
+      ),
+      sources: ForwardCompatibleArray(
+        UsageSource.mapFields((source) => ({
+          ...source,
+          fingerprint: source.fingerprint.mapFields((fingerprint) => ({
+            ...fingerprint,
+            provider: legacyProvider,
+          })),
+        })),
+      ),
+    }));
+    const legacyData = summary(
+      [bucket()],
+      [{ provider: "claude", homePath: "/claude", hostId: "mac" }],
+    );
+    const currentData = summary(
+      [...legacyData.buckets, bucket({ provider: "devin" })],
+      [
+        { provider: "claude", homePath: "/claude", hostId: "mac" },
+        { provider: "devin", homePath: "/devin", hostId: "mac" },
+      ],
+    );
+
+    expect(Schema.decodeUnknownSync(legacySummary)(currentData)).toEqual(legacyData);
+  });
+
+  it("merges Devin buckets and keeps unpriced Devin tokens in provider and model totals", () => {
+    const devinBucket = bucket({
+      provider: "devin",
+      model: "swe-2-1-medium",
+      sourcePath: "/devin/cli",
+      costUsd: 0,
+      cacheSavingsUsd: 0,
+      costSource: "unpriced",
+      records: 3,
+      unpricedRecords: 3,
+      unpricedTokens: 1160,
+    });
+    const decoded = decodeSummary(
+      summary(
+        [devinBucket],
+        [
+          {
+            provider: "devin",
+            hostId: "mac",
+            homePath: "/devin/cli",
+            distinctSessions: 2,
+          },
+        ],
+      ),
+    );
+    const merged = mergeUsage(
+      [
+        environment("env-a", decoded),
+        environment("env-b", decodeSummary(decoded)),
+        environment("older", summary([], [], USAGE_MERGE_COMPATIBLE_SINCE)),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    expect(merged.contractMismatches).toEqual([]);
+    expect(merged.totalTokens).toBe(1160);
+    expect(merged.costUsd).toBe(0);
+    expect(merged.providers).toEqual([
+      {
+        provider: "devin",
+        costUsd: 0,
+        totalTokens: 1160,
+        records: 3,
+        sessions: 2,
+        costShare: 0,
+        tokenShare: 1,
+      },
+    ]);
+    expect(merged.models.filter(isModelCostUnknown).map((model) => model.model)).toEqual([
+      "swe-2-1-medium",
+    ]);
   });
 });

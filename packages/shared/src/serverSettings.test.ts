@@ -88,6 +88,41 @@ describe("serverSettings helpers", () => {
     expect([on.idleCompaction, on.compactIdleThreads]).toEqual(["beforeCacheExpires", true]);
   });
 
+  it("adds and clears model pins one model at a time, per driver", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const cursor = ProviderDriverKind.make("cursor");
+    const accountA = ProviderInstanceId.make("antigravity");
+    const accountB = ProviderInstanceId.make("antigravity_work");
+    const cursorWork = ProviderInstanceId.make("cursor_work");
+    const pinned = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      modelAccounts: {
+        [antigravity]: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+        [cursor]: { "composer-2": cursorWork },
+      },
+    });
+    const cleared = applyServerSettingsPatch(pinned, {
+      modelAccounts: {
+        [antigravity]: { "gemini-4-hydrogen": null },
+        [cursor]: { "composer-2": null },
+      },
+    });
+    expect(cleared.modelAccounts).toEqual({ [antigravity]: { "gemini-4-neon": accountA } });
+  });
+
+  it("applies an older client's Antigravity routes to modelAccounts", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const accountA = ProviderInstanceId.make("antigravity");
+    const accountB = ProviderInstanceId.make("antigravity_work");
+    const routed = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      antigravityModelAccounts: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+    });
+    expect(
+      applyServerSettingsPatch(routed, {
+        antigravityModelAccounts: { "gemini-4-hydrogen": null },
+      }).modelAccounts,
+    ).toEqual({ [antigravity]: { "gemini-4-neon": accountA } });
+  });
+
   it("changes a cleanup rule without replacing the machine's other rules", () => {
     const enabled = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       storageCleanup: { worktreeAfterDays: 8, worktreeOnMerge: true, logsAfterDays: 30 },
@@ -584,6 +619,56 @@ describe("synchronized model preferences", () => {
     providerModelPreferences: { [provider]: { hiddenModels: ["astra"], modelOrder: ["sol"] } },
   };
 
+  it("writes multi-account model visibility across the logical account group", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const current: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: codex },
+        [work]: { driver: codex },
+      },
+      providerModelPreferences: {
+        [work]: { hiddenModels: ["gpt-6-carbon"], modelOrder: [] },
+      },
+    };
+
+    const hidden = applyServerSettingsPatch(current, {
+      setModelsHidden: [
+        { provider: ProviderInstanceId.make("codex"), model: "gpt-6-carbon", hidden: false },
+      ],
+    });
+    expect(hidden.providerModelPreferences?.[work]?.hiddenModels).toEqual([]);
+    expect(
+      hidden.providerModelPreferences?.[ProviderInstanceId.make("codex")]?.hiddenModels,
+    ).toEqual([]);
+  });
+
+  it("writes multi-account model visibility across the logical account group", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const work = ProviderInstanceId.make("codex_work");
+    const current: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: codex },
+        [work]: { driver: codex },
+      },
+      providerModelPreferences: {
+        [work]: { hiddenModels: ["gpt-6-carbon"], modelOrder: [] },
+      },
+    };
+
+    const hidden = applyServerSettingsPatch(current, {
+      setModelsHidden: [
+        { provider: ProviderInstanceId.make("codex"), model: "gpt-6-carbon", hidden: false },
+      ],
+    });
+    expect(hidden.providerModelPreferences?.[work]?.hiddenModels).toEqual([]);
+    expect(
+      hidden.providerModelPreferences?.[ProviderInstanceId.make("codex")]?.hiddenModels,
+    ).toEqual([]);
+  });
+
   it("preserves unrelated models and providers during bulk visibility and order edits", () => {
     const otherProvider = ProviderInstanceId.make("claude_work");
     const initial = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
@@ -732,5 +817,43 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
       applyServerSettingsPatch(pinned, { speechPostProcessingModelSelection: null })
         .speechPostProcessingModelSelection,
     ).toBeNull();
+  });
+});
+
+describe("bot model settings patch", () => {
+  const opus = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" };
+  const grok = { instanceId: ProviderInstanceId.make("grok"), model: "grok-4.7" };
+
+  it("replaces the whole value, so a removed fallback or allow-list entry stays removed", () => {
+    const first = applyServerSettingsPatch(
+      DEFAULT_SERVER_SETTINGS,
+      decodeServerSettingsPatch({
+        bots: {
+          parentModelSelection: opus,
+          fallbackModelSelections: [grok, opus],
+          subagentModels: [grok],
+        },
+      }),
+    );
+    expect(first.bots.fallbackModelSelections).toEqual([grok, opus]);
+    const second = applyServerSettingsPatch(
+      first,
+      decodeServerSettingsPatch({ bots: { parentModelSelection: opus } }),
+    );
+    expect(second.bots).toMatchObject({
+      parentModelSelection: opus,
+      fallbackModelSelections: [],
+      subagentModels: null,
+    });
+  });
+
+  it("leaves the bot settings alone when the patch omits them", () => {
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      bots: { ...DEFAULT_SERVER_SETTINGS.bots, parentModelSelection: opus },
+    };
+    expect(applyServerSettingsPatch(current, { defaultModelSelection: grok }).bots).toEqual(
+      current.bots,
+    );
   });
 });

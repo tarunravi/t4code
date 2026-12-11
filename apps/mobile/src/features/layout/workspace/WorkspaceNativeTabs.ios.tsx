@@ -265,7 +265,11 @@ export function WorkspaceNativeTabs(props: {
                             imageSource: ISSUE_ICON,
                             renderingMode: "template",
                           }
-                        : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
+                        : {
+                            type: "sfSymbol",
+                            // `robot` is the in-app glyph. The tab bar needs a system symbol.
+                            name: tab === "bots" ? "brain" : NAVIGATION_TAB_ICONS[tab],
+                          },
                   selectedIcon:
                     !settings && tab === "threads"
                       ? { type: "sfSymbol", name: "text.bubble.fill" }

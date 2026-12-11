@@ -27,6 +27,7 @@ import {
   shouldRetryThreadOutboxDelivery,
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
+import { isAccountSwitch } from "@t3tools/shared/accountPooling";
 import * as Schema from "effect/Schema";
 
 export {
@@ -69,6 +70,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
+  explicitAccount: Schema.optional(Schema.Boolean),
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   compactBeforeSend: Schema.optional(Schema.Boolean),
   freshContext: Schema.optional(Schema.Boolean),
@@ -106,6 +108,8 @@ export interface QueuedThreadMessage {
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly modelSelection?: ModelSelectionType;
+  /** The user picked another account of the thread's driver, so pooling leaves it there. */
+  readonly explicitAccount?: boolean;
   readonly runtimeMode?: RuntimeModeType;
   readonly interactionMode?: ProviderInteractionModeType;
   /** Captured at enqueue because draining may occur long after the tap. */
@@ -158,6 +162,25 @@ export function resolveQueuedThreadSettings(
       message.interactionMode ?? thread.interactionMode,
     ),
   };
+}
+
+/** Older drafts only recorded the concrete selection. Their same-driver switches were explicit. */
+export function picksThreadAccount(
+  pick: ModelSelectionType | undefined,
+  thread: { readonly modelSelection: ModelSelectionType },
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver">> = [],
+  explicitAccount?: boolean,
+): boolean {
+  return (
+    pick !== undefined &&
+    (explicitAccount ??
+      isAccountSwitch({
+        picked: pick.instanceId,
+        current: thread.modelSelection.instanceId,
+        driverOf: (instanceId) =>
+          providers.find((provider) => provider.instanceId === instanceId)?.driver,
+      }))
+  );
 }
 
 export function modelSelectionsEqual(left: ModelSelectionType, right: ModelSelectionType): boolean {

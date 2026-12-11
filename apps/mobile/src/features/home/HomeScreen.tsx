@@ -131,6 +131,8 @@ import {
   useThreadListSelection,
   type BulkThreadListHandlers,
 } from "../threads/ThreadListSelectionBar";
+import { belongsOnBotChat } from "../bots/botPresentation";
+import { useBotRoster } from "../../state/bots";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -408,6 +410,21 @@ export function HomeScreen(props: HomeScreenProps) {
     () => homeProjectIconFallbacksByKey(projectScopes),
     [projectScopes],
   );
+  const bots = useBotRoster(props.environments);
+  const botThreadKeys = useMemo(
+    () =>
+      new Set(
+        bots.flatMap(({ environmentId, threadId }) =>
+          threadId === null ? [] : [scopedThreadKey(environmentId, threadId)],
+        ),
+      ),
+    [bots],
+  );
+  // Bot chats live on the Bots tab. Leaving them here would open the thread toolbar.
+  const listThreads = useMemo(
+    () => props.threads.filter((thread) => !belongsOnBotChat(thread, botThreadKeys)),
+    [botThreadKeys, props.threads],
+  );
   const projectByKey = (() => {
     const map = new Map<string, EnvironmentProject>();
     for (const project of props.projects) {
@@ -526,7 +543,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: props.threads,
+    threads: listThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,

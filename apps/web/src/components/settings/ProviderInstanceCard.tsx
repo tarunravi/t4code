@@ -19,6 +19,7 @@ import * as Result from "effect/Result";
 import { Fragment, useState, type ReactElement, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  MULTI_ACCOUNT_DRIVERS,
   isProviderDriverKind,
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
@@ -38,6 +39,7 @@ import {
   readCustomModelEntries,
   toCustomModelSetting,
 } from "@t3tools/shared/model";
+import { providerNeedsSignIn } from "@t3tools/shared/usageLimits";
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -207,7 +209,7 @@ function nextConfigBlobWithValue(
 function deriveProviderModelsForDisplay(input: {
   readonly liveModels: ReadonlyArray<ServerProviderModel> | undefined;
   readonly customModels: ReadonlyArray<CustomModelDefinition>;
-}): ReadonlyArray<ServerProviderModel> {
+}): ServerProviderModel[] {
   const liveCustomModelsBySlug = new Map(
     Arr.filterMap(input.liveModels ?? [], (model) =>
       model.isCustom ? Result.succeed([model.slug, model] as const) : Result.failVoid,
@@ -767,6 +769,10 @@ interface ProviderInstanceCardProps {
   readonly instance: ProviderInstanceConfig;
   readonly driverOption: ProviderClientDefinition | undefined;
   readonly liveProvider: ServerProvider | undefined;
+  /** Logical provider rows aggregate accounts without becoming editable instances. */
+  readonly displayNameOverride?: string | undefined;
+  readonly enabledOverride?: boolean | undefined;
+  readonly catalogModels?: ReadonlyArray<ServerProviderModel> | undefined;
   readonly mode: "list" | "editor";
   readonly selected?: boolean | undefined;
   readonly onSelect?: (() => void) | undefined;
@@ -777,6 +783,8 @@ interface ProviderInstanceCardProps {
   readonly headerAction?: ReactNode | undefined;
   readonly setup?: ReactNode;
   readonly runtime?: ReactNode;
+  /** A multi-account driver's accounts and model billing, shown under the instance setup. */
+  readonly accounts?: ReactNode;
   readonly hiddenModels: ReadonlyArray<string>;
   readonly favoriteModels: ReadonlyArray<string>;
   readonly modelOrder: ReadonlyArray<string>;
@@ -841,6 +849,9 @@ export function ProviderInstanceCard({
   instance,
   driverOption,
   liveProvider,
+  displayNameOverride,
+  enabledOverride,
+  catalogModels,
   mode,
   selected = false,
   onSelect,
@@ -851,6 +862,7 @@ export function ProviderInstanceCard({
   headerAction,
   setup,
   runtime,
+  accounts,
   hiddenModels,
   favoriteModels,
   modelOrder,
@@ -869,20 +881,28 @@ export function ProviderInstanceCard({
 }: ProviderInstanceCardProps) {
   const gt = useGT();
   const m = useMessages();
-  const enabled = projectOverride?.effectiveEnabled ?? resolveProviderInstanceEnabled(instance);
+  const enabled =
+    projectOverride?.effectiveEnabled ??
+    enabledOverride ??
+    resolveProviderInstanceEnabled(instance);
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
   const compatibility = enabled ? liveProvider?.compatibilityAdvisory : undefined;
-  const statusKey = enabled ? getProviderStatusKey(effectiveProvider) : "disabled";
+  const needsSignIn =
+    mode === "editor" && effectiveProvider !== undefined && providerNeedsSignIn(effectiveProvider);
+  const statusKey = needsSignIn
+    ? "warning"
+    : enabled
+      ? getProviderStatusKey(effectiveProvider)
+      : "disabled";
   const statusStyle = PROVIDER_STATUS_STYLES[statusKey];
-  const summary = enabled
-    ? getProviderSummary(effectiveProvider, m)
-    : { headline: gt({ context: "provider status" })`Disabled`, detail: null };
+  const summary = needsSignIn
+    ? { headline: gt`Sign in again`, detail: null }
+    : enabled
+      ? getProviderSummary(effectiveProvider, m)
+      : { headline: gt({ context: "provider status" })`Disabled`, detail: null };
   const authEmail = liveProvider?.auth.email?.trim();
-  const isAuthenticated = enabled && liveProvider?.auth.status === "authenticated";
-  const authLabel =
-    enabled && liveProvider?.auth.status === "authenticated"
-      ? (providerAuthLabel(liveProvider.auth, m) ?? null)
-      : null;
+  const isAuthenticated = !needsSignIn && enabled && liveProvider?.auth.status === "authenticated";
+  const authLabel = isAuthenticated ? (providerAuthLabel(liveProvider.auth, m) ?? null) : null;
   const versionLabel = getProviderVersionLabel(liveProvider?.version);
   const updateAdvisory = getProviderVersionAdvisoryPresentation(
     liveProvider?.versionAdvisory,
@@ -930,7 +950,8 @@ export function ProviderInstanceCard({
       : onRunUpdate;
   const urlAuthAction = liveProvider?.auth.action;
   const displayName =
-    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
+    displayNameOverride ??
+    (instance.displayName?.trim() || driverOption?.label || String(instance.driver));
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);
@@ -981,9 +1002,13 @@ export function ProviderInstanceCard({
     },
   );
   const modelsForDisplay = deriveProviderModelsForDisplay({
-    liveModels: liveProvider?.models,
+    liveModels: catalogModels ?? liveProvider?.models,
     customModels,
   });
+  if (catalogModels !== undefined) {
+    const listed = new Set(modelsForDisplay.map((model) => model.slug));
+    modelsForDisplay.push(...catalogModels.filter((model) => !listed.has(model.slug)));
+  }
   const updateDisplayName = (value: string) => {
     const trimmed = value.trim();
     const { displayName: _omit, ...rest } = instance;
@@ -1002,9 +1027,18 @@ export function ProviderInstanceCard({
     onUpdate({ ...instance, enabled: value });
   };
 
-  const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
-    (presentation) => presentation.driverKind === instance.driver,
-  );
+  const acpRegistryAgentId =
+    readConfigString(instance.config, "source") === "local"
+      ? null
+      : (readConfigString(instance.config, "agentId")?.trim().toLowerCase() ?? null);
+  const readsUsage = Object.values(PROVIDER_PRESENTATION).some((presentation) => {
+    const requiredAgentId =
+      "acpRegistryAgentId" in presentation ? presentation.acpRegistryAgentId : undefined;
+    return (
+      presentation.driverKind === instance.driver &&
+      (requiredAgentId === undefined || requiredAgentId === acpRegistryAgentId)
+    );
+  });
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
 
@@ -1225,6 +1259,24 @@ export function ProviderInstanceCard({
     </Popover>
   ) : null;
 
+  // The policy refuses switching it on; switching it off stays the user's call.
+  // The policy refuses switching it on; switching it off stays the user's call.
+  const enableControlNode = (
+    <ManagedControl reason={enabled ? undefined : managedDriverReason}>
+      <Switch
+        checked={enabled}
+        disabled={
+          instance.driver === "grok" ||
+          readOnly ||
+          (projectOverride !== undefined && !canWriteSettings)
+        }
+        onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
+        aria-label={gt`Enable ${{ provider: displayName }}`}
+      />
+    </ManagedControl>
+  );
+  const showEditorEnableControl = mode === "editor" && MULTI_ACCOUNT_DRIVERS.has(instance.driver);
+
   if (mode === "list") {
     return (
       <div
@@ -1296,19 +1348,7 @@ export function ProviderInstanceCard({
               />
             </span>
           ) : null}
-          {/* The policy refuses switching it on; switching it off stays the user's call. */}
-          <ManagedControl reason={enabled ? undefined : managedDriverReason}>
-            <Switch
-              checked={enabled}
-              disabled={
-                instance.driver === "grok" ||
-                readOnly ||
-                (projectOverride !== undefined && !canWriteSettings)
-              }
-              onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
-              aria-label={gt`Enable ${{ provider: displayName }}`}
-            />
-          </ManagedControl>
+          {enableControlNode}
         </span>
       </div>
     );
@@ -1433,7 +1473,11 @@ export function ProviderInstanceCard({
   return (
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
-        <SettingsRow title={gt`Status`} status={statusContent} />
+        <SettingsRow
+          title={gt`Status`}
+          status={statusContent}
+          control={showEditorEnableControl ? enableControlNode : undefined}
+        />
         <SettingsRow
           title={gt`Display name`}
           control={
@@ -1479,6 +1523,35 @@ export function ProviderInstanceCard({
         ) : null}
       </SettingsSection>
 
+      {driverOption !== undefined ? (
+        <SettingsSection title={gt`Models`}>
+          <div className="px-3 py-3 sm:px-4">
+            <p className="mb-3 text-xs text-muted-foreground">
+              <T>
+                Model preferences and custom models are saved on the selected environment and shared
+                across connected devices.
+              </T>
+            </p>
+            <ProviderModelsSection
+              canManageCustomModels={!readOnly}
+              canWritePreferences={canWriteSettings}
+              instanceId={instanceId}
+              driverKind={driverKind}
+              models={modelsForDisplay}
+              customModels={customModels}
+              hiddenModels={hiddenModels}
+              favoriteModels={favoriteModels}
+              modelOrder={modelOrder}
+              onChange={updateCustomModels}
+              onHiddenModelsChange={onHiddenModelsChange}
+              onFavoriteModelsChange={onFavoriteModelsChange}
+              onToggleFavorite={onToggleFavorite}
+              onModelOrderChange={onModelOrderChange}
+            />
+          </div>
+        </SettingsSection>
+      ) : null}
+
       {setup || environmentFields.length > 0 ? (
         <SettingsSection title={gt`Setup`}>
           {setup}
@@ -1511,6 +1584,8 @@ export function ProviderInstanceCard({
           ) : null}
         </SettingsSection>
       ) : null}
+
+      {accounts}
 
       {instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed" ? (
         <div
@@ -1570,35 +1645,6 @@ export function ProviderInstanceCard({
           projects={acpProjects}
           readOnly={readOnly}
         />
-      ) : null}
-
-      {driverOption !== undefined ? (
-        <SettingsSection title={gt`Models`}>
-          <div className="px-3 py-3 sm:px-4">
-            <p className="mb-3 text-xs text-muted-foreground">
-              <T>
-                Model preferences and custom models are saved on the selected environment and shared
-                across connected devices.
-              </T>
-            </p>
-            <ProviderModelsSection
-              canManageCustomModels={!readOnly}
-              canWritePreferences={canWriteSettings}
-              instanceId={instanceId}
-              driverKind={driverKind}
-              models={modelsForDisplay}
-              customModels={customModels}
-              hiddenModels={hiddenModels}
-              favoriteModels={favoriteModels}
-              modelOrder={modelOrder}
-              onChange={updateCustomModels}
-              onHiddenModelsChange={onHiddenModelsChange}
-              onFavoriteModelsChange={onFavoriteModelsChange}
-              onToggleFavorite={onToggleFavorite}
-              onModelOrderChange={onModelOrderChange}
-            />
-          </div>
-        </SettingsSection>
       ) : null}
     </>
   );

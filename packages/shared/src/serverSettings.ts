@@ -13,6 +13,7 @@ import {
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
   isProviderTextGenerationCapable,
+  multiAccountDriverOf,
   type ModelSelection,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -251,6 +252,23 @@ function mergeSettingsEntries<Value>(
   return Object.fromEntries(next);
 }
 
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+
+function mergeModelAccounts(
+  current: ServerSettings["modelAccounts"],
+  patch: NonNullable<ServerSettingsPatch["modelAccounts"]>,
+): ServerSettings["modelAccounts"] {
+  const next: Record<string, ServerSettings["modelAccounts"][ProviderDriverKind]> = {
+    ...current,
+  };
+  for (const [driver, routes] of Object.entries(patch)) {
+    const merged = mergeSettingsEntries(next[driver] ?? {}, routes);
+    if (Object.keys(merged).length === 0) delete next[driver];
+    else next[driver] = merged;
+  }
+  return next;
+}
+
 // Secret persistence keys tokens by trimmed, lowercased host, so merge on the same key.
 const byHost = (tokens: unknown) =>
   Object.fromEntries(
@@ -404,11 +422,16 @@ export function applyServerSettingsPatch(
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
+    modelAccounts: modelAccountsPatch,
+    accountPools: accountPoolsPatch,
+    antigravityModelAccounts: antigravityModelAccountsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    // Whole replacement: deepMerge would keep a fallback or allow-list entry the client removed.
+    bots: botsPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -477,7 +500,15 @@ export function applyServerSettingsPatch(
   let nextModelPreferences = initialModelPreferences;
   if (setModelsHidden?.length) {
     const updated = { ...initialModelPreferences };
-    for (const change of setModelsHidden) {
+    for (const change of setModelsHidden.flatMap((change) => {
+      const driver = multiAccountDriverOf(current, change.provider);
+      if (driver === undefined) return [change];
+      const providers = new Set<ProviderInstanceId>([defaultInstanceIdForDriver(driver)]);
+      for (const [instanceId, instance] of Object.entries(current.providerInstances ?? {})) {
+        if (instance.driver === driver) providers.add(instanceId as ProviderInstanceId);
+      }
+      return [...providers].map((provider) => ({ ...change, provider }));
+    })) {
       const preferences = (Object.hasOwn(updated, change.provider)
         ? updated[change.provider]
         : undefined) ?? {
@@ -546,6 +577,7 @@ export function applyServerSettingsPatch(
     ...(patch.providerInstances !== undefined
       ? { providerInstances: patch.providerInstances }
       : {}),
+    ...(botsPatch === undefined ? {} : { bots: botsPatch }),
     ...(patch.worktreesDirectory !== undefined &&
     patch.worktreesDirectory !== current.worktreesDirectory
       ? {
@@ -637,6 +669,19 @@ export function applyServerSettingsPatch(
             ),
           ),
         }
+      : {}),
+    ...(modelAccountsPatch !== undefined || antigravityModelAccountsPatch !== undefined
+      ? {
+          modelAccounts: mergeModelAccounts(current.modelAccounts, {
+            ...(antigravityModelAccountsPatch === undefined
+              ? {}
+              : { [ANTIGRAVITY_DRIVER]: antigravityModelAccountsPatch }),
+            ...modelAccountsPatch,
+          }),
+        }
+      : {}),
+    ...(accountPoolsPatch !== undefined
+      ? { accountPools: mergeSettingsEntries(current.accountPools, accountPoolsPatch) }
       : {}),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }

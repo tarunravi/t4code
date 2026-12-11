@@ -146,6 +146,8 @@ export const CHECK_SYSTEM_PERMISSION_CHANNEL = "desktop:check-system-permission"
 export const APPLE_SPEECH_AVAILABLE_CHANNEL = "desktop:apple-speech-available";
 export const APPLE_SPEECH_PREPARE_CHANNEL = "desktop:apple-speech-prepare";
 export const APPLE_SPEECH_TRANSCRIBE_CHANNEL = "desktop:apple-speech-transcribe";
+export const CODEX_SPEECH_SUPPORTED_CHANNEL = "desktop:codex-speech-supported";
+export const CODEX_SPEECH_TRANSCRIBE_CHANNEL = "desktop:codex-speech-transcribe";
 
 export const PREVIEW_RECORDING_INPUT_CHANNEL = "desktop:preview-recording-input";
 
@@ -160,6 +162,11 @@ export const COMPLETE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:complete-legacy-lo
 export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
+export const PET_SET_SIGNAL_CHANNEL = "desktop:pet-set-signal";
+export const PET_OPEN_THREAD_CHANNEL = "desktop:pet-open-thread";
+export const PET_STATE_CHANNEL = "desktop:pet-state";
+export const PET_ACTION_CHANNEL = "desktop:pet-action";
+export const PET_GET_AUTH_CHANNEL = "desktop:pet-get-auth";
 export const IS_CUSTOM_FRONTEND_CHANNEL = "desktop:is-custom-frontend";
 export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-frontend";
 export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
