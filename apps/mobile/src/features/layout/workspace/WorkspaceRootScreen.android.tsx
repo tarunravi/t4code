@@ -13,6 +13,7 @@ import { AppBar } from "../../../components/ui/AppBar";
 import { WorkspaceEmptyDetail } from "../WorkspaceEmptyDetail";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
+import { BotsRouteScreen } from "../../bots/BotsRouteScreen";
 import { HomeRouteScreen } from "../../home/HomeRouteScreen";
 import { PullRequestsScreen } from "../../pull-requests/PullRequestsScreen";
 import { ListSearchToolbar } from "./ListSearchToolbar.android";
@@ -79,6 +80,8 @@ function WorkspaceRoot() {
   const renderPane = (tab: WorkspaceTab) =>
     tab === "threads" ? (
       <HomeRouteScreen />
+    ) : tab === "bots" ? (
+      <BotsRouteScreen workspace />
     ) : tab === "usage" || tab === "workflows" ? (
       <WorkspacePageFrame width={workspacePageWidth ?? null}>
         <WorkspaceExtraTab tab={tab} />
@@ -135,7 +138,7 @@ function WorkspaceRoot() {
                 renderTab={(tab) => (
                   <WorkspaceTabsContext value={paneContext}>
                     <AndroidHomeFabLayout
-                      disabled={layout.usesSplitView}
+                      disabled={layout.usesSplitView || tab === "bots"}
                       reserveSafeAreaBottom={!workspaceUsesColumns(tab)}
                       onStartNewTask={startNewTask}
                     >

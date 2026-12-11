@@ -179,16 +179,10 @@ vi.mock(import("../ThreadTerminalDrawer"), async (original) => ({
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: ((
-    command:
-      | "createProject"
-      | "importThreads"
-      | "refreshProviders"
-      | "mutateProviderInstance"
-      | "openTerminal"
-      | "writeTerminal"
-      | "closeTerminal",
-  ) => state[command]) as never,
+  useAtomCommand: ((command: string) =>
+    typeof command === "string"
+      ? state[command as keyof typeof state]
+      : vi.fn().mockResolvedValue({ _tag: "Success", value: undefined })) as never,
 }));
 
 import { welcomeImportSelectionKey } from "../../onboarding/welcomeState";

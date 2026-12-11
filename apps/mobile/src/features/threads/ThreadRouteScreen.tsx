@@ -54,6 +54,9 @@ import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
 import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
 import { useEnvironmentQuery } from "../../state/query";
+import { botListAtom } from "../../state/bots";
+import type { BotSettingsParams } from "../bots/BotSettingsRouteScreen";
+import { botForThread, isBotManagedThread } from "../bots/botPresentation";
 import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
 import { vcsEnvironment } from "../../state/vcs";
 import { LoadingScreen } from "../../components/LoadingScreen";
@@ -68,6 +71,7 @@ import { useStableCallback } from "../../lib/useStableCallback";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useThreadShell } from "../../state/entities";
+import { picksThreadAccount } from "../../state/thread-outbox-model";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
@@ -720,6 +724,12 @@ function ThreadRouteContent(
     selectedThreadProject,
     selectedEnvironmentConnection,
   } = useThreadSelection();
+  const botRoster = useEnvironmentQuery(
+    selectedThread !== null && isBotManagedThread(selectedThread)
+      ? botListAtom(selectedThread.environmentId)
+      : null,
+  );
+  const bot = botForThread(botRoster.data?.bots ?? [], selectedThread);
   useRememberThreadProject(selectedThreadProject);
   const canOperateThread = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
@@ -1119,6 +1129,12 @@ function ThreadRouteContent(
       runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
       interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
       modelSelection: composer.modelSelection,
+      explicitAccount: picksThreadAccount(
+        composer.modelSelection ?? undefined,
+        selectedThread,
+        routeEnvironmentRuntime?.serverConfig?.providers,
+        composer.explicitAccount,
+      ),
       messageId: MessageId.make(uuidv4()),
       createdAt: new Date().toISOString(),
       setRuntimeMode: setThreadRuntimeMode,
@@ -1517,12 +1533,47 @@ function ThreadRouteContent(
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader
-              title={selectedThread.title}
-              project={selectedThreadProject}
+              title={bot?.name ?? selectedThread.title}
+              project={bot === undefined ? selectedThreadProject : null}
               statusLabel={threadStatusLabel}
               statusAccent={syncingMessages}
-              environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
-              originLabel={headerOriginLabel}
+              environmentLabel={
+                bot !== undefined && selectedThread.id !== bot.threadId
+                  ? null
+                  : (selectedEnvironmentConnection?.environmentLabel ?? null)
+              }
+              originLabel={
+                bot === undefined
+                  ? headerOriginLabel
+                  : selectedThread.id !== bot.threadId
+                    ? selectedThread.title
+                    : null
+              }
+              {...(bot === undefined
+                ? {}
+                : {
+                    botComputer: {
+                      accessibilityLabel: gt("{name} computer", { name: bot.name }),
+                      icon: "desktopcomputer",
+                      onPress: () =>
+                        navigation.navigate("BotComputer", {
+                          environmentId: selectedThread.environmentId,
+                          handle: bot.handle,
+                          threadId: selectedThread.id,
+                        }),
+                    },
+                    botSettings: {
+                      accessibilityLabel: gt("{name} settings", { name: bot.name }),
+                      icon: "gearshape",
+                      onPress: () =>
+                        navigation.dispatch(
+                          StackActions.push("BotSettings", {
+                            environmentId: selectedThread.environmentId,
+                            handle: bot.handle,
+                          } satisfies BotSettingsParams),
+                        ),
+                    },
+                  })}
               gitControls={threadGitControlProps}
               hasThreadCwd={selectedThreadCwd !== null}
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
@@ -1535,6 +1586,9 @@ function ThreadRouteContent(
           )
         }
         canOperateThread={canOperateThread}
+        botName={bot?.name}
+        bot={bot}
+        bots={botRoster.data?.bots}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
         onOpenAgentsInspector={props.inspectorPresentation ? undefined : handleOpenAgentsInspector}

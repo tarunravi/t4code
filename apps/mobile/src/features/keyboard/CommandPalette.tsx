@@ -336,6 +336,13 @@ export function CommandPalette(props: {
         run: () => navigation.navigate("AddProject"),
       },
       {
+        key: "bots",
+        kind: "action",
+        title: gt({ context: "command, opens the bots page" })`Bots`,
+        searchTerms: ["bot", "grok", "assistant"],
+        run: () => navigation.navigate("Bots"),
+      },
+      {
         key: "settings",
         kind: "action",
         title: gt`Open settings`,

@@ -37,6 +37,10 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 - **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
 - **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).
 
+## Forge bots (this fork)
+
+This fork (T4 Code) adds two bots with Live2D avatars and voices, Lumi (starred parent) and Kai. To run it from source: `git clone https://github.com/tarunravi/t4code.git`, then `corepack enable && pnpm install && pnpm dev` with `XAI_API_KEY` set for voice. Details in [docs/forge-bots.md](./docs/forge-bots.md).
+
 ## Install
 
 ### Desktop app

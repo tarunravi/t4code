@@ -3,11 +3,8 @@ import { msg } from "gt-react";
 import { BotIcon, type LucideIcon } from "lucide-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
-import {
-  hasInstanceBadge,
-  shouldShowInstanceBadge,
-  type ProviderInstanceEntry,
-} from "../../providerInstances";
+import { hasInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
+import { sidebarShowsAccountBadge } from "../sidebar/sidebarProviderIcons";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 export function threadRelationshipStatusLabel(
@@ -72,7 +69,7 @@ export function ThreadRelationshipIcon({
   const entry = driver
     ? providerEntries.find((candidate) => candidate.instanceId === provider?.instanceId)
     : undefined;
-  const showInstanceBadge = entry !== undefined && shouldShowInstanceBadge(entry, providerEntries);
+  const showInstanceBadge = sidebarShowsAccountBadge(entry ?? null, providerEntries);
   return (
     <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
       {driver ? (

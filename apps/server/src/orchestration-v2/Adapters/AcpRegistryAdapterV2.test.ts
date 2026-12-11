@@ -41,7 +41,10 @@ import {
 } from "@t3tools/provider-testing/replayGate";
 import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ServerSettings from "../../serverSettings.ts";
-import type { AcpRegistryLiveConfiguration } from "@t3tools/provider-acp-registry/testing";
+import {
+  acpRegistryPromptFailure,
+  type AcpRegistryLiveConfiguration,
+} from "@t3tools/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
@@ -646,6 +649,41 @@ describe("AcpRegistryAdapterV2", () => {
         assert.equal((yield* session.terminal).status, "completed");
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it("preserves and sanitizes structured ACP errors without exposing arbitrary defects", () => {
+    const limit = new EffectAcpErrors.AcpRequestError({
+      code: -31001,
+      errorMessage: "Rate limit exceeded for mistral (model: mistral-vibe-cli-latest).",
+    });
+    assert.deepEqual(acpRegistryPromptFailure("mistral-vibe", limit), {
+      class: "usage_limit",
+      message: limit.errorMessage,
+      code: "-31001",
+      retryable: null,
+    });
+    // The -31001 code only reads as a rate limit for Mistral; other agents need the phrase.
+    assert.equal(
+      acpRegistryPromptFailure(
+        "other-agent",
+        new EffectAcpErrors.AcpRequestError({ code: -31001, errorMessage: "Turn failed." }),
+      ).class,
+      "provider_error",
+    );
+    assert.equal(
+      acpRegistryPromptFailure("mistral-vibe", new Error("private defect")).message,
+      "Provider turn failed.",
+    );
+    const rejected = acpRegistryPromptFailure(
+      "any-agent",
+      new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "Request rejected. api_key=private-key https://example.test/?token=secret",
+      }),
+    );
+    assert.include(rejected.message, "Request rejected.");
+    assert.notInclude(rejected.message, "private-key");
+    assert.notInclude(rejected.message, "token=secret");
+  });
 
   describe("the agent's own pickers", () => {
     type Frame = Record<string, unknown>;
@@ -3027,6 +3065,341 @@ describe("AcpRegistryAdapterV2", () => {
       assert.deepEqual(answer, { outcome: "selected", optionId: "plan_accept_edits" });
       assert.equal((yield* session.terminal).status, "completed");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("counts per-turn usage that Devin reports on its prompt response", () =>
+    Effect.gen(function* () {
+      const session = yield* openClaudeReplaySession(
+        [
+          // Per-turn usage arrives on the v1 prompt response.
+          ...claudeFrames.open.map((entry) =>
+            entry.frame.method === "initialize" && entry.type === "emit_inbound"
+              ? {
+                  ...entry,
+                  frame: {
+                    ...entry.frame,
+                    result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+                  },
+                }
+              : entry,
+          ),
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: {
+                stopReason: "end_turn",
+                usage: {
+                  totalTokens: 4_000,
+                  inputTokens: 3_000,
+                  outputTokens: 1_000,
+                  cachedReadTokens: 2_000,
+                },
+              },
+            },
+          },
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        "devin",
+      );
+      yield* session.runtime.startTurn(session.turnInput(1)).pipe(Effect.forkScoped);
+      const events = yield* session.until((event) => event.type === "turn.terminal");
+      const completed = events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepEqual(
+        completed?.type === "provider_turn.updated" ? completed.providerTurn.turnTokenUsage : null,
+        {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 3_000,
+          outputTokens: 1_000,
+          cachedInputTokens: 2_000,
+        },
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("counts per-turn usage that Devin reports on its prompt response", () =>
+    Effect.gen(function* () {
+      const session = yield* openClaudeReplaySession(
+        [
+          // Per-turn usage arrives on the v1 prompt response.
+          ...claudeFrames.open.map((entry) =>
+            entry.frame.method === "initialize" && entry.type === "emit_inbound"
+              ? {
+                  ...entry,
+                  frame: {
+                    ...entry.frame,
+                    result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+                  },
+                }
+              : entry,
+          ),
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: {
+                stopReason: "end_turn",
+                usage: {
+                  totalTokens: 4_000,
+                  inputTokens: 3_000,
+                  outputTokens: 1_000,
+                  cachedReadTokens: 2_000,
+                },
+              },
+            },
+          },
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        "devin",
+      );
+      yield* session.runtime.startTurn(session.turnInput(1)).pipe(Effect.forkScoped);
+      const events = yield* session.until((event) => event.type === "turn.terminal");
+      const completed = events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepEqual(
+        completed?.type === "provider_turn.updated" ? completed.providerTurn.turnTokenUsage : null,
+        {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 3_000,
+          outputTokens: 1_000,
+          cachedInputTokens: 2_000,
+        },
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("surfaces Mistral's retry notice for a local vibe command", () =>
+    Effect.gen(function* () {
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          claudeFrames.update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "user_message",
+            messageId: "user-1",
+            content: [{ type: "text", text: "test prompt" }],
+          }),
+          claudeFrames.update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "running",
+          }),
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "notification",
+              method: "_session/retrying",
+              params: {
+                sessionId: CLAUDE_ROOT_SESSION,
+                category: "rate_limited",
+                detail: "Backing off for 30s",
+              },
+            },
+          },
+          claudeMarker("retry noticed"),
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: { stopReason: "end_turn" },
+            },
+          },
+          claudeFrames.idle("end_turn"),
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        { source: "local", commandPath: "/opt/vibe/bin/vibe-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const events = yield* session.throughMarker("retry noticed");
+      const retry = events.find(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "error",
+      );
+      if (retry?.type !== "turn_item.updated" || retry.turnItem.type !== "error")
+        throw new Error("Missing provider retry item");
+      assert.equal(retry.turnItem.title, "Provider retry");
+      assert.equal(retry.turnItem.failure.class, "usage_limit");
+      assert.equal(retry.turnItem.retry?.attempt, 1);
+      const terminal = yield* session.terminal;
+      assert.equal(terminal.status, "completed");
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("keeps stopped child tools interrupted when a late output chunk arrives", () =>
+    Effect.gen(function* () {
+      const { update } = claudeFrames;
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open.map((entry) =>
+            entry.frame.method === "initialize" && entry.type === "emit_inbound"
+              ? {
+                  ...entry,
+                  frame: {
+                    ...entry.frame,
+                    result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+                  },
+                }
+              : entry,
+          ),
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "spawn",
+            status: "in_progress",
+            _meta: { "cognition.ai/subagent_started": { agentId: "child-1", task: "Review" } },
+          }),
+          update("child-1", {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "stopped-tool",
+            status: "in_progress",
+          }),
+          claudeMarker("before cancel"),
+          {
+            type: "expect_outbound",
+            frame: {
+              kind: "notification",
+              method: "session/cancel",
+              params: { sessionId: CLAUDE_ROOT_SESSION },
+            },
+          },
+          update("child-1", {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "stopped-tool",
+            status: "failed",
+          }),
+          update("child-1", {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "stopped-tool",
+            content: [{ type: "content", content: { type: "text", text: "stopping" } }],
+          }),
+          update("child-1", {
+            sessionUpdate: "tool_call_content_chunk",
+            toolCallId: "stopped-tool",
+            content: { type: "content", content: { type: "text", text: "cancelled" } },
+          }),
+          claudeMarker("late output"),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "spawn",
+            status: "failed",
+            _meta: { "cognition.ai/subagent_completed": { agentId: "child-1", success: false } },
+          }),
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: { stopReason: "cancelled" },
+            },
+          },
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        "devin",
+      );
+      const starting = yield* session.runtime
+        .startTurn(session.turnInput(1))
+        .pipe(Effect.forkScoped);
+      const started = yield* session.throughMarker("before cancel");
+      const running = started.findLast((event) => event.type === "provider_turn.updated");
+      if (running?.type !== "provider_turn.updated") throw new Error("Missing active turn");
+      const closing = yield* session.runtime
+        .interruptTurn({
+          providerThread: session.providerThread,
+          providerTurnId: running.providerTurn.id,
+        })
+        .pipe(Effect.forkScoped);
+      const events = yield* session.throughMarker("late output");
+      yield* Fiber.join(closing);
+      yield* Fiber.join(starting);
+      const tools = events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool"
+          ? [event.turnItem]
+          : [],
+      );
+      assert.deepEqual(
+        tools.map((item) => item.status),
+        ["interrupted", "interrupted", "interrupted"],
+      );
+      assert.deepEqual(tools.at(-1)?.output, [
+        { type: "content", content: { type: "text", text: "stoppingcancelled" } },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps native child tools interrupted after idle and late output", () =>
+    Effect.gen(function* () {
+      const { update, childState } = claudeFrames;
+      const session = yield* openClaudeReplaySession([
+        ...claudeFrames.open,
+        ...claudeFrames.prompt(1),
+        ...claudeChild.slice(0, -1),
+        update("child-1", {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "unfinished",
+          status: "in_progress",
+        }),
+        childState(CLAUDE_ROOT_SESSION, "child-1", "idle"),
+        update("child-1", {
+          sessionUpdate: "tool_call_content_chunk",
+          toolCallId: "unfinished",
+          content: { type: "content", content: { type: "text", text: "late" } },
+        }),
+        claudeMarker("late native output"),
+        claudeFrames.idle("end_turn"),
+        claudeFrames.closeRequest,
+        claudeFrames.closed,
+      ]);
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const events = yield* session.throughMarker("late native output");
+      const tools = events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool"
+          ? [event.turnItem]
+          : [],
+      );
+      assert.deepEqual(
+        tools.map((tool) => tool.status),
+        ["running", "interrupted", "interrupted"],
+      );
+      assert.deepEqual(tools.at(-1)?.output, [
+        { type: "content", content: { type: "text", text: "late" } },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect.each(["error", "end_turn"])(

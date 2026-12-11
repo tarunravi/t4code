@@ -2,22 +2,28 @@
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
+  BotId,
+  type AssetCreateUrlResult,
   AuthStandardClientScopes,
   EnvironmentId,
+  EventId,
   ExecutionEnvironmentDescriptor,
   MessageId,
+  NodeId,
   OrchestrationV2DispatchCommandError,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ServerConfig,
   ThreadId,
   TurnItemId,
   WS_METHODS,
   WsRpcGroup,
   type VcsStatusStreamEvent,
+  type ServerConfigStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -156,7 +162,8 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-03-17T19:12:28.000Z",
 };
 
-const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
+/** The fields every completed turn item shares. */
+export const turnItemBase = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
   id: TurnItemId.make(id),
   threadId,
   runId,
@@ -175,7 +182,7 @@ const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => 
 
 function userItem(threadId: ThreadId, runId: RunId, id: string, ordinal: number, text: string) {
   return {
-    ...base(threadId, runId, id, ordinal),
+    ...turnItemBase(threadId, runId, id, ordinal),
     type: "user_message",
     messageId: MessageId.make(id),
     text,
@@ -186,7 +193,7 @@ function userItem(threadId: ThreadId, runId: RunId, id: string, ordinal: number,
   } satisfies OrchestrationV2TurnItem;
 }
 
-function assistantItem(
+export function assistantItem(
   threadId: ThreadId,
   runId: RunId,
   id: string,
@@ -195,7 +202,7 @@ function assistantItem(
   streaming = false,
 ) {
   return {
-    ...base(threadId, runId, id, ordinal),
+    ...turnItemBase(threadId, runId, id, ordinal),
     type: "assistant_message",
     messageId: MessageId.make(id),
     text,
@@ -235,12 +242,21 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
+  /** One line on the shell, so a history row can show a description without a transcript. */
+  readonly preview?: string;
+  /** Shell run status. Omit to keep a thread with runs completed. */
+  readonly shellStatus?: "running" | "completed";
+  readonly updatedAt?: DateTime.Utc;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  /** Makes this a bot's thread. */
+  readonly managedByBotId?: string;
+  readonly titleRenamed?: true;
+  readonly activeSubagents?: OrchestrationV2ThreadShell["activeSubagents"];
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -284,7 +300,64 @@ export function threadWithHistory(
   return { id, title: `Thread ${name}`, modelSelection, runs, items };
 }
 
+/** A one-turn thread whose agent waits on an answer to one question. */
+export function threadWithQuestion(name: string, question: string): FakeThread {
+  const thread = threadWithHistory(name, 1);
+  const requestId = RuntimeRequestId.make(`${name}-request`);
+  return {
+    ...thread,
+    items: [
+      ...thread.items,
+      {
+        ...turnItemBase(thread.id, RunId.make(`${name}-run-0`), `${name}-question`, 2),
+        type: "user_input_request",
+        requestId,
+        responseMode: "message",
+        questions: [
+          {
+            id: "choice",
+            header: "Choice",
+            question,
+            required: true,
+            allowCustomAnswer: false,
+            options: [{ label: "Continue", value: "continue", description: "Resume work" }],
+          },
+        ],
+      },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId: NodeId.make(`${name}-node`),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: AT,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
+
+/** Bot shells carry the newest user or assistant line, the same exception the server makes. */
+function latestBotLine(thread: FakeThread): OrchestrationV2ThreadShell["latestVisibleMessage"] {
+  if (thread.managedByBotId === undefined) return null;
+  let latest: OrchestrationV2ThreadShell["latestVisibleMessage"] = null;
+  for (const item of thread.items) {
+    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+    latest = {
+      id: item.messageId,
+      role: item.type === "user_message" ? "user" : "assistant",
+      text: item.text.length > 280 ? item.text.slice(0, 280) : item.text,
+      updatedAt: item.updatedAt,
+    };
+  }
+  return latest;
+}
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
@@ -293,6 +366,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     id: thread.id,
     projectId: PROJECT_ID,
     title: thread.title,
+    ...(thread.titleRenamed === true ? { titleRenamed: true } : {}),
+    ...(thread.activeSubagents === undefined ? {} : { activeSubagents: thread.activeSubagents }),
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
@@ -314,23 +389,34 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdBy: thread.providerSubagentOf ? "agent" : "user",
     creationSource: thread.providerSubagentOf ? "provider" : "web",
     latestRunId: latest?.id ?? null,
-    activeRunId: null,
+    activeRunId: thread.shellStatus === "running" ? (latest?.id ?? null) : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
+    status: thread.shellStatus ?? (latest ? "completed" : "idle"),
+    ...(thread.shellStatus === "running" ? { activityRunStatus: "running" as const } : {}),
     pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
+    latestVisibleMessage: thread.preview
+      ? {
+          id: MessageId.make(`${thread.id}-preview`),
+          role: "assistant" as const,
+          text: thread.preview,
+          updatedAt: thread.updatedAt ?? AT,
+        }
+      : latestBotLine(thread),
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
-    updatedAt: AT,
+    updatedAt: thread.updatedAt ?? AT,
     archivedAt: null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
+    ...(thread.managedByBotId === undefined
+      ? {}
+      : { managedByBotId: BotId.make(thread.managedByBotId) }),
   };
 }
 
@@ -370,6 +456,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
       deletedAt: thread.deleted ? AT : null,
+      ...(shell.managedByBotId === undefined ? {} : { managedByBotId: shell.managedByBotId }),
     },
     runs: [...thread.runs],
     attempts: [],
@@ -407,6 +494,7 @@ let pendingDispatches: Array<{
   readonly command: OrchestrationV2Command;
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
 }> = [];
+let pendingAssetUrls: Array<Deferred.Deferred<AssetCreateUrlResult>> = [];
 let sequence = 1;
 const configSnapshot = () => ({
   version: 1 as const,
@@ -423,6 +511,8 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     archivedThreads: [],
   },
 });
+// An installation can reuse a connection the prior scenario left mounted. Its server state has
+// been replaced, so that connection needs the replacement's authoritative rows.
 const publishSnapshots = () => {
   for (const subscriber of configSubscribers) {
     Effect.runSync(Queue.offer(subscriber, configSnapshot()));
@@ -432,16 +522,15 @@ const publishSnapshots = () => {
     Effect.runSync(Queue.offerAll(shellSubscriber, [shellSnapshot(), { kind: "synchronized" }]));
   }
 };
-const configSubscribers = new Set<Queue.Queue<ReturnType<typeof configSnapshot>>>();
+const configSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
 const subscribeConfig = () =>
-  subscribe([configSnapshot()], (queue) => {
+  subscribe<ServerConfigStreamEvent>([configSnapshot()], (queue) => {
     configSubscribers.add(queue);
     return () => {
       configSubscribers.delete(queue);
     };
   });
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
-
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -454,6 +543,22 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
       return Stream.fromQueue(queue);
     }),
   );
+
+export async function emitDefaultModel(selection: ModelSelection): Promise<void> {
+  baseServerConfig = {
+    ...baseServerConfig,
+    settings: { ...baseServerConfig.settings, defaultModelSelection: selection },
+  };
+  await Effect.runPromise(
+    Effect.forEach(configSubscribers, (queue) =>
+      Queue.offer(queue, {
+        version: 1,
+        type: "settingsUpdated",
+        payload: { settings: baseServerConfig.settings },
+      }),
+    ),
+  );
+}
 
 const handlers: Record<string, (input: never) => unknown> = {
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
@@ -482,6 +587,13 @@ const handlers: Record<string, (input: never) => unknown> = {
       }
       const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
       pendingDispatches.push({ command, reply });
+      return Deferred.await(reply);
+    }),
+  // Held like any other unanswered call, until `answerAssetUrls`.
+  [WS_METHODS.assetsCreateUrl]: () =>
+    Effect.suspend(() => {
+      const reply = Deferred.makeUnsafe<AssetCreateUrlResult>();
+      pendingAssetUrls.push(reply);
       return Deferred.await(reply);
     }),
   [WS_METHODS.subscribeTerminalMetadata]: () =>
@@ -611,6 +723,8 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    /** Served from `GET /api/bots`. */
+    readonly bots?: ReadonlyArray<unknown>;
   },
 ): Disposable {
   threads = fixtures;
@@ -648,6 +762,9 @@ export function installFakeEnvironment(
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
     }
+    if (url.pathname === "/api/bots" && options?.bots !== undefined) {
+      return json({ bots: options.bots });
+    }
     // Snapshot endpoints fall back to the socket, which serves the same fixtures.
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);
     return realFetch(input, init);
@@ -663,6 +780,7 @@ export function installFakeEnvironment(
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];
+      pendingAssetUrls = [];
       publishSnapshots();
     },
   };
@@ -684,9 +802,61 @@ export async function rejectPendingCommand(message: string): Promise<void> {
   );
 }
 
+export function hasPendingAssetUrl(): boolean {
+  return pendingAssetUrls.length > 0;
+}
+
+/** Answers every held asset URL request, as a server that still has the file. */
+export async function answerAssetUrls(): Promise<void> {
+  const replies = pendingAssetUrls;
+  pendingAssetUrls = [];
+  for (const reply of replies) {
+    await Effect.runPromise(
+      Deferred.succeed(reply, { relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
+    );
+  }
+}
+
 /** Commands the app dispatched to the environment, oldest first. */
 export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
   return dispatched;
+}
+
+type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>["event"];
+
+/** Publishes a created or updated thread shell. */
+export async function emitNewThread(
+  thread: FakeThread,
+  activityRunStatus?: OrchestrationV2ThreadShell["activityRunStatus"],
+): Promise<void> {
+  if (shellSubscriber === null) throw new Error("No live shell subscription");
+  threads = [...threads.filter((candidate) => candidate.id !== thread.id), thread];
+  sequence += 1;
+  await Effect.runPromise(
+    Queue.offer(shellSubscriber, {
+      kind: "thread.updated",
+      sequence,
+      location: "active",
+      thread: { ...shellOf(thread), activityRunStatus },
+    }),
+  );
+}
+
+/** Delivers one domain event, such as a run or turn-item update, to the thread's subscription. */
+export async function emitThreadEvent(
+  threadId: ThreadId,
+  event: Pick<ThreadEvent, "type" | "payload">,
+): Promise<void> {
+  const queue = threadSubscribers.get(threadId);
+  if (!queue) throw new Error(`No live subscription for ${threadId}`);
+  sequence += 1;
+  await Effect.runPromise(
+    Queue.offer(queue, {
+      kind: "event",
+      sequence,
+      event: { ...event, id: EventId.make(`event-${sequence}`), threadId, occurredAt: AT },
+    } as OrchestrationV2ThreadStreamItem),
+  );
 }
 
 /** Answers one RPC method with `handler` until disposed. */

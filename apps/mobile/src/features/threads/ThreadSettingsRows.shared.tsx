@@ -11,6 +11,7 @@ export type ModelRowProps = {
   readonly option: ModelOption;
   readonly selected: boolean;
   readonly onPress: () => void;
+  readonly accountMenu?: ReactNode;
   readonly isFavorite: boolean;
   readonly favoritesLoaded: boolean;
   readonly onToggleFavorite: () => void;
@@ -121,7 +122,15 @@ export function ModelRowContent(
                 {gt({ context: "model is hidden from the picker" })`Hidden`}
               </Text>
             ) : null}
-            {props.option.isUnavailable ? (
+            {props.option.poolBlock === "exhausted" ? (
+              <Text className="text-xs text-foreground">
+                {gt`Every account is out of usage for this model`}
+              </Text>
+            ) : props.option.poolBlock === "unavailable" ? (
+              <Text className="text-xs text-foreground">
+                {gt`No signed-in account can run this model`}
+              </Text>
+            ) : props.option.isUnavailable ? (
               <Text className="text-xs text-foreground">
                 {gt({ context: "model cannot be used" })`Unavailable`}
               </Text>
@@ -138,6 +147,7 @@ export function ModelRowContent(
         </View>
         {props.trailingSelection}
       </Pressable>
+      {props.accountMenu}
       {props.onToggleHidden ? (
         <Pressable
           accessibilityLabel={

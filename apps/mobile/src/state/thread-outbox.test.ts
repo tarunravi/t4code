@@ -9,6 +9,7 @@ import {
   MessageId,
   OrchestrationDispatchCommandError,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -78,6 +79,7 @@ import {
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
   isQueuedThreadCreationSendable,
+  picksThreadAccount,
   resolveThreadOutboxDeliveryAction,
   resolveThreadOutboxDispatchStep,
   resolveThreadOutboxFailureAction,
@@ -173,6 +175,220 @@ describe("thread outbox", () => {
       });
     },
   );
+
+  it("preserves queued messages when environment cleanup cannot read the outbox", async () => {
+    const registry = AtomRegistry.make();
+    onTestFinished(() => registry.dispose());
+    const message = queuedMessage({
+      messageId: "message-1",
+      createdAt: "2026-06-08T10:00:01.000Z",
+    });
+    const stored = new Map<MessageId, QueuedThreadMessage>();
+    const manager = createThreadOutboxManager({
+      registry,
+      warn: () => {},
+      storage: {
+        load: async () => {
+          throw new Error("storage unavailable");
+        },
+        write: async (entry) => {
+          stored.set(entry.messageId, entry);
+        },
+        remove: async (entry) => {
+          stored.delete(entry.messageId);
+        },
+      },
+    });
+    await manager.enqueue(message);
+
+    await expect(manager.clearEnvironment(message.environmentId)).rejects.toMatchObject({
+      operation: "clear-environment-load",
+    });
+    expect([...stored.values()]).toEqual([message]);
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
+      "environment-1:thread-1": [message],
+    });
+  });
+
+  it("keeps in-session edits and removals when an incomplete load is retried", async () => {
+    const registry = AtomRegistry.make();
+    onTestFinished(() => registry.dispose());
+    const message = queuedMessage({
+      messageId: "message-retried",
+      createdAt: "2026-06-08T10:00:01.000Z",
+    });
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<ThreadOutboxLoadResult>();
+    const load = vi.fn<ThreadOutboxStorage["load"]>(async () => ({
+      messages: [message],
+      errors: [],
+    }));
+    load.mockImplementationOnce(() => {
+      started.resolve();
+      return response.promise;
+    });
+    const manager = createThreadOutboxManager({
+      registry,
+      storage: { load, write: async () => {}, remove: async () => {} },
+      warn: () => {},
+    });
+    const loading = manager.load();
+    await started.promise;
+    const edited = { ...message, text: "Accepted while storage was being read" };
+    const writing = manager.enqueue(edited);
+    response.resolve({
+      messages: [message],
+      errors: [
+        new ThreadOutboxStorageError({
+          operation: "read-message",
+          environmentId: null,
+          threadId: null,
+          messageId: null,
+          fileName: "unreadable.json",
+          cause: new Error("unreadable record"),
+        }),
+      ],
+    });
+    await expect(loading).resolves.toBe(false);
+    await writing;
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
+      "environment-1:thread-1": [edited],
+    });
+    await expect(manager.confirmQueued(edited)).resolves.toBe(true);
+
+    await manager.remove(edited);
+    await expect(manager.load()).resolves.toBe(true);
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({});
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads file-backed images from v4 queued messages", () => {
+    const message = {
+      ...queuedMessage({
+        messageId: "message-image",
+        createdAt: "2026-06-08T10:00:01.000Z",
+      }),
+      attachments: [
+        {
+          id: "image-1",
+          type: "image" as const,
+          name: "photo.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          fileUri: "file:///documents/t3-composer-attachments/photo.png",
+          previewUri: "file:///documents/t3-composer-attachments/photo.png",
+          uploadedAttachmentId: "pending-photo-png",
+          uploadEnvironmentId: EnvironmentId.make("environment-1"),
+        },
+      ],
+    } satisfies QueuedThreadMessage;
+
+    expect(decodeQueuedThreadMessage({ ...message, schemaVersion: 4 })).toEqual(message);
+  });
+
+  it("persists the exact selector snapshot while remaining compatible with v1 messages", () => {
+    const legacyMessage = queuedMessage({
+      messageId: "message-1",
+      createdAt: "2026-06-08T10:00:01.000Z",
+    });
+    const selectedMessage = {
+      ...legacyMessage,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      dispatchMode: "queue",
+      compactBeforeSend: true,
+    } satisfies QueuedThreadMessage;
+
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(selectedMessage))).toEqual(
+      selectedMessage,
+    );
+    expect(
+      resolveQueuedThreadSettings(legacyMessage, {
+        modelSelection: selectedMessage.modelSelection,
+        runtimeMode: selectedMessage.runtimeMode,
+        interactionMode: selectedMessage.interactionMode,
+      }),
+    ).toEqual({
+      modelSelection: selectedMessage.modelSelection,
+      runtimeMode: selectedMessage.runtimeMode,
+      interactionMode: selectedMessage.interactionMode,
+    });
+  });
+
+  it("keeps a queued message's account pick and distinguishes explicit account choices from logical model picks", () => {
+    const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.2" };
+    const codexWork = { instanceId: ProviderInstanceId.make("codex_work"), model: "gpt-6.2" };
+    const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" };
+    const providers = [
+      { instanceId: codex.instanceId, driver: ProviderDriverKind.make("codex") },
+      { instanceId: codexWork.instanceId, driver: ProviderDriverKind.make("codex") },
+      { instanceId: claude.instanceId, driver: ProviderDriverKind.make("claudeAgent") },
+    ];
+    const thread = { modelSelection: codex };
+    expect(picksThreadAccount(codexWork, thread, providers)).toBe(true);
+    expect(picksThreadAccount(codexWork, thread, providers, true)).toBe(true);
+    expect(picksThreadAccount(codexWork, thread, providers, false)).toBe(false);
+    expect(picksThreadAccount(codex, thread, providers, true)).toBe(true);
+    expect(picksThreadAccount(codex, thread, providers)).toBe(false);
+    expect(picksThreadAccount(claude, thread, providers)).toBe(false);
+    expect(picksThreadAccount(undefined, thread, providers, true)).toBe(false);
+
+    const picked = {
+      ...queuedMessage({ messageId: "message-1", createdAt: "2026-06-08T10:00:01.000Z" }),
+      modelSelection: codexWork,
+      explicitAccount: true,
+    } satisfies QueuedThreadMessage;
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(picked))).toEqual(picked);
+    const unpicked = { ...picked, explicitAccount: false };
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(unpicked))).toEqual(unpicked);
+  });
+
+  it("normalizes queued plan mode against the queued provider, not the current thread", () => {
+    const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
+    const antigravity = {
+      instanceId: ProviderInstanceId.make("google-personal"),
+      model: "gemini-test-thinking",
+      options: [{ id: "native-option", value: "keep-this-choice" }],
+    };
+    const providers = [
+      { instanceId: codex.instanceId, showInteractionModeToggle: true, models: [] },
+      { instanceId: antigravity.instanceId, showInteractionModeToggle: false, models: [] },
+    ];
+    const message = {
+      ...queuedMessage({ messageId: "queued-plan", createdAt: "2026-09-02T10:00:00.000Z" }),
+      text: "/plan inspect the project",
+      modelSelection: antigravity,
+      interactionMode: "plan",
+    } satisfies QueuedThreadMessage;
+
+    expect(
+      resolveQueuedThreadSettings(
+        message,
+        { modelSelection: codex, runtimeMode: "approval-required", interactionMode: "plan" },
+        providers,
+      ),
+    ).toEqual({
+      modelSelection: antigravity,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+    });
+    expect(
+      resolveQueuedThreadSettings(
+        { ...message, modelSelection: codex },
+        {
+          modelSelection: antigravity,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+        },
+        providers,
+      ).interactionMode,
+    ).toBe("plan");
+  });
 
   // regression: #29729 Cursor runs its own Fast default when the turn carries no fastMode
   it("sends the Fast off the picker shows for a model without a Fast selection", () => {

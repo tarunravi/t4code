@@ -21,8 +21,12 @@ import {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
+  OrchestrationV2Run,
   OrchestrationV2ShellStreamItem,
+  OrchestrationV2Subagent,
+  OrchestrationV2SubagentJson,
   OrchestrationV2SubscribeThreadInput,
+  OrchestrationV2ThreadShellJson,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
@@ -32,6 +36,8 @@ import {
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
 const decodeOrchestrationV2TurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
+const decodeOrchestrationV2Subagent = Schema.decodeUnknownSync(OrchestrationV2Subagent);
+const encodeOrchestrationV2SubagentJson = Schema.encodeSync(OrchestrationV2SubagentJson);
 const encodeOrchestrationV2TurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
 const decodeOrchestrationV2ProviderThreadJson = Schema.decodeUnknownSync(
   OrchestrationV2ProviderThreadJson,
@@ -45,6 +51,60 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("decodes queued runs with missing account provenance and preserves explicit picks", () => {
+    const codec = Schema.toCodecJson(OrchestrationV2Run);
+    const run = {
+      id: "run-1",
+      threadId: "thread-1",
+      ordinal: 1,
+      providerInstanceId: "codex_work",
+      modelSelection: { instanceId: "codex_work", model: "gpt-6.2" },
+      providerThreadId: null,
+      userMessageId: "message-1",
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "queued",
+      requestedAt: DateTime.formatIso(now),
+      startedAt: null,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+
+    const legacy = Schema.decodeSync(codec)(run);
+    expect(legacy.explicitAccount).toBeUndefined();
+    const explicit = Schema.decodeSync(codec)({ ...run, explicitAccount: true });
+    expect(explicit.explicitAccount).toBe(true);
+    expect(Schema.encodeSync(codec)(explicit)).toMatchObject({ explicitAccount: true });
+  });
+
+  it("decodes queued runs with missing account provenance and preserves explicit picks", () => {
+    const codec = Schema.toCodecJson(OrchestrationV2Run);
+    const run = {
+      id: "run-1",
+      threadId: "thread-1",
+      ordinal: 1,
+      providerInstanceId: "codex_work",
+      modelSelection: { instanceId: "codex_work", model: "gpt-6.2" },
+      providerThreadId: null,
+      userMessageId: "message-1",
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "queued",
+      requestedAt: DateTime.formatIso(now),
+      startedAt: null,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+
+    const legacy = Schema.decodeSync(codec)(run);
+    expect(legacy.explicitAccount).toBeUndefined();
+    const explicit = Schema.decodeSync(codec)({ ...run, explicitAccount: true });
+    expect(explicit.explicitAccount).toBe(true);
+    expect(Schema.encodeSync(codec)(explicit)).toMatchObject({ explicitAccount: true });
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),
@@ -364,6 +424,77 @@ describe("orchestration V2 contracts", () => {
     expect(explicit.runtimePolicy).toEqual({ enforcement: "native" });
   });
 
+  it.each(["  indented prompt\n", "\n \t\n"])(
+    "preserves workflow prompt and result %j in stored and wire JSON",
+    (preview) => {
+      const subagent = {
+        ...decodeOrchestrationV2Subagent({
+          id: "workflow-coordinator",
+          threadId: "thread-1",
+          runId: "run-1",
+          parentNodeId: "node-root-1",
+          origin: "provider_native",
+          createdBy: "agent",
+          driver: "claudeAgent",
+          providerInstanceId: "claudeAgent",
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Run workflow",
+          title: null,
+          model: null,
+          status: "running",
+          result: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        }),
+        workflow: {
+          phases: [],
+          agents: [
+            {
+              index: 1,
+              label: "Member",
+              state: "completed" as const,
+              model: "claude-opus-5[1m]",
+              effort: "xhigh",
+              speed: "standard",
+              prompt: preview,
+              result: preview,
+            },
+          ],
+        },
+      };
+      const { workflow, ...coordinator } = subagent;
+      const incoming = { ...encodeOrchestrationV2SubagentJson(coordinator), workflow };
+      for (const codec of [
+        OrchestrationV2SubagentJson,
+        Schema.toCodecJson(OrchestrationV2Subagent),
+      ]) {
+        const encode = Schema.encodeSync(codec);
+        const decode = Schema.decodeUnknownSync(codec);
+        const json: unknown = JSON.parse(JSON.stringify(encode(subagent)));
+        expect(json).toMatchObject({
+          workflow: { agents: [{ prompt: preview, result: preview }] },
+        });
+        expect(decode(json).workflow?.agents[0]).toMatchObject({
+          prompt: preview,
+          result: preview,
+          model: "claude-opus-5[1m]",
+          effort: "xhigh",
+          speed: "standard",
+        });
+        expect(decode(incoming).workflow?.agents[0]).toMatchObject({
+          prompt: preview,
+          result: preview,
+          model: "claude-opus-5[1m]",
+          effort: "xhigh",
+          speed: "standard",
+        });
+      }
+    },
+  );
+
   it("decodes historical provider-thread JSON without pendingBackgroundTasks as empty roster", () => {
     const providerThread = decodeOrchestrationV2ProviderThreadJson({
       id: "provider-thread-1",
@@ -411,6 +542,46 @@ describe("orchestration V2 contracts", () => {
     expect(runtimeThread.pendingBackgroundTasks).toEqual([]);
     expect(runtimeThread.contextUsage).toBeNull();
     expect(runtimeThread.nativeMetadata).toBeNull();
+  });
+});
+
+describe("thread open stats", () => {
+  it("reads a thread whose open stats this build cannot read, without them", () => {
+    const shell = {
+      id: "thread-test",
+      projectId: "project-test",
+      title: "Thread",
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { rootThreadId: "thread-test", parentThreadId: null, relationshipToParent: null },
+      forkedFrom: null,
+      createdBy: "user",
+      creationSource: "mobile",
+      latestRunId: null,
+      activeRunId: null,
+      status: "idle",
+      pendingRuntimeRequest: null,
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+      itemCount: 0,
+      visibleItemCount: 0,
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      deletedAt: null,
+    };
+    const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson);
+    const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
+    expect(decode({ ...shell, opens }).opens).toEqual(opens);
+    expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();
   });
 });
 
@@ -516,6 +687,11 @@ describe("background work kinds from older or newer servers", () => {
         { taskId: "bg-4", description: "npm test", kind: "command" },
         { taskId: "bg-5", kind: "subagent", childThreadId: "thread-child" },
         { taskId: "bg-6", kind: "subagent", providerInstanceId: "claudeAgent" },
+        {
+          taskId: "bg-7",
+          kind: "subagent",
+          remoteChild: { environmentId: "environment-remote", threadId: "thread-child" },
+        },
       ],
     });
     expect(providerThread.pendingBackgroundTasks).toEqual([
@@ -525,6 +701,11 @@ describe("background work kinds from older or newer servers", () => {
       { taskId: "bg-4", description: "npm test", kind: "command" },
       { taskId: "bg-5", kind: "subagent", childThreadId: "thread-child" },
       { taskId: "bg-6", kind: "subagent", providerInstanceId: "claudeAgent" },
+      {
+        taskId: "bg-7",
+        kind: "subagent",
+        remoteChild: { environmentId: "environment-remote", threadId: "thread-child" },
+      },
     ]);
     const encoded = encodeOrchestrationV2ProviderThreadJson(providerThread).pendingBackgroundTasks;
     expect(encoded).toEqual(providerThread.pendingBackgroundTasks);
@@ -544,6 +725,7 @@ describe("background work kinds from older or newer servers", () => {
       "bg-4",
       "bg-5",
       "bg-6",
+      "bg-7",
     ]);
     expect(() =>
       decodeOrchestrationV2ProviderThreadJson({

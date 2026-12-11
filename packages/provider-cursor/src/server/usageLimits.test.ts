@@ -42,6 +42,107 @@ describe("Cursor usage limits", () => {
     );
   });
 
+  it("reports the billing-cycle length so pace can be computed", () => {
+    const planUsage = { totalPercentUsed: 40, autoPercentUsed: 30, apiPercentUsed: 20 };
+    const durations = (billingCycleStart: string | number | undefined, billingCycleEnd: string) =>
+      cursorUsageResponseToLimits(
+        { billingCycleStart, billingCycleEnd, planUsage },
+        checkedAt,
+      ).windows.map((window) => window.windowDurationMins);
+    expect(durations("1794045847072", "1796637847072")).toEqual([43_200, 43_200, 43_200]);
+    expect(durations(1_796_637_847_072, "1799316247072")).toEqual([44_640, 44_640, 44_640]);
+  });
+
+  it("omits the cycle length when the start is missing or invalid", () => {
+    for (const billingCycleStart of [undefined, "", "0", "not-a-number", "1796637847072"]) {
+      expect(
+        cursorUsageResponseToLimits(
+          {
+            billingCycleStart,
+            billingCycleEnd: "1796637847072",
+            planUsage: { totalPercentUsed: 40 },
+          },
+          checkedAt,
+        ).windows,
+      ).toEqual([
+        {
+          id: "totalPercentUsed",
+          kind: "monthly",
+          label: "Overall",
+          usedPercent: 40,
+          resetsAt: "2026-12-07T10:04:07.072Z",
+        },
+      ]);
+    }
+  });
+
+  it("retains unified totals for account aggregation", () => {
+    const windows = cursorUsageResponseToLimits(
+      { planUsage: { totalPercentUsed: 1.77, autoPercentUsed: 1.77 } },
+      checkedAt,
+    ).windows;
+    expect(windows.map((window) => window.id)).toEqual(["autoPercentUsed", "totalPercentUsed"]);
+    expect(
+      cursorUsageResponseToLimits(
+        { planUsage: { totalPercentUsed: 100, apiPercentUsed: 100 } },
+        checkedAt,
+      ).windows.map((window) => window.id),
+    ).toEqual(["apiPercentUsed", "totalPercentUsed"]);
+  });
+
+  it("does not invent unused allowance for absent buckets", () => {
+    expect(cursorUsageResponseToLimits({ planUsage: {} }, checkedAt).unavailable?.reason).toBe(
+      "unsupported",
+    );
+    expect(
+      cursorUsageResponseToLimits({ planUsage: { totalPercentUsed: 0 } }, checkedAt).windows,
+    ).toEqual([{ id: "totalPercentUsed", kind: "monthly", label: "Overall", usedPercent: 0 }]);
+    expect(
+      cursorUsageResponseToLimits({ planUsage: { totalPercentUsed: 150 } }, checkedAt).windows,
+    ).toEqual([{ id: "totalPercentUsed", kind: "monthly", label: "Overall", usedPercent: 100 }]);
+  });
+
+  it.effect("reads no account without the instance's API key, even with a shell token", () =>
+    Effect.gen(function* () {
+      for (const environment of [{}, { CURSOR_AUTH_TOKEN: "inherited-token" }]) {
+        const limits = yield* readCursorUsageLimits({ apiEndpoint: "" }, environment).pipe(
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("No request without the instance's key")),
+          ),
+        );
+        expect(limits.unavailable?.reason).toBe("unsupported");
+      }
+    }),
+  );
+
+  it.effect("reports failed requests without exposing credentials or response bodies", () =>
+    Effect.gen(function* () {
+      const limits = yield* readCursorUsageLimits(
+        { apiEndpoint: "" },
+        { CURSOR_API_KEY: "private-key" },
+      ).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                request.url.endsWith("/auth/exchange_user_api_key")
+                  ? Response.json({ accessToken: "private-token" })
+                  : new Response("private response", { status: 401 }),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(limits.unavailable).toEqual({
+        reason: "probeFailed",
+        message: "Cursor could not read usage limits.",
+      });
+    }),
+  );
+
   it.effect("exchanges an API key to read its account limits", () =>
     Effect.gen(function* () {
       const requests: Array<readonly [string, string | undefined]> = [];
@@ -74,6 +175,35 @@ describe("Cursor usage limits", () => {
         ],
       ]);
       expect(limits.windows[0]?.usedPercent).toBe(37);
+    }),
+  );
+
+  it.effect("reads the API key's account even when the shell has another auth token", () =>
+    Effect.gen(function* () {
+      const authorizations: Array<string | undefined> = [];
+      const limits = yield* readCursorUsageLimits(
+        { apiEndpoint: "" },
+        { CURSOR_AUTH_TOKEN: "inherited-token", CURSOR_API_KEY: "instance-key" },
+      ).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            authorizations.push(request.headers.authorization);
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  request.url.endsWith("/auth/exchange_user_api_key")
+                    ? { accessToken: "instance-access-token" }
+                    : { planUsage: { totalPercentUsed: 12 } },
+                ),
+              ),
+            );
+          }),
+        ),
+      );
+      expect(authorizations).toEqual(["Bearer instance-key", "Bearer instance-access-token"]);
+      expect(limits.windows[0]?.usedPercent).toBe(12);
     }),
   );
 

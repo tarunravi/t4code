@@ -235,6 +235,8 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 /** The composer's pending picks for a thread, as apps/mobile keeps them in its draft settings. */
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
+  /** False names a logical provider so the server pools an account. */
+  readonly explicitAccount?: boolean;
   readonly runtimeMode?: RuntimeMode;
 };
 
@@ -258,14 +260,29 @@ function updateComposerSettings(
  * provider instance is saved on the thread at once; one on another instance replaces the live
  * session, so it waits in the composer for the next message.
  */
-export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection) {
+export function selectThreadModel(
+  ref: ThreadRef,
+  modelSelection: ModelSelection,
+  explicitAccount?: boolean,
+) {
   const pick = { ...modelSelection };
-  updateComposerSettings(ref, (current) => ({ ...current, modelSelection: pick }));
+  updateComposerSettings(ref, (current) => {
+    const { explicitAccount: _previous, ...rest } = current;
+    return {
+      ...rest,
+      modelSelection: pick,
+      ...(explicitAccount === undefined ? {} : { explicitAccount }),
+    };
+  });
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   if (thread?.modelSelection.instanceId !== pick.instanceId) return;
   void runAtomCommand(appAtomRegistry, threadEnvironment.setModelSelection, {
     environmentId: ref.environmentId,
-    input: { threadId: ref.threadId, modelSelection: pick },
+    input: {
+      threadId: ref.threadId,
+      modelSelection: pick,
+      ...(explicitAccount === undefined ? {} : { explicitAccount }),
+    },
   }).then((result) => {
     // Released on the reply, so a later pick from another client shows.
     if (result._tag !== "Success") return;
@@ -343,6 +360,9 @@ export function sendMessage(
             idleCompaction: "onReturn",
           },
           ...(modelSelection ? { modelSelection } : {}),
+          ...(settings.explicitAccount === undefined || !modelSelection
+            ? {}
+            : { explicitAccount: settings.explicitAccount }),
           runtimeMode,
           interactionMode,
           dispatchMode: "queue",
@@ -365,6 +385,9 @@ export function sendMessage(
           ...(input.context === undefined ? {} : { context: input.context }),
         },
         ...(modelSelection ? { modelSelection } : {}),
+        ...(settings.explicitAccount === undefined || !modelSelection
+          ? {}
+          : { explicitAccount: settings.explicitAccount }),
         runtimeMode,
         interactionMode,
         dispatchMode,

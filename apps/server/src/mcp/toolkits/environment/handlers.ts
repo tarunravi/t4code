@@ -46,6 +46,7 @@ export function preferences(settings: ServerSettings) {
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
+    sparkCollector,
     backgroundActivity,
     sourceControlWritingStyle,
   } = settings;
@@ -54,6 +55,7 @@ export function preferences(settings: ServerSettings) {
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
+    sparkCollector,
     backgroundActivity: { profile: backgroundActivity.profile },
     sourceControlWritingStyle: {
       ...sourceControlWritingStyle,
@@ -324,9 +326,9 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         // The turn may have ended, or the thread's modes changed, while this waited for the lock.
         yield* check;
         const { settings } = yield* access;
-        return preferences(
-          yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
-        );
+        const next =
+          patch.sparkCollector === undefined ? patch : { ...patch, sparkCollectorPrompted: true };
+        return preferences(yield* settings.updateSettings(next).pipe(Effect.mapError(unavailable)));
       });
       return yield* scope.thread === undefined
         ? update

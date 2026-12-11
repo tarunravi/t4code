@@ -1,0 +1,155 @@
+/* Mascot pop ported from Rakazo (https://github.com/elie222/rakazo, packages/ui-web/src/styles.css),
+   Copyright 2026 Rakazo contributors, Apache License 2.0. One-shot only: an idle loop would repaint
+   the sidebar continuously. Changes: data attributes in place of class names, and the hover hop
+   follows a sidebar bot row instead of a bot card. */
+[data-bot-mascot] g {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Black vanishes on the dark theme and white on the light one; give them a rim. */
+.dark [data-bot-mascot][data-color="black"] [data-bot-mascot-shape],
+:root:not(.dark) [data-bot-mascot][data-color="white"] [data-bot-mascot-shape] {
+  stroke: color-mix(in srgb, currentColor 35%, transparent);
+  stroke-width: 8;
+}
+
+[data-bot-mascot] [data-bot-mascot-pop] {
+  animation: bot-mascot-pop 620ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+/* Hovering a bot's card, sidebar row or header makes it hop once. */
+[data-bot-mascot] {
+  transform-origin: center bottom;
+}
+
+a:hover > [data-bot-mascot],
+button:hover > [data-bot-mascot],
+header:hover > [data-bot-mascot],
+[data-bot-row]:hover [data-bot-mascot] {
+  animation: bot-mascot-hop 450ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* A squash, hop, and tilt while the bot's run is in progress; listed last so it wins over hover. */
+[data-bot-mascot][data-working="true"] {
+  animation: bot-mascot-working-bob 780ms cubic-bezier(0.34, 1.4, 0.64, 1) infinite;
+}
+
+/* The chat's working line: a squash, a hop, and a tilt, the way a Grok bot dances. */
+[data-bot-mascot][data-dancing="true"] {
+  animation: bot-mascot-dance 900ms ease-in-out infinite;
+}
+
+/* Thinking replaces the eyes with three dots. They take turns rising so the mark stays alive. */
+[data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bot-mascot-eyes 900ms ease-in-out infinite;
+}
+
+[data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+[data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+@keyframes bot-mascot-hop {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  18% {
+    transform: translateY(0) scale(1.14, 0.84);
+  }
+  45% {
+    transform: translateY(-9px) scale(0.92, 1.1);
+  }
+  68% {
+    transform: translateY(0) scale(1.08, 0.92);
+  }
+  84% {
+    transform: translateY(-2px) scale(0.98, 1.02);
+  }
+}
+
+@keyframes bot-mascot-dance {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1, 1);
+  }
+  18% {
+    transform: translateY(0) rotate(-8deg) scale(1.16, 0.84);
+  }
+  42% {
+    transform: translateY(-8px) rotate(8deg) scale(0.9, 1.14);
+  }
+  64% {
+    transform: translateY(0) rotate(-6deg) scale(1.1, 0.9);
+  }
+  82% {
+    transform: translateY(-3px) rotate(4deg) scale(0.96, 1.06);
+  }
+}
+
+@keyframes bot-mascot-working-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1, 1);
+  }
+  16% {
+    transform: translateY(1px) rotate(-10deg) scale(1.14, 0.82);
+  }
+  38% {
+    transform: translateY(-7px) rotate(9deg) scale(0.9, 1.14);
+  }
+  58% {
+    transform: translateY(0) rotate(-6deg) scale(1.08, 0.9);
+  }
+  76% {
+    transform: translateY(-3px) rotate(5deg) scale(0.96, 1.06);
+  }
+}
+
+@keyframes bot-mascot-eyes {
+  0%,
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+  35% {
+    transform: translateY(-14px);
+  }
+}
+
+@keyframes bot-mascot-pop {
+  0% {
+    transform: scale(0.55) rotate(-10deg);
+  }
+  40% {
+    transform: scale(1.16, 1.08) rotate(5deg);
+  }
+  60% {
+    transform: scale(0.92, 0.97) rotate(-3deg);
+  }
+  78% {
+    transform: scale(1.05, 1.02) rotate(1deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-bot-mascot] [data-bot-mascot-pop],
+  a:hover > [data-bot-mascot],
+  button:hover > [data-bot-mascot],
+  header:hover > [data-bot-mascot],
+  [data-bot-row]:hover [data-bot-mascot],
+  [data-bot-mascot][data-working="true"],
+  [data-bot-mascot][data-dancing="true"],
+  [data-bot-mascot][data-thinking="true"] [data-bot-mascot-eyes] circle {
+    animation: none;
+  }
+}

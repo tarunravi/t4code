@@ -123,6 +123,9 @@ describe("new thread model fallback", () => {
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
+    ["antigravity", ["gemini-weekly"], "claude-opus-5-5", false, undefined, undefined],
+    ["antigravity", ["3p-weekly"], "claude-opus-5-5", true, undefined, undefined],
+    ["antigravity", ["gemini-weekly"], "antigravity-default", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
     ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
@@ -1231,5 +1234,361 @@ describe("sameUsageLimitCommandCoverage", () => {
     ];
     expect(sameUsageLimitCommandCoverage(withCodex, withCodexLater)).toBe(true);
     expect(sameUsageLimitCommandCoverage(withCodex, [{ ...base, accounts: [] }])).toBe(false);
+  });
+});
+
+describe("Antigravity limits per Google account", () => {
+  const gemini = { ...window, id: "gemini-5h", label: "Gemini · 5-hour" };
+  const antigravity = (instanceId: string, email: string | undefined, usedPercent: number) =>
+    provider({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: instanceId === "antigravity" ? "Antigravity" : "Antigravity work",
+      auth: { status: "authenticated", ...(email ? { email } : {}) },
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        credentialFingerprint: `fingerprint-${email ?? instanceId}`,
+        windows: [{ ...gemini, usedPercent }],
+      },
+    });
+  const pools = (providers: ServerProvider[]) =>
+    collectLimitPools(
+      collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("local"),
+            { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+          ],
+        ]),
+      ),
+      now,
+    );
+
+  it("totals the accounts, then shows one labeled block per account", () => {
+    const result = pools([
+      antigravity("antigravity", "me@gmail.com", 10),
+      antigravity("antigravity_work", "me@work.example", 70),
+    ]);
+    expect(
+      result.map((pool) => [
+        pool.summary,
+        pool.account?.email,
+        pool.account?.displayName,
+        pool.windows[0]?.remainingPercent,
+      ]),
+    ).toEqual([
+      [true, undefined, undefined, 60],
+      [false, "me@gmail.com", "Antigravity", 90],
+      [false, "me@work.example", "Antigravity work", 30],
+    ]);
+    expect(result[0]?.accounts).toHaveLength(2);
+    expect(new Set(result.map((pool) => pool.key)).size).toBe(3);
+  });
+
+  it("gives each Cursor account its own block too, and no total for a single account", () => {
+    const cursor = (instanceId: string, email: string, usedPercent: number) =>
+      provider({
+        instanceId: ProviderInstanceId.make(instanceId),
+        driver: ProviderDriverKind.make("cursor"),
+        auth: { status: "authenticated", email },
+        usageLimits: {
+          checkedAt: "2026-09-03T11:00:00.000Z",
+          windows: [{ ...window, id: "apiPercentUsed", kind: "monthly", usedPercent }],
+        },
+      });
+    const both = pools([
+      cursor("cursor", "a@example.com", 20),
+      cursor("cursor_b", "b@example.com", 60),
+    ]);
+    expect(both.map((pool) => [pool.summary, pool.account?.email])).toEqual([
+      [true, undefined],
+      [false, "a@example.com"],
+      [false, "b@example.com"],
+    ]);
+    const one = pools([cursor("cursor", "a@example.com", 20)]);
+    expect(one.map((pool) => [pool.summary, pool.account?.email])).toEqual([
+      [false, "a@example.com"],
+    ]);
+  });
+
+  it("merges instances signed in to the same account", () => {
+    const [pool, ...rest] = pools([
+      antigravity("antigravity", "me@gmail.com", 10),
+      antigravity("antigravity_work", "ME@gmail.com", 10),
+    ]);
+    expect(rest).toEqual([]);
+    expect(pool?.accounts).toHaveLength(1);
+  });
+
+  it("merges a local login with its hub reading, which names only the Google account fingerprint", () => {
+    const hubReading = (fingerprint: string, usedPercent: number) => ({
+      id: `antigravity-${fingerprint}.json`,
+      driver: ProviderDriverKind.make("antigravity"),
+      usageLimits: {
+        checkedAt: "2026-09-03T11:30:00.000Z",
+        credentialFingerprint: fingerprint,
+        windows: [{ ...gemini, usedPercent }],
+      },
+    });
+    const result = collectLimitPools(
+      collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("local"),
+            {
+              entry: { target: { label: "Local" } },
+              serverConfig: {
+                providers: [
+                  antigravity("antigravity", "me@gmail.com", 10),
+                  antigravity("antigravity_work", "me@work.example", 20),
+                ],
+                usageLimitSources: [
+                  {
+                    id: UsageLimitSourceId.make("hub"),
+                    kind: "cliproxy" as const,
+                    label: "hub",
+                    checkedAt: "2026-09-03T11:30:00.000Z",
+                    accounts: [
+                      hubReading("fingerprint-me@gmail.com", 40),
+                      hubReading("fingerprint-someone-else", 50),
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        ]),
+      ),
+      now,
+    );
+    expect(
+      result.filter((pool) => !pool.summary).map((pool) => pool.windows[0]?.remainingPercent),
+    ).toEqual([60, 80, 50]);
+  });
+
+  it("totals Codex accounts, then shows each one, keeping managed sharing apart", () => {
+    const codex = (instanceId: string, email: string, auth: Partial<ServerProvider["auth"]> = {}) =>
+      provider({
+        instanceId: ProviderInstanceId.make(instanceId),
+        auth: { status: "authenticated", email, ...auth },
+        usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+      });
+    const result = pools([
+      codex("codex", "a@example.com"),
+      codex("codex_b", "b@example.com"),
+      codex("codex_shared", "a@example.com", { subscriptionSharing: true }),
+    ]);
+    expect(result.map((pool) => [pool.key, pool.summary, pool.account?.email])).toEqual([
+      ["codex:all", true, undefined],
+      ["codex:local:codex", false, "a@example.com"],
+      ["codex:local:codex_b", false, "b@example.com"],
+      ["codex:local:codex_shared", false, "a@example.com"],
+    ]);
+    expect(result[0]?.accounts).toHaveLength(3);
+  });
+
+  it("gives each ACP Registry agent its own pool with its displayName and iconUrl", () => {
+    const devin = provider({
+      instanceId: ProviderInstanceId.make("acpRegistry_devin"),
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "Devin",
+      iconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+    });
+    const other = provider({
+      instanceId: ProviderInstanceId.make("acpRegistry_other"),
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "Other Agent",
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+    });
+    const result = pools([devin, other]);
+    expect(result).toHaveLength(2);
+    expect(result[0]?.account).toMatchObject({
+      driver: "acpRegistry",
+      displayName: "Devin",
+      iconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+    });
+    expect(result[1]?.account).toMatchObject({
+      driver: "acpRegistry",
+      displayName: "Other Agent",
+    });
+  });
+});
+
+describe("Antigravity limits per Google account", () => {
+  const gemini = { ...window, id: "gemini-5h", label: "Gemini · 5-hour" };
+  const antigravity = (instanceId: string, email: string | undefined, usedPercent: number) =>
+    provider({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: instanceId === "antigravity" ? "Antigravity" : "Antigravity work",
+      auth: { status: "authenticated", ...(email ? { email } : {}) },
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        credentialFingerprint: `fingerprint-${email ?? instanceId}`,
+        windows: [{ ...gemini, usedPercent }],
+      },
+    });
+  const pools = (providers: ServerProvider[]) =>
+    collectLimitPools(
+      collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("local"),
+            { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+          ],
+        ]),
+      ),
+      now,
+    );
+
+  it("totals the accounts, then shows one labeled block per account", () => {
+    const result = pools([
+      antigravity("antigravity", "me@gmail.com", 10),
+      antigravity("antigravity_work", "me@work.example", 70),
+    ]);
+    expect(
+      result.map((pool) => [
+        pool.summary,
+        pool.account?.email,
+        pool.account?.displayName,
+        pool.windows[0]?.remainingPercent,
+      ]),
+    ).toEqual([
+      [true, undefined, undefined, 60],
+      [false, "me@gmail.com", "Antigravity", 90],
+      [false, "me@work.example", "Antigravity work", 30],
+    ]);
+    expect(result[0]?.accounts).toHaveLength(2);
+    expect(new Set(result.map((pool) => pool.key)).size).toBe(3);
+  });
+
+  it("gives each Cursor account its own block too, and no total for a single account", () => {
+    const cursor = (instanceId: string, email: string, usedPercent: number) =>
+      provider({
+        instanceId: ProviderInstanceId.make(instanceId),
+        driver: ProviderDriverKind.make("cursor"),
+        auth: { status: "authenticated", email },
+        usageLimits: {
+          checkedAt: "2026-09-03T11:00:00.000Z",
+          windows: [{ ...window, id: "apiPercentUsed", kind: "monthly", usedPercent }],
+        },
+      });
+    const both = pools([
+      cursor("cursor", "a@example.com", 20),
+      cursor("cursor_b", "b@example.com", 60),
+    ]);
+    expect(both.map((pool) => [pool.summary, pool.account?.email])).toEqual([
+      [true, undefined],
+      [false, "a@example.com"],
+      [false, "b@example.com"],
+    ]);
+    const one = pools([cursor("cursor", "a@example.com", 20)]);
+    expect(one.map((pool) => [pool.summary, pool.account?.email])).toEqual([
+      [false, "a@example.com"],
+    ]);
+  });
+
+  it("merges instances signed in to the same account", () => {
+    const [pool, ...rest] = pools([
+      antigravity("antigravity", "me@gmail.com", 10),
+      antigravity("antigravity_work", "ME@gmail.com", 10),
+    ]);
+    expect(rest).toEqual([]);
+    expect(pool?.accounts).toHaveLength(1);
+  });
+
+  it("merges a local login with its hub reading, which names only the Google account fingerprint", () => {
+    const hubReading = (fingerprint: string, usedPercent: number) => ({
+      id: `antigravity-${fingerprint}.json`,
+      driver: ProviderDriverKind.make("antigravity"),
+      usageLimits: {
+        checkedAt: "2026-09-03T11:30:00.000Z",
+        credentialFingerprint: fingerprint,
+        windows: [{ ...gemini, usedPercent }],
+      },
+    });
+    const result = collectLimitPools(
+      collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("local"),
+            {
+              entry: { target: { label: "Local" } },
+              serverConfig: {
+                providers: [
+                  antigravity("antigravity", "me@gmail.com", 10),
+                  antigravity("antigravity_work", "me@work.example", 20),
+                ],
+                usageLimitSources: [
+                  {
+                    id: UsageLimitSourceId.make("hub"),
+                    kind: "cliproxy" as const,
+                    label: "hub",
+                    checkedAt: "2026-09-03T11:30:00.000Z",
+                    accounts: [
+                      hubReading("fingerprint-me@gmail.com", 40),
+                      hubReading("fingerprint-someone-else", 50),
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        ]),
+      ),
+      now,
+    );
+    expect(
+      result.filter((pool) => !pool.summary).map((pool) => pool.windows[0]?.remainingPercent),
+    ).toEqual([60, 80, 50]);
+  });
+
+  it("totals Codex accounts, then shows each one, keeping managed sharing apart", () => {
+    const codex = (instanceId: string, email: string, auth: Partial<ServerProvider["auth"]> = {}) =>
+      provider({
+        instanceId: ProviderInstanceId.make(instanceId),
+        auth: { status: "authenticated", email, ...auth },
+        usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+      });
+    const result = pools([
+      codex("codex", "a@example.com"),
+      codex("codex_b", "b@example.com"),
+      codex("codex_shared", "a@example.com", { subscriptionSharing: true }),
+    ]);
+    expect(result.map((pool) => [pool.key, pool.summary, pool.account?.email])).toEqual([
+      ["codex:all", true, undefined],
+      ["codex:local:codex", false, "a@example.com"],
+      ["codex:local:codex_b", false, "b@example.com"],
+      ["codex:local:codex_shared", false, "a@example.com"],
+    ]);
+    expect(result[0]?.accounts).toHaveLength(3);
+  });
+
+  it("gives each ACP Registry agent its own pool with its displayName and iconUrl", () => {
+    const devin = provider({
+      instanceId: ProviderInstanceId.make("acpRegistry_devin"),
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "Devin",
+      iconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+    });
+    const other = provider({
+      instanceId: ProviderInstanceId.make("acpRegistry_other"),
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "Other Agent",
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+    });
+    const result = pools([devin, other]);
+    expect(result).toHaveLength(2);
+    expect(result[0]?.account).toMatchObject({
+      driver: "acpRegistry",
+      displayName: "Devin",
+      iconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+    });
+    expect(result[1]?.account).toMatchObject({
+      driver: "acpRegistry",
+      displayName: "Other Agent",
+    });
   });
 });

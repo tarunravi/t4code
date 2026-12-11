@@ -5,6 +5,7 @@ import {
   type AssistantCitation,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { useGT } from "gt-react";
 import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
@@ -31,6 +32,7 @@ export function AssistantSelectionToolbar({
   viewport,
   threadRef,
   onCite,
+  citeLabel,
   getShortcutContext,
   onAskInSideChat,
   readFromHere,
@@ -38,6 +40,8 @@ export function AssistantSelectionToolbar({
   viewport: HTMLElement | null;
   threadRef: ScopedThreadRef;
   onCite?: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
+  /** Visible name for the cite action. The thread timeline says Cite. */
+  citeLabel?: string;
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
   /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
   onAskInSideChat?: (citation: AssistantCitation) => boolean;
@@ -49,10 +53,7 @@ export function AssistantSelectionToolbar({
 }) {
   const [selection, setSelection] = useState<{
     citation: AssistantCitation;
-    placement: Pick<
-      Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft"
-    >;
+    placement: Pick<Parameters<typeof resolveSelectionToolbarPosition>[0], "bounds" | "selection">;
     sourceAnchor: AssistantCitationSourceAnchor;
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -193,8 +194,6 @@ export function AssistantSelectionToolbar({
         placement: {
           bounds: viewportRect,
           selection: rect,
-          // The message's own edge, so every selection in it shows the actions in one column.
-          anchorLeft: captured.source.getBoundingClientRect().left,
         },
       });
     };
@@ -217,6 +216,26 @@ export function AssistantSelectionToolbar({
       actionsRef.current = null;
     };
   }, [hiddenThread, threadRef, view, viewport]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- quotes the open selection into the composer on its shortcut
+  useEffect(() => {
+    if (!selection || !onCite || citeLabel === undefined) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.repeat || event.altKey || event.shiftKey || event.isComposing) return;
+      const mac = isMacPlatform(navigator.platform);
+      const chord = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!chord || event.key.toLowerCase() !== "l") return;
+      if (selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!onCite(selection.citation, selection.sourceAnchor)) return;
+      window.getSelection()?.removeAllRanges();
+      actionsRef.current?.cancel();
+      setSelection(null);
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [citeLabel, onCite, selection]);
 
   if (!selection) return null;
   const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
@@ -244,6 +263,8 @@ export function AssistantSelectionToolbar({
     dismiss();
   };
   if (!onCite && !onAskInSideChat && !readable) return null;
+  const citeName = citeLabel ?? gt({ context: "verb, button that quotes the selected text" })`Cite`;
+  const citeShortcut = isMacPlatform(navigator.platform) ? "⌘L" : "Ctrl+L";
   return createPortal(
     <div
       ref={toolbarRef}
@@ -267,13 +288,19 @@ export function AssistantSelectionToolbar({
           variant="ghost"
           disabled={tooLong}
           data-assistant-cite-action={hiddenThread ? undefined : tooLong ? "disabled" : "enabled"}
-          aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
+          aria-label={tooLong ? gt`Selection is too long to cite` : citeName}
+          aria-keyshortcuts={
+            tooLong ? undefined : isMacPlatform(navigator.platform) ? "Meta+L" : "Control+L"
+          }
           onClick={cite}
         >
           <QuoteIcon aria-hidden="true" />
-          {tooLong
-            ? gt`Shorten selection`
-            : gt({ context: "verb, button that quotes the selected text" })`Cite`}
+          {tooLong ? gt`Shorten selection` : citeName}
+          {tooLong || citeLabel === undefined ? null : (
+            <kbd aria-hidden className="text-xs text-muted-foreground">
+              {citeShortcut}
+            </kbd>
+          )}
         </Button>
       ) : null}
       {onAskInSideChat ? (

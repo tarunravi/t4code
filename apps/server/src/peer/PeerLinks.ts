@@ -233,6 +233,12 @@ const probeFailure = (
   });
 };
 
+/** A transport for credential-bearing peer calls: redirects may point anywhere, so they are never followed. */
+export const redirectManualHttpClient = (client: HttpClient.HttpClient) =>
+  HttpClient.transform(client, (response) =>
+    Effect.provideService(response, FetchHttpClient.RequestInit, { redirect: "manual" }),
+  );
+
 /** Whether a host is this machine's own loopback. Tests serve their peers there, so they narrow it. */
 export const LoopbackHost = Context.Reference<(host: string) => boolean>(
   "t3/peer/PeerLinks/LoopbackHost",
@@ -351,12 +357,14 @@ const make = Effect.gen(function* () {
   const signIn = Effect.fn("PeerLinks.signIn")(
     function* (origin: string, input: PeerLinkCreateInput, clientName: string) {
       const client = yield* clientFor(origin);
+      const sourceEnvironmentId = yield* environment.getEnvironmentId;
       // Only the peer's own refusals are rejections. A dropped connection or
       // an answer this version cannot read is classified below.
       const registered = yield* client.mcpOAuth
         .register({
           payload: {
             client_name: clientName,
+            t3_environment_id: sourceEnvironmentId,
             redirect_uris: [LINK_REDIRECT_URI],
             software_id: MCP_PEER_LINK_SOFTWARE_ID,
           },
@@ -817,6 +825,7 @@ const make = Effect.gen(function* () {
         });
       }
       const { url, peer } = answered.value;
+      const verifiedOrigin = yield* peerOrigin(url);
       // A link made before the peer had to fence linked work, or a peer moved
       // back to such a version, would carry work past those limits.
       if (!linkLimitsHold(peer)) {
@@ -827,7 +836,7 @@ const make = Effect.gen(function* () {
       }
       return {
         link: yield* withLabel(link, peer.label),
-        url,
+        url: verifiedOrigin,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
       };

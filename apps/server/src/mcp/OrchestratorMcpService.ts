@@ -69,6 +69,7 @@ import {
   latestProviderTurnForAttempt,
   orchestratorMcpThreadReadOnly,
   resolveProjectProviderInstanceEnabled,
+  botSubagentModelAllowed,
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
@@ -253,6 +254,8 @@ export interface OrchestratorMcpServiceShape {
   readonly listThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadListInput,
+    /** Narrows the list before it is paged, as the bots filter does. */
+    keep?: (thread: { readonly id: ThreadId; readonly projectId: ProjectId }) => boolean,
   ) => Effect.Effect<OrchestratorMcpThreadListResult, OrchestratorMcpFailure>;
   readonly readThread: (
     scope: McpInvocationScope,
@@ -1090,6 +1093,10 @@ const LIVE_LISTED_THREAD_STATUSES: ReadonlySet<OrchestratorMcpThreadListItem["st
   "running",
   "waiting",
 ]);
+
+export function listedThreadStatus(shell: OrchestrationV2ThreadShell) {
+  return threadStatus(shell);
+}
 
 function listItemFromShell(
   scope: McpInvocationScope,
@@ -3059,6 +3066,10 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      // A bot's thread may only delegate to the models Settings → Bots allows.
+      const botAllowsModel = (instanceId: string, model: string) =>
+        parent?.thread.managedByBotId === undefined ||
+        botSubagentModelAllowed(settings.bots, { instanceId, model });
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3084,8 +3095,14 @@ const make = Effect.gen(function* () {
               (favorite) =>
                 favorite.provider === provider.instanceId && favorite.model === model.slug,
             );
+          const capabilityProvider = {
+            ...provider,
+            models: provider.models.filter((model) =>
+              botAllowsModel(provider.instanceId, model.slug),
+            ),
+          };
           const { listed, omitted } = listCapabilityModels({
-            provider,
+            provider: capabilityProvider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
             isPinned: (model) =>
@@ -3113,9 +3130,15 @@ const make = Effect.gen(function* () {
             provider.supportedRuntimeModes.length === 0
               ? {}
               : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
+            canRunChildTask: constraints.length === 0 && capabilityProvider.models.length > 0,
+            canRunCrossProviderChildTask:
+              constraints.length === 0 && capabilityProvider.models.length > 0,
+            constraints: [
+              ...constraints,
+              ...(capabilityProvider.models.length === 0 && provider.models.length > 0
+                ? ["Settings → Bots allows this bot no models on this provider."]
+                : []),
+            ],
           };
         }),
         features: {
@@ -3188,6 +3211,20 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
+      if (!isRetryOfAcceptedDelegation && parent.thread.managedByBotId !== undefined) {
+        const { bots } = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+        );
+        if (!botSubagentModelAllowed(bots, target.modelSelection)) {
+          const allowed = (bots.subagentModels ?? [])
+            .map((entry) => `${entry.instanceId}/${entry.model}`)
+            .join(", ");
+          return yield* failure(
+            "invalid_request",
+            `This bot may delegate only to the models Settings → Bots allows: ${allowed || "none"}. Pick one of them in target.`,
+          );
+        }
+      }
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3287,6 +3324,8 @@ const make = Effect.gen(function* () {
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
+              // A named instance is the caller's account choice; a driver alone still pools.
+              ...(input.target?.providerInstanceId === undefined ? {} : { explicitAccount: true }),
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
@@ -3787,7 +3826,7 @@ const make = Effect.gen(function* () {
         return { threads: created };
       },
     ),
-    listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {
+    listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input, keep) {
       const { parent } = yield* loadCaller(scope, []);
       const projectId = input.allProjects
         ? null
@@ -3828,6 +3867,7 @@ const make = Effect.gen(function* () {
             )
           : null;
       const candidates = projectThreads
+        .filter((thread) => keep === undefined || keep(thread))
         .filter((thread) => mayBeLiveIds === null || mayBeLiveIds.has(thread.id))
         .filter(
           (thread) =>

@@ -11,11 +11,17 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { deriveEffectiveComposerModelState } from "./composerDraftStore";
 import { getComposerProviderState } from "./components/chat/composerProviderState";
 import { resolveComposerProviderSelection } from "./components/ChatView.logic";
-import { NO_PROVIDER_MODEL_SELECTION, providerInstanceEntriesFor } from "./providerInstances";
 import { resolveModelPickerSelectedModel } from "./components/chat/ModelPickerContent";
-import { deriveProviderInstanceEntries } from "./providerInstances";
+import {
+  deriveLogicalProviderInstanceEntries,
+  deriveProviderInstanceEntries,
+  logicalModelOptionsByInstance,
+  NO_PROVIDER_MODEL_SELECTION,
+  providerInstanceEntriesFor,
+} from "./providerInstances";
 import {
   getAppModelOptionsForInstance,
+  getCustomModelOptionsByInstance,
   resolveAppModelSelectionForInstance,
   resolveAppModelSelectionState,
   resolveEffectiveDefaultModelSelection,
@@ -756,5 +762,253 @@ describe("composer fallback to another instance of the same driver", () => {
     expect(state.selectedModel).toBe("claude-opus-5-5");
     expect(traits.promptEffort).toBe("medium");
     expect(traits.modelOptionsForDispatch).toBeUndefined();
+  });
+});
+
+describe("logical multi-account model preferences", () => {
+  it("resolves a logical default-instance pick against the enabled accounts' union catalog", () => {
+    const providers = [
+      provider({ instanceId: "codex", models: ["gpt-6-astra"] }),
+      provider({ instanceId: "codex_work", models: ["gpt-6-work"] }),
+    ];
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: ProviderDriverKind.make("codex") },
+        [ProviderInstanceId.make("codex_work")]: { driver: ProviderDriverKind.make("codex") },
+      },
+    };
+
+    expect(
+      resolveAppModelSelectionForInstance(
+        ProviderInstanceId.make("codex"),
+        settings,
+        providers,
+        "gpt-6-work",
+      ),
+    ).toBe("gpt-6-work");
+  });
+
+  it("does not resolve a logical pick to a model exclusive to a disabled account", () => {
+    const available = provider({ instanceId: "codex", models: ["gpt-6-astra"] });
+    const disabledWork = {
+      ...provider({ instanceId: "codex_work", models: ["gpt-6-work"] }),
+      enabled: false,
+    };
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: ProviderDriverKind.make("codex") },
+        [ProviderInstanceId.make("codex_work")]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: false,
+        },
+      },
+    };
+
+    expect(
+      resolveAppModelSelectionForInstance(
+        ProviderInstanceId.make("codex"),
+        settings,
+        [available, disabledWork],
+        "gpt-6-work",
+      ),
+    ).toBe("gpt-6-astra");
+  });
+
+  it("keeps account-only custom models through the logical catalog and resolution roundtrip", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const providers = [
+      provider({ instanceId: "codex", models: ["gpt-6-astra"] }),
+      provider({ instanceId: "codex_work", models: ["gpt-6-work"] }),
+    ];
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: codex },
+        [ProviderInstanceId.make("codex_work")]: {
+          driver: codex,
+          config: { customModels: [{ slug: "work/custom", name: "Work Custom" }] },
+        },
+      },
+    };
+
+    const logicalEntries = deriveLogicalProviderInstanceEntries(
+      deriveProviderInstanceEntries(providers),
+    );
+    const logicalOptions = logicalModelOptionsByInstance(
+      logicalEntries,
+      getCustomModelOptionsByInstance(settings, providers),
+    );
+    expect(
+      logicalOptions.get(ProviderInstanceId.make("codex"))?.map((option) => option.slug),
+    ).toContain("work/custom");
+    expect(
+      resolveAppModelSelectionForInstance(
+        ProviderInstanceId.make("codex"),
+        settings,
+        providers,
+        "work/custom",
+      ),
+    ).toBe("work/custom");
+  });
+
+  it("hides a multi-account driver's model globally across its logical account group", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const providers = [
+      provider({ instanceId: "codex", models: ["gpt-6-astra", "gpt-6-carbon"] }),
+      provider({ instanceId: "codex_work", models: ["gpt-6-astra", "gpt-6-carbon"] }),
+    ];
+    const entries = deriveProviderInstanceEntries(providers);
+    const work = entries.find((entry) => entry.instanceId === "codex_work")!;
+    const personal = entries.find((entry) => entry.instanceId === "codex")!;
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: codex },
+        [ProviderInstanceId.make("codex_work")]: { driver: codex },
+      },
+      providerModelPreferences: {
+        [ProviderInstanceId.make("codex")]: { hiddenModels: ["gpt-6-carbon"], modelOrder: [] },
+      },
+    };
+
+    expect(getAppModelOptionsForInstance(settings, work).map((option) => option.slug)).toEqual([
+      "gpt-6-astra",
+    ]);
+
+    const legacyHidden: UnifiedSettings = {
+      ...settings,
+      providerModelPreferences: {
+        [ProviderInstanceId.make("codex_work")]: { hiddenModels: ["gpt-6-carbon"], modelOrder: [] },
+      },
+    };
+    expect(
+      getAppModelOptionsForInstance(legacyHidden, personal).map((option) => option.slug),
+    ).toEqual(["gpt-6-astra"]);
+  });
+});
+
+describe("logical multi-account model preferences", () => {
+  it("resolves a logical default-instance pick against the enabled accounts' union catalog", () => {
+    const providers = [
+      provider({ instanceId: "codex", models: ["gpt-6-astra"] }),
+      provider({ instanceId: "codex_work", models: ["gpt-6-work"] }),
+    ];
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: ProviderDriverKind.make("codex") },
+        [ProviderInstanceId.make("codex_work")]: { driver: ProviderDriverKind.make("codex") },
+      },
+    };
+
+    expect(
+      resolveAppModelSelectionForInstance(
+        ProviderInstanceId.make("codex"),
+        settings,
+        providers,
+        "gpt-6-work",
+      ),
+    ).toBe("gpt-6-work");
+  });
+
+  it("does not resolve a logical pick to a model exclusive to a disabled account", () => {
+    const available = provider({ instanceId: "codex", models: ["gpt-6-astra"] });
+    const disabledWork = {
+      ...provider({ instanceId: "codex_work", models: ["gpt-6-work"] }),
+      enabled: false,
+    };
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: ProviderDriverKind.make("codex") },
+        [ProviderInstanceId.make("codex_work")]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: false,
+        },
+      },
+    };
+
+    expect(
+      resolveAppModelSelectionForInstance(
+        ProviderInstanceId.make("codex"),
+        settings,
+        [available, disabledWork],
+        "gpt-6-work",
+      ),
+    ).toBe("gpt-6-astra");
+  });
+
+  it("keeps account-only custom models through the logical catalog and resolution roundtrip", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const providers = [
+      provider({ instanceId: "codex", models: ["gpt-6-astra"] }),
+      provider({ instanceId: "codex_work", models: ["gpt-6-work"] }),
+    ];
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: codex },
+        [ProviderInstanceId.make("codex_work")]: {
+          driver: codex,
+          config: { customModels: [{ slug: "work/custom", name: "Work Custom" }] },
+        },
+      },
+    };
+
+    const logicalEntries = deriveLogicalProviderInstanceEntries(
+      deriveProviderInstanceEntries(providers),
+    );
+    const logicalOptions = logicalModelOptionsByInstance(
+      logicalEntries,
+      getCustomModelOptionsByInstance(settings, providers),
+    );
+    expect(
+      logicalOptions.get(ProviderInstanceId.make("codex"))?.map((option) => option.slug),
+    ).toContain("work/custom");
+    expect(
+      resolveAppModelSelectionForInstance(
+        ProviderInstanceId.make("codex"),
+        settings,
+        providers,
+        "work/custom",
+      ),
+    ).toBe("work/custom");
+  });
+
+  it("hides a multi-account driver's model globally across its logical account group", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const providers = [
+      provider({ instanceId: "codex", models: ["gpt-6-astra", "gpt-6-carbon"] }),
+      provider({ instanceId: "codex_work", models: ["gpt-6-astra", "gpt-6-carbon"] }),
+    ];
+    const entries = deriveProviderInstanceEntries(providers);
+    const work = entries.find((entry) => entry.instanceId === "codex_work")!;
+    const personal = entries.find((entry) => entry.instanceId === "codex")!;
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: { driver: codex },
+        [ProviderInstanceId.make("codex_work")]: { driver: codex },
+      },
+      providerModelPreferences: {
+        [ProviderInstanceId.make("codex")]: { hiddenModels: ["gpt-6-carbon"], modelOrder: [] },
+      },
+    };
+
+    expect(getAppModelOptionsForInstance(settings, work).map((option) => option.slug)).toEqual([
+      "gpt-6-astra",
+    ]);
+
+    const legacyHidden: UnifiedSettings = {
+      ...settings,
+      providerModelPreferences: {
+        [ProviderInstanceId.make("codex_work")]: { hiddenModels: ["gpt-6-carbon"], modelOrder: [] },
+      },
+    };
+    expect(
+      getAppModelOptionsForInstance(legacyHidden, personal).map((option) => option.slug),
+    ).toEqual(["gpt-6-astra"]);
   });
 });

@@ -83,6 +83,10 @@ import {
 import { McpAppFullscreenScreen } from "./features/threads/McpAppFullscreenScreen";
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { ConnectionsNewRouteScreen } from "./features/connection/ConnectionsNewRouteScreen";
+import { BotChatRouteScreen } from "./features/bots/BotChatRouteScreen";
+import { BotSettingsRouteScreen } from "./features/bots/BotSettingsRouteScreen";
+import { BotsRouteScreen } from "./features/bots/BotsRouteScreen";
+import { BotComputerRouteScreen } from "./features/bot-computer/BotComputerRouteScreen";
 import { AddProjectDestinationRoute } from "./features/projects/AddProjectDestinationRoute";
 import {
   AddProjectLocalRoute,
@@ -229,6 +233,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
   Connections: msg("Environments"),
   ConnectionsNew: msg("Add Environment"),
+  Bots: msg({ context: "navigation destination, list of bots" })`Bots`,
 };
 
 // Thread settings keep the Duo's vertical bar so cancel, search, filter and confirm sit in the
@@ -800,6 +805,34 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: AttachmentFileScreen,
       linking: `${THREAD_LINKING_PREFIX}/attachments/:attachmentId`,
       options: pageRoute({ header: "solid" }),
+    }),
+    Bots: createNativeStackScreen({
+      screen: BotsRouteScreen,
+      linking: "bots",
+      options: {
+        ...pageRoute({ duoMinimize: "never" }),
+        // Grok's list title is regular. The shared page preset is heavy (800).
+        headerTitleStyle: { fontSize: 18, fontWeight: "400" },
+      },
+    }),
+    BotChat: createNativeStackScreen({
+      screen: BotChatRouteScreen,
+      linking: "bots/:environmentId/:handle",
+      options: {
+        ...pageRoute({ header: "none" }),
+        contentStyle: { backgroundColor: "#FFFFFF" },
+        gestureEnabled: true,
+        statusBarStyle: "dark",
+      },
+    }),
+    BotComputer: createNativeStackScreen({
+      screen: BotComputerRouteScreen,
+      linking: "bots/:environmentId/:handle/computer",
+      options: immersiveRoute({ fullWidth: true }),
+    }),
+    BotSettings: createNativeStackScreen({
+      screen: BotSettingsRouteScreen,
+      options: settingsPage(),
     }),
     ThreadSettingsSheet: createNativeStackScreen({
       screen: ExistingThreadSettingsRouteScreen,

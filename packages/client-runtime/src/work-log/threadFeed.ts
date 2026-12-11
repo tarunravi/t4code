@@ -1,5 +1,6 @@
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
+import { isMessageBotItem } from "../state/botChat.ts";
 import {
   selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
@@ -1852,6 +1853,7 @@ function presentationRestart(
     previous.display.toolCallVisibility !== display.toolCallVisibility ||
     previous.display.revealedMessageId !== display.revealedMessageId ||
     previous.display.windowsHost !== display.windowsHost ||
+    previous.display.botChat !== display.botChat ||
     !setsEqual(previous.expandedRunIds, expandedRunIds) ||
     !setsEqual(previous.expandedWorkGroupIds, expandedWorkGroupIds)
   ) {
@@ -1876,11 +1878,29 @@ function presentationRestart(
 
 const visibleActivityGroups = new WeakMap<
   ThreadFeedActivityGroup,
-  { readonly visibility: ToolCallVisibility; readonly group: ThreadFeedActivityGroup | null }
+  {
+    readonly visibility: ToolCallVisibility;
+    readonly botChat: boolean;
+    readonly group: ThreadFeedActivityGroup | null;
+  }
 >();
 
-function zenKeepsActivity(activity: ThreadFeedActivity): boolean {
+function zenKeepsActivity(activity: ThreadFeedActivity, botChat: boolean): boolean {
   const item = activity.projectedItem.item;
+  if (botChat) {
+    // Helpers and messages to other bots are part of the conversation; other tools stay folded out.
+    if (item.type === "subagent" || isMessageBotItem(item)) return true;
+    switch (item.type) {
+      case "compaction":
+      case "handoff":
+      case "fork":
+      case "thread_created":
+      case "proposed_plan":
+        return false;
+      case "system_notice":
+        return item.level === "warning" || item.level === "error" || item.mcpSignIn !== undefined;
+    }
+  }
   return (
     activity.prominent ||
     activity.workEntry.questionAnswer !== undefined ||
@@ -1894,12 +1914,13 @@ function zenKeepsActivity(activity: ThreadFeedActivity): boolean {
 function activityGroupForVisibility(
   entry: ThreadFeedActivityGroup,
   visibility: ToolCallVisibility,
+  botChat: boolean,
 ): ThreadFeedActivityGroup | null {
   const cached = visibleActivityGroups.get(entry);
-  if (cached?.visibility === visibility) return cached.group;
+  if (cached?.visibility === visibility && cached.botChat === botChat) return cached.group;
   const activities = entry.activities.filter((activity) =>
     visibility === "zen"
-      ? zenKeepsActivity(activity)
+      ? zenKeepsActivity(activity, botChat)
       : !workEntryHiddenByToolCallVisibility(activity.workEntry, visibility) ||
         // Keep deferred-turn anchors so their fold stays reachable even when tool calls are hidden.
         activity.projectedItem.item.deferredWork?.deferredTurn === true,
@@ -1910,7 +1931,7 @@ function activityGroupForVisibility(
       : activities.length === entry.activities.length
         ? entry
         : { ...entry, activities };
-  visibleActivityGroups.set(entry, { visibility, group });
+  visibleActivityGroups.set(entry, { visibility, botChat, group });
   return group;
 }
 
@@ -1946,6 +1967,46 @@ function splitTrailingActivityGroup(entry: ThreadFeedActivityGroup) {
         }));
   trailingActivityGroups.set(entry, split);
   return split;
+}
+
+/** Whether every activity in a group is a `message_bot` call. */
+export function isBotExchangeActivityGroup(
+  entry: Pick<ThreadFeedActivityGroup, "activities">,
+): boolean {
+  return (
+    entry.activities.length > 0 &&
+    entry.activities.every((activity) => isMessageBotItem(activity.projectedItem.item))
+  );
+}
+
+const botExchangeRuns = new WeakMap<ThreadFeedActivityGroup, ThreadFeedActivityGroup[]>();
+
+/**
+ * A group cut into consecutive runs of `message_bot` calls and other activities, so each run
+ * of bot messages renders as its own rows. The first run keeps the group's id.
+ */
+function splitBotExchangeRuns(entry: ThreadFeedActivityGroup): ThreadFeedActivityGroup[] {
+  const cached = botExchangeRuns.get(entry);
+  if (cached !== undefined) return cached;
+  const runs: ThreadFeedActivity[][] = [];
+  let previous: boolean | null = null;
+  for (const activity of entry.activities) {
+    const exchange = isMessageBotItem(activity.projectedItem.item);
+    if (exchange === previous) runs.at(-1)!.push(activity);
+    else runs.push([activity]);
+    previous = exchange;
+  }
+  const groups =
+    runs.length <= 1
+      ? [entry]
+      : runs.map((activities, index) => ({
+          ...entry,
+          id: index === 0 ? entry.id : activities[0]!.id,
+          createdAt: activities[0]!.createdAt,
+          activities,
+        }));
+  botExchangeRuns.set(entry, groups);
+  return groups;
 }
 
 function isSteerMessage(message: ThreadFeedMessage): boolean {
@@ -2043,7 +2104,22 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): string | null 
   return null;
 }
 
+function liveBotStatus(feed: ReadonlyArray<ThreadFeedEntry>, runId: RunId | null): string | null {
+  for (let index = feed.length - 1; index >= 0; index -= 1) {
+    const entry = feed[index]!;
+    if (startsResponse(entry)) return null;
+    if (entry.type !== "message" || entry.message.runId !== runId) continue;
+    const item = entry.message.projectedItem?.item;
+    if (item?.type !== "assistant_message" || item.phase !== "commentary" || item.streaming)
+      continue;
+    const label = liveThoughtLine(item.text);
+    if (label !== "") return truncate(label, 80);
+  }
+  return null;
+}
+
 export interface ThreadFeedDisplay {
+  readonly botChat?: boolean;
   readonly toolCallVisibility: ToolCallVisibility;
   readonly revealedMessageId: MessageId | null;
   /** Bare commands run in cmd or PowerShell, where `\` separates paths. */
@@ -2099,7 +2175,8 @@ export function deriveThreadFeedPresentation(
     >
   > = [];
   const retainedFeedIndices: number[] = [];
-  const { toolCallVisibility, revealedMessageId } = display;
+  const { botChat = false, revealedMessageId } = display;
+  const toolCallVisibility = botChat ? "zen" : display.toolCallVisibility;
   const windowsHost = display.windowsHost ?? false;
   const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
   const activeRunId = unsettledRunId(latestRun);
@@ -2156,8 +2233,16 @@ export function deriveThreadFeedPresentation(
       lastEntryByRun.set(runId, index);
     }
     if (entry.type === "activity-group" && toolCallVisibility !== "showAll") {
-      const shown = activityGroupForVisibility(entry, toolCallVisibility);
+      const shown = activityGroupForVisibility(entry, toolCallVisibility, botChat);
       if (shown === null) continue;
+      if (botChat) {
+        // A bot chat shows its messages to other bots as their own lines, apart from other work.
+        for (const group of splitBotExchangeRuns(shown)) {
+          retainedFeed.push(group);
+          retainedFeedIndices.push(index);
+        }
+        continue;
+      }
       entry = shown;
     } else if (
       zenAnswerIds !== null &&
@@ -2348,6 +2433,7 @@ export function deriveThreadFeedPresentation(
         windowsHost,
         resolve,
         locale,
+        botChat,
       );
     }
   }
@@ -2372,20 +2458,27 @@ export function deriveThreadFeedPresentation(
           row.activities[0]?.projectedItem.item.status === "running"),
     )
   ) {
-    const waitingOn = activeRunId === null ? 0 : runningSubagentsAtRunTail(feed, activeRunId);
+    const waitingOn =
+      activeRunId === null
+        ? 0
+        : runningSubagentsAtRunTail(botChat ? sourceFeed : feed, activeRunId);
     result.push(
       thinkingRow(
         activeWorkStartedAt,
         activeRunId,
         waitingOn > 0
           ? waitingOnSubagentsLabel(waitingOn, resolve)
-          : zen
-            ? liveAnswerPreview(feed)
-            : null,
-        latestRun?.providerStartingLabelMsg === undefined
-          ? latestRun?.providerStartingLabel
-          : resolve(latestRun.providerStartingLabelMsg),
-        latestRun?.providerStarting?.driver,
+          : botChat
+            ? liveBotStatus(feed, activeRunId)
+            : zen
+              ? liveAnswerPreview(feed)
+              : null,
+        botChat
+          ? undefined
+          : latestRun?.providerStartingLabelMsg === undefined
+            ? latestRun?.providerStartingLabel
+            : resolve(latestRun.providerStartingLabelMsg),
+        botChat ? undefined : latestRun?.providerStarting?.driver,
       ),
     );
   }
@@ -2448,6 +2541,7 @@ function isWorkLogFeedRow(row: ThreadFeedEntry | undefined): boolean {
       (row.type === "activity-group" &&
         !isContextCompactionActivityGroup(row) &&
         !isContextHandoffActivityGroup(row) &&
+        !isBotExchangeActivityGroup(row) &&
         row.activities.every(
           (activity) =>
             !activity.prominent &&
@@ -2546,6 +2640,7 @@ function appendPresentedFeedEntry(
   windowsHost: boolean,
   resolve: M,
   locale: string | undefined,
+  botChat: boolean,
 ): void {
   if (entry.type !== "activity-group") {
     result.push(entry);
@@ -2561,7 +2656,8 @@ function appendPresentedFeedEntry(
       (singleActivity.prominent ||
         (singleActivity.projectedItem.item.type === "error" &&
           singleActivity.projectedItem.item.status === "failed") ||
-        singleActivity.projectedItem.item.type === "notification"))
+        singleActivity.projectedItem.item.type === "notification")) ||
+    (botChat && isBotExchangeActivityGroup(entry))
   ) {
     result.push(entry);
     return;

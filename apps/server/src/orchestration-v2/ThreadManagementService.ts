@@ -82,6 +82,8 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import { routeCommandModelAccount } from "./modelAccountRouting.ts";
+import { ModelAccountPool } from "./ModelAccountPool.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
@@ -659,6 +661,7 @@ const make = Effect.gen(function* () {
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const modelAccountPool = yield* Effect.serviceOption(ModelAccountPool);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
@@ -856,10 +859,52 @@ const make = Effect.gen(function* () {
     }
   };
 
+  // Routes before validation, so the enablement check sees the account that will run the turn.
+  // A thread that cannot be read routes machine-wide; validation then reports the failure.
+  // The orchestrator routes again with the thread's run failures; this pass only picks the
+  // account the enablement check sees.
+  const routeDispatchModelAccount = (command: OrchestrationV2ServerCommand) =>
+    Effect.all([serverSettings.getSettings.pipe(Effect.orDie), DateTime.now]).pipe(
+      Effect.flatMap(([settings, now]) =>
+        routeCommandModelAccount(settings, command, {
+          nowMs: DateTime.toEpochMillis(now),
+          thread: (threadId) =>
+            orchestrator.getThreadRecords(threadId, []).pipe(
+              Effect.map(({ thread }) => ({
+                projectId: thread.projectId,
+                modelSelection: thread.modelSelection,
+                parentThreadId: thread.lineage.parentThreadId,
+                limitedInstanceId: null,
+              })),
+              Effect.orElseSucceed(() => null),
+            ),
+          pool: Option.match(modelAccountPool, {
+            onNone: () => Effect.succeed(null),
+            onSome: (pool) =>
+              Effect.all({
+                providers: pool.providers,
+                cooldowns: pool.cooldowns,
+                reservations: pool.reservations,
+              }),
+          }),
+        }),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new Orchestrator.OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      ),
+      Effect.map(({ command: routed }) => routed),
+    );
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
+      Effect.andThen(routeDispatchModelAccount(command)),
+      Effect.tap(assertDispatchTargetEnabled),
+      Effect.flatMap(orchestrator.dispatch),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (

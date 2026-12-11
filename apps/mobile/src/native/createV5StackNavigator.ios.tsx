@@ -26,7 +26,7 @@ import {
   WorkspaceSlotOptionsContext,
   slotScreenOptions,
 } from "./v5-workspace-context";
-import { StyleSheet, View } from "react-native";
+import { PanResponder, StyleSheet, View } from "react-native";
 import { Stack } from "react-native-screens";
 import { NativeScrollEdgeEffectsContext } from "./NativeScrollViewMarker";
 import { V5StackHeader } from "./V5StackHeader.ios";
@@ -53,6 +53,28 @@ export function modalEnvelopeOptions(options: NativeStackNavigationOptions) {
     ),
     headerShown: false,
   };
+}
+
+/**
+ * UIKit does not deliver the system edge swipe while the navigation bar is
+ * hidden, and the chat's scroll pan takes the drag. This strip is that swipe:
+ * a finger moving in from the left edge pops one page.
+ */
+function HiddenHeaderEdgeBack(props: { readonly onPop: () => void }) {
+  const responder = PanResponder.create({
+    onMoveShouldSetPanResponder: (_, gesture) =>
+      gesture.dx > 10 && Math.abs(gesture.dx) > Math.abs(gesture.dy),
+    onPanResponderRelease: (_, gesture) => {
+      if (gesture.dx > 72 && gesture.vx >= -0.1) props.onPop();
+    },
+  });
+  return (
+    <View
+      collapsable={false}
+      style={{ bottom: 0, left: 0, position: "absolute", top: 0, width: 28, zIndex: 40 }}
+      {...responder.panHandlers}
+    />
+  );
 }
 
 /** Keep outgoing screens until UIKit completes its pop, as required by v5. */
@@ -272,6 +294,11 @@ export function V5CardStackView(
                       {descriptor.render()}
                     </NativeScrollEdgeEffectsContext>
                   </NativeColumnContent>
+                  {index > 0 &&
+                  options.gestureEnabled !== false &&
+                  options.headerShown === false ? (
+                    <HiddenHeaderEdgeBack onPop={() => descriptor.navigation.goBack()} />
+                  ) : null}
                 </NavigationRouteContext>
               </NavigationContext>
             </Stack.Screen>

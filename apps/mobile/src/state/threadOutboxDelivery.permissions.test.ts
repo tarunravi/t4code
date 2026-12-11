@@ -341,6 +341,20 @@ describe("queued PR checkout", () => {
     expect(remaining()).toEqual([]);
   });
 
+  it.each([true, false])(
+    "preserves account choice when launching a queued thread (%s)",
+    async (explicitAccount) => {
+      setOperateGrant("secondary", true);
+      const queued = { ...queuedPullRequest(), explicitAccount };
+      await state.manager.enqueue(queued);
+      state.checkout.mockResolvedValueOnce(AsyncResult.success(preparedCheckout));
+      await runDrain();
+      const input = state.start.mock.calls[0]?.[0].input;
+      expect(input?.bootstrap.createThread.modelSelection).toEqual(queued.modelSelection);
+      expect(input?.explicitAccount).toBe(explicitAccount);
+    },
+  );
+
   it("keeps the PR source queued on a transport failure without starting the agent", async () => {
     setOperateGrant("secondary", true);
     const queued = queuedPullRequest();
@@ -579,6 +593,34 @@ describe("compaction before a queued send", () => {
       expect.objectContaining({ commandId: "command", dispatchMode: "queue" }),
     ]);
     expect(remaining()).toEqual([]);
+  });
+  it("delivers the user's account pick with the message, not with its /compact", async () => {
+    setOperateGrant("secondary", true);
+    const queued = message({
+      compactBeforeSend: true,
+      dispatchMode: "queue",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex_work"), model: "gpt-6.2" },
+      explicitAccount: true,
+    });
+    await state.manager.enqueue(queued);
+    state.start.mockResolvedValue(AsyncResult.success({}));
+    await runDrain();
+    const [compact, sent] = state.start.mock.calls.map(([call]) => call.input);
+    expect(compact).not.toHaveProperty("explicitAccount");
+    expect(sent).toMatchObject({ commandId: "command", explicitAccount: true });
+  });
+
+  it("holds the message when its /compact cannot be sent", async () => {
+    setOperateGrant("secondary", true);
+    const queued = message({ compactBeforeSend: true, dispatchMode: "queue" });
+    await state.manager.enqueue(queued);
+    state.start.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))),
+    );
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input).toMatchObject(compactTurn);
+    expect(remaining()).toEqual([queued]);
   });
 });
 

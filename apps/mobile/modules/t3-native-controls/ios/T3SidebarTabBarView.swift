@@ -40,7 +40,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   private let composeButton = UIButton(type: .system)
   private lazy var tabBarTrailing = tabBar.trailingAnchor.constraint(equalTo: trailingAnchor)
   private var itemsByTab: [String: UITabBarItem] = [:]
-  var tabs = ["threads", "pullRequests", "issues", "usage", "settings"] {
+  var tabs = ["threads", "bots", "pullRequests", "usage", "settings"] {
     didSet { if tabs != oldValue { updateItems() } }
   }
   var selectedTab = "threads" { didSet { updateSelection() } }
@@ -112,8 +112,8 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     let iconBundle = Bundle(for: Self.self).url(forResource: "T3NativeControlIcons", withExtension: "bundle").flatMap(Bundle.init(url:))
     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let labels = [
-      "threads": "Chats", "pullRequests": "PRs", "issues": "Issues", "workflows": "Workflows",
-      "usage": "Usage", "settings": "Settings",
+      "threads": "Chats", "bots": "Bots", "pullRequests": "PRs", "issues": "Issues",
+      "workflows": "Workflows", "usage": "Usage", "settings": "Settings",
     ]
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let symbols = [
@@ -121,7 +121,8 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
       "usage": "chart.bar.xaxis", "settings": "gearshape",
     ]
     for (tab, label) in labels {
-      let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")
+      let system = UIImage(systemName: symbols[tab] ?? "circle")
+      let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : tab == "bots" ? robotIcon() : system
       let item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)
       item.accessibilityLabel = label
       item.accessibilityIdentifier = "workspace-tab-\(tab)"
@@ -156,6 +157,22 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     updateSelection()
+  }
+
+  /// A template robot. The bar is icon-only, and UIKit has no robot symbol.
+  private func robotIcon() -> UIImage {
+    let canvas = CGSize(width: 24, height: 24)
+    let image = UIGraphicsImageRenderer(size: canvas).image { renderer in
+      UIColor.black.setFill()
+      UIBezierPath(roundedRect: CGRect(x: 5, y: 5, width: 14, height: 10), cornerRadius: 3).fill()
+      UIBezierPath(rect: CGRect(x: 11.2, y: 1.2, width: 1.6, height: 4)).fill()
+      UIBezierPath(ovalIn: CGRect(x: 10.2, y: 0.2, width: 3.6, height: 2.4)).fill()
+      UIBezierPath(roundedRect: CGRect(x: 7, y: 16.5, width: 10, height: 6), cornerRadius: 2).fill()
+      renderer.cgContext.setBlendMode(.destinationOut)
+      UIBezierPath(ovalIn: CGRect(x: 8, y: 8, width: 2.4, height: 2.4)).fill()
+      UIBezierPath(ovalIn: CGRect(x: 13.6, y: 8, width: 2.4, height: 2.4)).fill()
+    }
+    return image.withRenderingMode(.alwaysTemplate)
   }
 
   // Give symbols and bitmap assets the same image box; UIKit otherwise scales symbols independently.

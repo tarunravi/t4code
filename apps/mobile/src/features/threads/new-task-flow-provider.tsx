@@ -35,6 +35,7 @@ import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import {
   buildModelOptions,
+  modelOptionForSelection,
   groupByProvider,
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
@@ -154,6 +155,7 @@ type NewTaskFlowContextValue = {
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
   readonly selectedModelKey: string | null;
+  readonly selectedAccountExplicit: boolean;
   readonly workspaceMode: WorkspaceMode;
   readonly isGitRepo: boolean;
   readonly isGitRepoKnown: boolean;
@@ -212,8 +214,9 @@ type NewTaskFlowContextValue = {
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
   readonly switchEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
   readonly switchingToEnvironmentId: EnvironmentId | null;
-  readonly setSelectedModelKey: (
-    key: string | null,
+  readonly setSelectedModel: (
+    selection: ModelSelection,
+    explicitAccount: boolean,
     options?: ReadonlyArray<ProviderOptionSelection>,
   ) => void;
   readonly setWorkspaceMode: (mode: WorkspaceMode) => void;
@@ -512,37 +515,24 @@ export function NewTaskFlowProvider(
     projectId: selectedProject?.id ?? null,
     now: modelSelectionNow,
   }).selection;
-  const selectedModelKey = selectedModel
-    ? `${selectedModel.instanceId}:${selectedModel.model}`
-    : null;
-
-  const selectedModelOption =
-    modelOptions.find(
-      (option) =>
-        selectedModel &&
-        option.selection.instanceId === selectedModel.instanceId &&
-        option.selection.model === selectedModel.model,
-    ) ?? null;
+  const selectedModelOption = modelOptionForSelection(modelOptions, selectedModel) ?? null;
+  const selectedModelKey = selectedModelOption?.key ?? null;
   const selectedProviderStatus =
     selectedEnvironmentServerConfig?.providers.find(
       (provider) => provider.instanceId === selectedModel?.instanceId,
     ) ?? null;
-  const setSelectedModelKey = (
-    key: string | null,
+  const setSelectedModel = (
+    pick: ModelSelection,
+    explicitAccount: boolean,
     options?: ReadonlyArray<ProviderOptionSelection>,
   ) => {
-    if (!key || !selectedProjectDraftKey) {
-      return;
-    }
-    const option = modelOptions.find((candidate) => candidate.key === key);
-    if (!option) {
-      return;
-    }
-    const selection = options
-      ? { ...option.selection, options }
-      : withRememberedModelOptions(option.selection);
+    if (!selectedProjectDraftKey) return;
+    const selection = options ? { ...pick, options } : withRememberedModelOptions(pick);
     rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
+    updateComposerDraftSettings(selectedProjectDraftKey, {
+      modelSelection: selection,
+      explicitAccount,
+    });
     setStickyComposerModelSelection(selection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
@@ -558,6 +548,7 @@ export function NewTaskFlowProvider(
         };
     updateComposerDraftSettings(selectedProjectDraftKey, {
       modelSelection: nextSelection,
+      explicitAccount: selectedProjectDraft.explicitAccount,
     });
     setStickyComposerModelSelection(nextSelection);
   };
@@ -865,6 +856,10 @@ export function NewTaskFlowProvider(
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,
+      ...(draft.explicitAccount !== undefined &&
+      draft.modelSelection?.instanceId === draftModelSelection.instanceId
+        ? { explicitAccount: draft.explicitAccount }
+        : {}),
       runtimeMode: resolveNewThreadRuntimeMode(
         draft.runtimeMode,
         defaultRuntimeMode,
@@ -988,6 +983,7 @@ export function NewTaskFlowProvider(
     selectedEnvironmentId,
     selectedProjectKey,
     selectedModelKey,
+    selectedAccountExplicit: selectedProjectDraft.explicitAccount === true,
     workspaceMode,
     isGitRepo,
     isGitRepoKnown: knownIsGitRepo !== null,
@@ -1031,7 +1027,7 @@ export function NewTaskFlowProvider(
     selectEnvironment,
     switchEnvironment,
     switchingToEnvironmentId,
-    setSelectedModelKey,
+    setSelectedModel,
     setWorkspaceMode,
     selectBranch,
     setStartFromOrigin,

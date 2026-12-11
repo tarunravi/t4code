@@ -1,6 +1,29 @@
 import { MarkedText, markedTextEnglish, translatableMessage } from "../errors/translatable.ts";
 import { msg } from "gt-i18n";
+import { ConnectorActionView } from "@t3tools/bots/connectorActions";
 import {
+  BotConnector,
+  BotConnectorWrite,
+  BUILTIN_CONNECTOR_IDS,
+  EMAIL_PROVIDER_IDS,
+  EmailConnectFailure,
+  EmailConnectSuccess,
+} from "@t3tools/bots/connectors";
+import {
+  BotComputerAttachInput,
+  BotComputerCancelTakeoverInput,
+  BotComputerHandbackInput,
+  BotComputerPowerInput,
+  BotComputerResetInput,
+  BotComputerSnapshot,
+  BotComputerSpaceSummary,
+  BotComputerSummary,
+  BotComputerTakeoverInput,
+  BotComputerViewerTicket,
+  BotComputerViewerTicketInput,
+} from "@t3tools/bots/computer";
+import {
+  BotId,
   EnvironmentHttpApi,
   EnvironmentHttpCommonError,
   type EnvironmentAuthInvalidError,
@@ -10,6 +33,9 @@ import {
   type EnvironmentRequestInvalidError,
   type EnvironmentResourceNotFoundError,
   type EnvironmentScopeRequiredError,
+  ProviderInstanceId,
+  ThreadId,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 import * as Duration from "effect/Duration";
@@ -19,6 +45,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
+import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
+import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
+import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 
 const isEnvironmentHttpCommonError = Schema.is(EnvironmentHttpCommonError);
 
@@ -112,19 +141,257 @@ export const makeEnvironmentHttpApiClient = (httpBaseUrl: string) =>
     baseUrl: remoteApiBaseUrl(httpBaseUrl),
   });
 
-type EnvironmentHttpApiGroup = keyof typeof EnvironmentHttpApi.groups;
+const BotModelRef = Schema.Struct({ instanceId: ProviderInstanceId, model: TrimmedNonEmptyString });
+const BotHandleParams = Schema.Struct({ handle: TrimmedNonEmptyString });
+
+export const EnvironmentBotSummary = Schema.Struct({
+  id: BotId,
+  handle: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  main: Schema.Boolean,
+  threadId: Schema.NullOr(ThreadId),
+  shape: Schema.optional(Schema.NullOr(Schema.String)),
+  color: Schema.optional(Schema.NullOr(Schema.String)),
+  preferredModel: Schema.optionalKey(Schema.NullOr(BotModelRef)),
+  effectiveModel: Schema.optionalKey(BotModelRef),
+  defaultModel: Schema.optionalKey(BotModelRef),
+  /** Compact computer status from the bot list. Absent on older servers. */
+  computer: Schema.optionalKey(Schema.NullOr(BotComputerSummary)),
+});
+export type EnvironmentBotSummary = typeof EnvironmentBotSummary.Type;
+
+const botAuthHeaders = Schema.Struct({
+  authorization: Schema.optionalKey(Schema.String),
+  dpop: Schema.optionalKey(Schema.String),
+});
+
+// The fork's bot router owns these endpoints separately from the upstream environment API.
+const EnvironmentBotsHttpApi = HttpApiGroup.make("bots")
+  .add(
+    HttpApiEndpoint.get("list", "/api/bots", {
+      headers: botAuthHeaders,
+      success: Schema.Struct({ bots: Schema.Array(EnvironmentBotSummary) }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("create", "/api/bots", {
+      headers: botAuthHeaders,
+      payload: Schema.Struct({
+        name: TrimmedNonEmptyString,
+        connectors: Schema.optional(Schema.Array(Schema.Literals(BUILTIN_CONNECTOR_IDS))),
+        shape: Schema.optional(Schema.String),
+        color: Schema.optional(Schema.String),
+        workDirectory: Schema.optional(Schema.String),
+      }),
+      success: Schema.Struct({ bot: EnvironmentBotSummary }).pipe(HttpApiSchema.status(201)),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("createThread", "/api/bots/:handle/threads", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      success: Schema.Struct({ threadId: ThreadId }).pipe(HttpApiSchema.status(201)),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.patch("updateSettings", "/api/bots/:handle", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: Schema.Struct({
+        preferredModel: Schema.optional(Schema.NullOr(BotModelRef)),
+        shape: Schema.optional(Schema.String),
+        color: Schema.optional(Schema.String),
+      }),
+      success: Schema.Struct({ bot: EnvironmentBotSummary }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("archive", "/api/bots/:handle", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.get("connectors", "/api/bots/:handle/connectors", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      success: Schema.Struct({ connectors: Schema.Array(BotConnector) }),
+    }),
+    HttpApiEndpoint.post("writeConnector", "/api/bots/:handle/connectors", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotConnectorWrite,
+      success: Schema.Struct({ connectors: Schema.Array(BotConnector) }),
+    }),
+    HttpApiEndpoint.post("connectEmail", "/api/bots/:handle/connectors/email", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: Schema.Struct({ provider: Schema.Literals(EMAIL_PROVIDER_IDS) }),
+      success: EmailConnectSuccess,
+      error: EmailConnectFailure.pipe(HttpApiSchema.status(400)),
+    }),
+    HttpApiEndpoint.post("connectConnector", "/api/bots/:handle/connectors/:connectorId/connect", {
+      headers: botAuthHeaders,
+      params: Schema.Struct({
+        handle: TrimmedNonEmptyString,
+        connectorId: TrimmedNonEmptyString,
+      }),
+      payload: Schema.Unknown,
+      success: Schema.Struct({
+        ok: Schema.Literal(true),
+        connected: Schema.Literal(true),
+        account: Schema.optional(Schema.NullOr(Schema.String)),
+        connectors: Schema.Array(BotConnector),
+      }),
+    }),
+    HttpApiEndpoint.post(
+      "disconnectConnector",
+      "/api/bots/:handle/connectors/:connectorId/disconnect",
+      {
+        headers: botAuthHeaders,
+        params: Schema.Struct({
+          handle: TrimmedNonEmptyString,
+          connectorId: TrimmedNonEmptyString,
+        }),
+        success: Schema.Struct({
+          ok: Schema.Literal(true),
+          connectors: Schema.Array(BotConnector),
+        }),
+      },
+    ),
+    HttpApiEndpoint.get("connectorActions", "/api/bots/:handle/actions", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      query: Schema.Struct({ threadId: Schema.String }),
+      success: Schema.Struct({ actions: Schema.Array(ConnectorActionView) }),
+    }),
+    HttpApiEndpoint.post("sendConnectorAction", "/api/bots/:handle/actions/:actionId/send", {
+      headers: botAuthHeaders,
+      params: Schema.Struct({
+        handle: TrimmedNonEmptyString,
+        actionId: TrimmedNonEmptyString,
+      }),
+      success: Schema.Struct({ action: ConnectorActionView }),
+    }),
+    HttpApiEndpoint.post("declineConnectorAction", "/api/bots/:handle/actions/:actionId/decline", {
+      headers: botAuthHeaders,
+      params: Schema.Struct({
+        handle: TrimmedNonEmptyString,
+        actionId: TrimmedNonEmptyString,
+      }),
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.post("updateConnectorAction", "/api/bots/:handle/actions/:actionId/update", {
+      headers: botAuthHeaders,
+      params: Schema.Struct({
+        handle: TrimmedNonEmptyString,
+        actionId: TrimmedNonEmptyString,
+      }),
+      payload: Schema.Struct({
+        to: Schema.Array(Schema.String),
+        cc: Schema.Array(Schema.String),
+        subject: Schema.String,
+        body: Schema.String,
+      }),
+      success: Schema.Struct({ action: ConnectorActionView }),
+    }),
+  )
+  // Bot computers: the viewer session's `url#hash` is an opaque proxy mount;
+  // the cua ticket never leaves the server.
+  .add(
+    HttpApiEndpoint.get("computerSpaces", "/api/bots/spaces", {
+      headers: botAuthHeaders,
+      success: Schema.Struct({ spaces: Schema.Array(BotComputerSpaceSummary) }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("computerStatus", "/api/bots/:handle/computer", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      success: Schema.Struct({ snapshot: BotComputerSnapshot }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("computerAttach", "/api/bots/:handle/computer/attach", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotComputerAttachInput,
+      success: Schema.Struct({ snapshot: BotComputerSnapshot }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("computerDetach", "/api/bots/:handle/computer", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      success: HttpApiSchema.NoContent,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("computerPower", "/api/bots/:handle/computer/power", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotComputerPowerInput,
+      success: Schema.Struct({ snapshot: BotComputerSnapshot }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("computerReset", "/api/bots/:handle/computer/reset", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotComputerResetInput,
+      success: Schema.Struct({ snapshot: BotComputerSnapshot }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("computerTakeover", "/api/bots/:handle/computer/takeover", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotComputerTakeoverInput,
+      success: Schema.Struct({
+        snapshot: BotComputerSnapshot,
+        viewer: BotComputerViewerTicket,
+      }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("computerHandback", "/api/bots/:handle/computer/handback", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotComputerHandbackInput,
+      success: Schema.Struct({ snapshot: BotComputerSnapshot }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("computerCancelTakeover", "/api/bots/:handle/computer/cancel-takeover", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotComputerCancelTakeoverInput,
+      success: Schema.Struct({ snapshot: BotComputerSnapshot }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("computerViewerTicket", "/api/bots/:handle/computer/viewer-ticket", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      payload: BotComputerViewerTicketInput,
+      success: Schema.Struct({ viewer: BotComputerViewerTicket }),
+    }),
+  );
+
+const EnvironmentGroupClientApi = EnvironmentHttpApi.add(EnvironmentBotsHttpApi);
+
+type EnvironmentHttpApiGroup = keyof typeof EnvironmentGroupClientApi.groups;
 
 const buildGroupClient = <Group extends EnvironmentHttpApiGroup>(
   httpClient: HttpClient.HttpClient,
   group: Group,
   baseUrl: string,
-) => HttpApiClient.group(EnvironmentHttpApi, { httpClient, group, baseUrl });
+) => HttpApiClient.group(EnvironmentGroupClientApi, { httpClient, group, baseUrl });
 
 // Building either compiles a codec per endpoint, which on a phone costs more than the request.
 // Both are reused per origin: the API registers no client middleware, so the context a group
 // client captures when built is never read.
 const groupClients = new WeakMap<HttpClient.HttpClient, Map<string, unknown>>();
-const urlBuilders = new Map<string, HttpApiClient.UrlBuilder<typeof EnvironmentHttpApi>>();
+const urlBuilders = new Map<string, HttpApiClient.UrlBuilder<typeof EnvironmentGroupClientApi>>();
 
 export const makeEnvironmentHttpApiGroupClient = <Group extends EnvironmentHttpApiGroup>(
   httpBaseUrl: string,
@@ -154,7 +421,7 @@ export const makeEnvironmentHttpApiUrlBuilder = (httpBaseUrl: string) => {
   const baseUrl = remoteApiBaseUrl(httpBaseUrl);
   let builder = urlBuilders.get(baseUrl);
   if (builder === undefined) {
-    builder = HttpApiClient.urlBuilder(EnvironmentHttpApi, { baseUrl });
+    builder = HttpApiClient.urlBuilder(EnvironmentGroupClientApi, { baseUrl });
     urlBuilders.set(baseUrl, builder);
   }
   return builder;

@@ -1,3 +1,5 @@
+import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
@@ -90,6 +92,47 @@ export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): Th
   // A runtime failure without a failed run has nothing to date it, so it stays.
   if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
   return hasUnseenRunFailure(thread) ? status : "ready";
+}
+
+export type BotListSignal = "needs-you" | "done" | null;
+
+type BotSignalThread = Pick<
+  EnvironmentThreadShell,
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "pendingSubagentRequest"
+  | "pendingBackgroundTasks"
+  | "latestRun"
+  | "lastVisitedAt"
+>;
+
+/**
+ * What a bot row should say after an agent stops. A question, an approval, a
+ * child waiting on the user, or work only the user can finish outranks an
+ * unread reply. An unread reply is the agent finishing with something to read.
+ * A helper that is still running keeps Done off until that work finishes too.
+ */
+export function botListSignal(input: {
+  readonly threads: readonly BotSignalThread[];
+  readonly computerTakeover?: boolean;
+  readonly workOngoing?: boolean;
+}): BotListSignal {
+  if (input.computerTakeover === true) return "needs-you";
+  for (const thread of input.threads) {
+    if (
+      thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest != null ||
+      backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? [])
+    ) {
+      return "needs-you";
+    }
+  }
+  if (input.workOngoing === true) return null;
+  for (const thread of input.threads) {
+    if (hasUnseenCompletion(thread)) return "done";
+  }
+  return null;
 }
 
 /** Whether a row steps back visually: it is busy, or it is read and has nothing new. */

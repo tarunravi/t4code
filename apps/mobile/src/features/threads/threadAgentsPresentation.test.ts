@@ -3,10 +3,21 @@ import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { type OrchestrationV2SubagentWorkflow } from "@t3tools/contracts";
+import {
+  NodeId,
+  ProviderDriverKind,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
+  type OrchestrationV2SubagentWorkflow,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { resolveSubagentRowPresentation, workflowRail } from "./threadAgentsPresentation";
+import {
+  resolveSubagentRowPresentation,
+  subagentForPendingTask,
+  workflowRail,
+} from "./threadAgentsPresentation";
 
 const base = {
   title: null,
@@ -90,5 +101,135 @@ describe("workflowRail", () => {
       ["Report", "queued", 0],
       ["Other", "queued", 1],
     ]);
+  });
+});
+
+describe("subagentForPendingTask", () => {
+  const agent = {
+    id: NodeId.make("node-agent"),
+    childThreadId: ThreadId.make("thread-child"),
+    nativeTaskRef: null,
+  };
+  const nativeAgent = {
+    id: NodeId.make("node-native"),
+    childThreadId: null,
+    nativeTaskRef: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      strength: "strong" as const,
+      nativeId: "native-task",
+    },
+  };
+  const items = [
+    { id: TurnItemId.make("item-agent"), nativeItemRef: null, subagentId: agent.id },
+    {
+      id: TurnItemId.make("item-native"),
+      nativeItemRef: { nativeId: "native-task" },
+      subagentId: nativeAgent.id,
+    },
+  ];
+  const task = (taskId: string, overrides: object = {}) => ({
+    kind: "subagent" as const,
+    taskId: TrimmedNonEmptyString.make(taskId),
+    ...overrides,
+  });
+
+  it("joins an app-owned task through its turn item", () => {
+    expect(subagentForPendingTask(items, [agent], task("item-agent"))?.id).toBe(agent.id);
+  });
+
+  it("joins a provider-native task through the turn item's native id", () => {
+    expect(subagentForPendingTask(items, [nativeAgent], task("native-task"))?.id).toBe(
+      nativeAgent.id,
+    );
+  });
+
+  it("uses the task's item id when the task names it", () => {
+    expect(
+      subagentForPendingTask(
+        items,
+        [agent],
+        task("unrelated", { itemId: TurnItemId.make("item-agent") }),
+      )?.id,
+    ).toBe(agent.id);
+  });
+
+  it("falls back to the task's own ids when no turn item matches", () => {
+    expect(subagentForPendingTask([], [nativeAgent], task("native-task"))?.id).toBe(nativeAgent.id);
+    expect(
+      subagentForPendingTask([], [agent], task("anything", { childThreadId: agent.childThreadId }))
+        ?.id,
+    ).toBe(agent.id);
+  });
+
+  it("leaves non-helper work and unknown helpers unmatched", () => {
+    expect(
+      subagentForPendingTask(items, [agent], { kind: "command", taskId: task("x").taskId }),
+    ).toBeUndefined();
+    expect(subagentForPendingTask(items, [agent], task("missing"))).toBeUndefined();
+  });
+});
+
+describe("subagentForPendingTask", () => {
+  const agent = {
+    id: NodeId.make("node-agent"),
+    childThreadId: ThreadId.make("thread-child"),
+    nativeTaskRef: null,
+  };
+  const nativeAgent = {
+    id: NodeId.make("node-native"),
+    childThreadId: null,
+    nativeTaskRef: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      strength: "strong" as const,
+      nativeId: "native-task",
+    },
+  };
+  const items = [
+    { id: TurnItemId.make("item-agent"), nativeItemRef: null, subagentId: agent.id },
+    {
+      id: TurnItemId.make("item-native"),
+      nativeItemRef: { nativeId: "native-task" },
+      subagentId: nativeAgent.id,
+    },
+  ];
+  const task = (taskId: string, overrides: object = {}) => ({
+    kind: "subagent" as const,
+    taskId: TrimmedNonEmptyString.make(taskId),
+    ...overrides,
+  });
+
+  it("joins an app-owned task through its turn item", () => {
+    expect(subagentForPendingTask(items, [agent], task("item-agent"))?.id).toBe(agent.id);
+  });
+
+  it("joins a provider-native task through the turn item's native id", () => {
+    expect(subagentForPendingTask(items, [nativeAgent], task("native-task"))?.id).toBe(
+      nativeAgent.id,
+    );
+  });
+
+  it("uses the task's item id when the task names it", () => {
+    expect(
+      subagentForPendingTask(
+        items,
+        [agent],
+        task("unrelated", { itemId: TurnItemId.make("item-agent") }),
+      )?.id,
+    ).toBe(agent.id);
+  });
+
+  it("falls back to the task's own ids when no turn item matches", () => {
+    expect(subagentForPendingTask([], [nativeAgent], task("native-task"))?.id).toBe(nativeAgent.id);
+    expect(
+      subagentForPendingTask([], [agent], task("anything", { childThreadId: agent.childThreadId }))
+        ?.id,
+    ).toBe(agent.id);
+  });
+
+  it("leaves non-helper work and unknown helpers unmatched", () => {
+    expect(
+      subagentForPendingTask(items, [agent], { kind: "command", taskId: task("x").taskId }),
+    ).toBeUndefined();
+    expect(subagentForPendingTask(items, [agent], task("missing"))).toBeUndefined();
   });
 });

@@ -198,6 +198,18 @@ describe("searchSettings", () => {
     expect(blockedInAllScope).toEqual(["worktree-fast-checkout"]);
   });
 
+  it("puts local inference on its own settings page, not under bots", () => {
+    const paths = settingsNavGroups(false, false).flatMap((group) => group.paths);
+    expect(paths).toContain("/settings/local-inference");
+    expect(searchSettings("spark dashboard")[0]).toMatchObject({
+      id: "local-inference",
+      to: "/settings/local-inference",
+    });
+    expect(SETTINGS_SECTION_LABELS["/settings/local-inference"]).toBe(
+      SETTINGS_NAV_LABELS["/settings/local-inference"],
+    );
+  });
+
   it("opens commit and pull request writing targets from project and checkout scopes", () => {
     for (const id of ["source-control-writing-style", "follow-change-request-templates"]) {
       const scope = getSettingsSearchTargetScope(id)!.scope;

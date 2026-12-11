@@ -4,7 +4,10 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import {
   DEFAULT_SERVER_SETTINGS,
+  defaultInstanceIdForDriver,
+  isProviderDriverKind,
   managedRuntimeModeDenial,
+  MULTI_ACCOUNT_DRIVERS,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
@@ -319,10 +322,13 @@ function ModelRowView(props: MainRowMap["model"]) {
   const theme = useTheme();
   const m = useMessages();
   const actions = useContext(ActionsContext);
+  const blocked = props.option.poolBlock !== undefined;
   return (
     <View layout={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 2 }}>
       <Pressable
-        onPress={() => actions?.current.selectModel(props.option)}
+        onPress={() => {
+          if (!blocked) actions?.current.selectModel(props.option);
+        }}
         layout={{
           flexDirection: "row",
           alignItems: "center",
@@ -349,6 +355,15 @@ function ModelRowView(props: MainRowMap["model"]) {
         >
           {props.option.label}
         </Text>
+        {props.option.poolBlock === "exhausted" ? (
+          <Text fontSize={12} color={theme.secondary} numberOfLines={2} layout={{ flexShrink: 1 }}>
+            {m(msg`Every account is out of usage for this model`)}
+          </Text>
+        ) : props.option.poolBlock === "unavailable" ? (
+          <Text fontSize={12} color={theme.secondary} numberOfLines={2} layout={{ flexShrink: 1 }}>
+            {m(msg`No signed-in account can run this model`)}
+          </Text>
+        ) : null}
         {props.option.isDefault ? (
           <View
             layout={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}
@@ -681,9 +696,16 @@ function ModelPickerContent() {
   const providers = config?.providers ?? [];
   // A favorite saved under an alias sits on its catalog row.
   const favoriteKeys = new Set(
-    favorites.map(
-      (favorite) => `${favorite.provider}:${resolveModelFavoriteSlug(providers, favorite)}`,
-    ),
+    favorites.map((favorite) => {
+      const provider = providers.find((candidate) => candidate.instanceId === favorite.provider);
+      const providerId =
+        provider !== undefined &&
+        isProviderDriverKind(provider.driver) &&
+        MULTI_ACCOUNT_DRIVERS.has(provider.driver)
+          ? defaultInstanceIdForDriver(provider.driver)
+          : favorite.provider;
+      return `${providerId}:${resolveModelFavoriteSlug(providers, favorite)}`;
+    }),
   );
   const groups = groupByProvider(options);
   const validRailChoice =
@@ -767,7 +789,13 @@ function ModelPickerContent() {
           target.onSelectModel(selection);
           return;
         }
-        selectThreadModel(target, selection);
+        selectThreadModel(
+          target,
+          selection,
+          isProviderDriverKind(pending.driver) && MULTI_ACCOUNT_DRIVERS.has(pending.driver)
+            ? false
+            : undefined,
+        );
       },
       toggleLegacy: (providerKey) => {
         const next = new Set(appAtomRegistry.get(expandedLegacyAtom));

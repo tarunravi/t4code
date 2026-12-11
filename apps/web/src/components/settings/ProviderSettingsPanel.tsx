@@ -19,7 +19,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  accountPoolDefault,
   defaultInstanceIdForDriver,
+  isAccountPoolEnabled,
+  MULTI_ACCOUNT_DRIVERS,
   type EnvironmentId,
   type AcpRegistryUrlAuthAction,
   PROVIDER_DISPLAY_NAMES,
@@ -28,6 +31,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderModel,
   resolveEnvironmentMachineKind,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -57,7 +61,12 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { ensureLocalApi } from "../../localApi";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { cn } from "../../lib/utils";
-import { resolveAppModelSelectionState } from "../../modelSelection";
+import { readInstanceModelPreferences, resolveAppModelSelectionState } from "../../modelSelection";
+import { unionProviderModelCatalog } from "@t3tools/shared/accountPooling";
+import {
+  deriveProviderInstanceEntries,
+  isProviderInstancePickerReady,
+} from "../../providerInstances";
 import {
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -72,7 +81,7 @@ import {
   serverEnvironment,
 } from "../../state/server";
 import { useEnvironmentSessionState } from "../../state/session";
-import { useProjects } from "../../state/entities";
+import { useListedProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
 import {
@@ -107,6 +116,8 @@ import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
+import { accountPoolPatch, routesClearedFor } from "./ProviderAccounts.logic";
+import { ProviderAccountsSection } from "./ProviderAccountsSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
@@ -130,7 +141,7 @@ import {
 } from "./settingsLayout";
 import {
   buildProviderEnvironmentOptions,
-  buildProviderInstanceOverridePatch,
+  buildProviderInstanceOverridesPatch,
   classifyProviderEnvironmentAccess,
   compareProviderEnvironmentBaseOrder,
   isProviderSettingsEnvironmentAvailable,
@@ -596,6 +607,15 @@ export function EnvironmentProviderSettings({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.projectProviderInstanceOverrides === true,
   );
+  const supportsModelAccounts = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.modelAccounts === true,
+  );
+  // Older servers drop `accountPools`, always pool Cursor and Antigravity, and never route Codex.
+  const supportsAccountPools = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.accountPools === true,
+  );
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -652,9 +672,9 @@ export function EnvironmentProviderSettings({
   const visibleProviderSettings = PROVIDER_SETTINGS.filter(
     (providerSettings) =>
       providerSettings.provider !== "cursor" ||
-      serverProviders.some(
-        (provider) =>
-          provider.instanceId === defaultInstanceIdForDriver(ProviderDriverKind.make("cursor")),
+      serverProviders.some((provider) => provider.driver === "cursor") ||
+      Object.values(settings.providerInstances ?? {}).some(
+        (instance) => instance.driver === "cursor",
       ),
   );
   const resolvedBackgroundActivity = resolveServerBackgroundActivitySettings(settings);
@@ -764,7 +784,13 @@ export function EnvironmentProviderSettings({
     instancesByDriver.set(driver, list);
   }
 
-  const rows: InstanceRow[] = [];
+  const defaultSlotIdsBySource = new Set<string>(
+    visibleProviderSettings.map((providerSettings) =>
+      String(defaultInstanceIdForDriver(providerSettings.provider)),
+    ),
+  );
+
+  const allRows: InstanceRow[] = [];
   const visibleDriverKinds = new Set<ProviderDriverKind>(
     visibleProviderSettings.map((providerSettings) => providerSettings.provider),
   );
@@ -785,9 +811,10 @@ export function EnvironmentProviderSettings({
         driver === "claudeAgent" ||
         isDirty ||
         resolveProviderInstanceEnabled(explicitInstance ?? { driver }) ||
-        defaultInstanceId === targetInstanceId)
+        defaultInstanceId === targetInstanceId ||
+        (MULTI_ACCOUNT_DRIVERS.has(driver) && (instancesByDriver.get(driver)?.length ?? 0) > 0))
     ) {
-      rows.push({
+      allRows.push({
         instanceId: defaultInstanceId,
         explicitInstance,
         driver,
@@ -797,7 +824,7 @@ export function EnvironmentProviderSettings({
     }
     for (const [id, instance] of instancesByDriver.get(providerSettings.provider) ?? []) {
       if (id === defaultInstanceId) continue;
-      rows.push({
+      allRows.push({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
@@ -808,22 +835,45 @@ export function EnvironmentProviderSettings({
   for (const [driver, list] of instancesByDriver) {
     if (visibleDriverKinds.has(driver)) continue;
     for (const [id, instance] of list) {
-      rows.push({
+      allRows.push({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
-        isDefault: false,
+        isDefault: defaultSlotIdsBySource.has(String(id)),
       });
     }
   }
 
+  const sidebarAccountRows = new Map<ProviderDriverKind, InstanceRow>();
+  for (const row of allRows) {
+    if (MULTI_ACCOUNT_DRIVERS.has(row.driver) && !sidebarAccountRows.has(row.driver)) {
+      sidebarAccountRows.set(row.driver, row);
+    }
+  }
+  const rows = allRows.filter(
+    (row) => !MULTI_ACCOUNT_DRIVERS.has(row.driver) || sidebarAccountRows.get(row.driver) === row,
+  );
+  const rowByInstanceId = new Map(allRows.map((row) => [row.instanceId, row]));
+  const sidebarInstanceIdFor = (instanceId: ProviderInstanceId | null) => {
+    if (instanceId === null) return null;
+    const row = rowByInstanceId.get(instanceId);
+    return (row && sidebarAccountRows.get(row.driver)?.instanceId) ?? instanceId;
+  };
+
   const targetInstanceMissing =
     targetInstanceId !== undefined &&
     selectedInstanceId === targetInstanceId &&
-    !rows.some((row) => row.instanceId === targetInstanceId);
+    !allRows.some((row) => row.instanceId === targetInstanceId);
+  const selectedSidebarInstanceId = sidebarInstanceIdFor(selectedInstanceId);
   const selectedRow =
-    rows.find((row) => row.instanceId === selectedInstanceId) ??
+    rows.find((row) => row.instanceId === selectedSidebarInstanceId) ??
     (targetInstanceMissing ? null : (rows[0] ?? null));
+  const concreteSelectedRow =
+    selectedInstanceId === null ? undefined : rowByInstanceId.get(selectedInstanceId);
+  const selectedEditorRow =
+    selectedRow !== null && concreteSelectedRow?.driver === selectedRow.driver
+      ? concreteSelectedRow
+      : selectedRow;
 
   const persistInstance = async (
     instanceId: ProviderInstanceId,
@@ -897,7 +947,7 @@ export function EnvironmentProviderSettings({
       const confirmed = await confirmProviderInstanceRemoval(
         gt`Remove the ${{ provider: providerInstanceName(instance) }} provider instance?`,
       );
-      if (!confirmed) return;
+      if (!confirmed) return false;
       const updateResult = await persistProviderInstance({
         operation: "remove",
         instanceId,
@@ -912,13 +962,13 @@ export function EnvironmentProviderSettings({
               ? (thrownErrorMessage(error, resolveNow) ?? error.message)
               : gt`The settings update failed.`,
         });
-        return;
+        return false;
       }
 
-      if (instance.driver !== ProviderDriverKind.make("acpRegistry")) return;
-      if (providerConfigString(instance.config, "source") === "local") return;
+      if (instance.driver !== ProviderDriverKind.make("acpRegistry")) return true;
+      if (providerConfigString(instance.config, "source") === "local") return true;
       const agentId = providerConfigString(instance.config, "agentId");
-      if (agentId === null) return;
+      if (agentId === null) return true;
 
       // Concurrent removals race client snapshots; let the server decide whether the agent remains in use.
       const uninstallResult = await uninstallAcpRegistryManagedBinary({
@@ -936,6 +986,7 @@ export function EnvironmentProviderSettings({
               : gt`Managed binary cleanup failed.`,
         });
       }
+      return true;
     },
   );
 
@@ -949,7 +1000,7 @@ export function EnvironmentProviderSettings({
       gt`Reset the ${{ provider: providerInstanceName(instance) }} provider to its defaults?`,
       turnsOff ? ` ${gt`It will also be turned off.`}` : "",
     );
-    if (!confirmed) return;
+    if (!confirmed) return false;
     const result = await persistProviderInstance({ operation: "remove", instanceId });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
@@ -962,15 +1013,20 @@ export function EnvironmentProviderSettings({
             : gt`The settings update failed.`,
       });
     }
+    return result._tag === "Success";
   });
 
   const writeProjectOverride = useStableCallback(
-    (instanceId: ProviderInstanceId, next: boolean | undefined) => {
+    (
+      instanceId: ProviderInstanceId,
+      next: boolean | undefined,
+      instanceIds: readonly ProviderInstanceId[] = [instanceId],
+    ) => {
       updateSettings({
-        projectSettingsOverrides: buildProviderInstanceOverridePatch(
+        projectSettingsOverrides: buildProviderInstanceOverridesPatch(
           settings,
           projectIds,
-          instanceId,
+          instanceIds,
           next,
         ),
       });
@@ -998,6 +1054,95 @@ export function EnvironmentProviderSettings({
   const renderProviderInstance = (row: InstanceRow, mode: "list" | "editor") => {
     const showProjectOverride =
       representativeProjectId !== undefined && supportsProjectProviderOverrides;
+    const multiAccount = MULTI_ACCOUNT_DRIVERS.has(row.driver);
+    const logicalAccounts = multiAccount
+      ? serverProviders.filter((provider) => provider.driver === row.driver)
+      : [];
+    const logicalLiveProvider =
+      logicalAccounts.find((provider) => provider.enabled && provider.status === "ready") ??
+      logicalAccounts.find((provider) => provider.enabled) ??
+      logicalAccounts.find(
+        (provider) => provider.instanceId === defaultInstanceIdForDriver(row.driver),
+      ) ??
+      logicalAccounts[0];
+    const logicalList =
+      mode === "list" && multiAccount
+        ? {
+            liveProvider: logicalLiveProvider,
+            enabled:
+              logicalAccounts.some((provider) => provider.enabled) ||
+              (logicalAccounts.length === 0 &&
+                allRows.some(
+                  (account) =>
+                    account.driver === row.driver &&
+                    resolveProviderInstanceEnabled(
+                      account.explicitInstance ?? { driver: row.driver },
+                    ),
+                )),
+            displayName: PROVIDER_DISPLAY_NAMES[row.driver] ?? row.driver,
+          }
+        : undefined;
+    const rowActions: ProviderInstanceRowActions =
+      logicalList === undefined
+        ? actions
+        : {
+            ...actions,
+            updateInstance: async (instanceId, previous, next) => {
+              if (next.enabled === undefined) return updateInstance(instanceId, previous, next);
+              const target = next.enabled;
+              let updated = true;
+              for (const account of allRows.filter(
+                (candidate) => candidate.driver === row.driver,
+              )) {
+                const previous = account.explicitInstance ?? { driver: row.driver };
+                if (resolveProviderInstanceEnabled(previous) === target) continue;
+                updated =
+                  (await updateInstance(account.instanceId, previous, {
+                    ...previous,
+                    enabled: target,
+                  })) && updated;
+              }
+              return updated;
+            },
+            writeProjectOverride: (instanceId, next) =>
+              writeProjectOverride(
+                instanceId,
+                next,
+                allRows
+                  .filter((candidate) => candidate.driver === row.driver)
+                  .map((candidate) => candidate.instanceId),
+              ),
+          };
+    const logicalAccountIds = logicalList
+      ? allRows
+          .filter((candidate) => candidate.driver === row.driver)
+          .map((candidate) => candidate.instanceId)
+      : [];
+    const logicalOverrideValues =
+      representativeProjectId === undefined
+        ? []
+        : logicalAccountIds.map(
+            (accountId) =>
+              settings.projectSettingsOverrides[representativeProjectId]?.providerInstances?.[
+                accountId
+              ]?.enabled,
+          );
+    const projectOverrideState =
+      logicalList === undefined || representativeProjectId === undefined
+        ? null
+        : {
+            value: logicalOverrideValues.every((value) => value === true)
+              ? true
+              : logicalOverrideValues.every((value) => value === false)
+                ? false
+                : undefined,
+            effectiveEnabled: logicalAccountIds.some((accountId) =>
+              resolveProjectProviderInstanceEnabled(settings, representativeProjectId, accountId),
+            ),
+          };
+
+    const modelPreferences = readInstanceModelPreferences(settings, row.instanceId, row.driver);
+
     return (
       <ProviderInstanceRow
         key={row.instanceId}
@@ -1012,28 +1157,96 @@ export function EnvironmentProviderSettings({
         selected={mode === "list" && selectedRow?.instanceId === row.instanceId}
         readOnly={readOnly}
         canWriteSettings={canWriteSettings}
-        liveProvider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
+        liveProvider={
+          logicalList?.liveProvider ??
+          serverProviders.find((candidate) => candidate.instanceId === row.instanceId)
+        }
+        logicalDisplayName={logicalList?.displayName}
+        logicalEnabled={logicalList?.enabled}
+        catalogModels={
+          mode === "editor" && multiAccount
+            ? unionProviderModelCatalog(
+                deriveProviderInstanceEntries(logicalAccounts)
+                  .filter((account) => isProviderInstancePickerReady(account))
+                  .map((account) => account.snapshot),
+              )
+            : undefined
+        }
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
         showProjectOverride={showProjectOverride}
         projectOverrideValue={
           showProjectOverride
-            ? settings.projectSettingsOverrides[representativeProjectId]?.providerInstances?.[
-                row.instanceId
-              ]?.enabled
+            ? projectOverrideState !== null
+              ? projectOverrideState.value
+              : settings.projectSettingsOverrides[representativeProjectId]?.providerInstances?.[
+                  row.instanceId
+                ]?.enabled
             : undefined
         }
         projectOverrideEffectiveEnabled={
           showProjectOverride
-            ? resolveProjectProviderInstanceEnabled(
-                settings,
-                representativeProjectId,
-                row.instanceId,
-              )
+            ? projectOverrideState !== null
+              ? projectOverrideState.effectiveEnabled
+              : resolveProjectProviderInstanceEnabled(
+                  settings,
+                  representativeProjectId,
+                  row.instanceId,
+                )
             : false
         }
-        modelPreferences={settings.providerModelPreferences?.[row.instanceId]}
+        modelPreferences={modelPreferences}
         favorites={favorites}
-        actions={actions}
+        actions={rowActions}
+        accounts={
+          mode === "editor" && MULTI_ACCOUNT_DRIVERS.has(row.driver) ? (
+            <ProviderAccountsSection
+              environmentId={environmentId}
+              environmentLabel={environmentLabel}
+              driver={row.driver}
+              providers={serverProviders}
+              routes={settings.modelAccounts[row.driver] ?? {}}
+              hiddenModels={modelPreferences.hiddenModels}
+              selectedInstanceId={row.instanceId}
+              readOnly={readOnly}
+              supportsBilling={
+                supportsModelAccounts && (supportsAccountPools || accountPoolDefault(row.driver))
+              }
+              pool={
+                supportsAccountPools
+                  ? {
+                      enabled: isAccountPoolEnabled(settings, row.driver),
+                      onChange: (enabled) =>
+                        updateSettings({ accountPools: accountPoolPatch(row.driver, enabled) }),
+                    }
+                  : null
+              }
+              onSelect={setSelectedInstanceId}
+              onToggleEnabled={(account, enabled) => {
+                const instance = settings.providerInstances?.[account.instanceId] ?? {
+                  driver: row.driver,
+                };
+                return updateInstance(account.instanceId, instance, { ...instance, enabled });
+              }}
+              onRemove={async (account) => {
+                const instance = settings.providerInstances?.[account.instanceId];
+                const removed =
+                  account.isDefault || instance === undefined
+                    ? await resetDefaultInstance(row.driver)
+                    : await deleteInstance(account.instanceId, instance);
+                const cleared = routesClearedFor(
+                  settings.modelAccounts[row.driver] ?? {},
+                  account.instanceId,
+                );
+                if (removed && Object.keys(cleared).length > 0) {
+                  updateSettings({ modelAccounts: { [row.driver]: cleared } });
+                }
+              }}
+              onRouteChange={(model, instanceId) =>
+                updateSettings({ modelAccounts: { [row.driver]: { [model]: instanceId } } })
+              }
+            />
+          ) : undefined
+        }
       />
     );
   };
@@ -1144,7 +1357,7 @@ export function EnvironmentProviderSettings({
               <ScrollArea scrollFade chainVerticalScroll className="@min-[48rem]/providers:h-full">
                 {/* Flat sections run dividers edge to edge and inset text like the list beside them. */}
                 <div className="space-y-6 py-4">
-                  {renderProviderInstance(selectedRow, "editor")}
+                  {selectedEditorRow ? renderProviderInstance(selectedEditorRow, "editor") : null}
                 </div>
               </ScrollArea>
             ) : (
@@ -1282,14 +1495,16 @@ interface ProviderInstanceRowActions {
     instanceId: ProviderInstanceId,
     next: ProviderInstanceConfig,
   ) => Promise<boolean>;
+  /** Resolves true once the instance is removed; false when cancelled or the update failed. */
   readonly deleteInstance: (
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,
-  ) => Promise<void>;
-  readonly resetDefaultInstance: (driverKind: ProviderDriverKind) => Promise<void>;
+  ) => Promise<boolean>;
+  readonly resetDefaultInstance: (driverKind: ProviderDriverKind) => Promise<boolean>;
   readonly writeProjectOverride: (
     instanceId: ProviderInstanceId,
     next: boolean | undefined,
+    instanceIds?: readonly ProviderInstanceId[],
   ) => void;
   readonly updateModelPreferences: ReturnType<typeof useUpdateEnvironmentModelPreferences>;
   readonly toggleModelFavorite: ReturnType<typeof useToggleEnvironmentModelFavorite>;
@@ -1312,6 +1527,9 @@ function ProviderInstanceRow({
   readOnly,
   canWriteSettings,
   liveProvider,
+  logicalDisplayName,
+  logicalEnabled,
+  catalogModels,
   isUpdateDispatching,
   showProjectOverride,
   projectOverrideValue,
@@ -1319,6 +1537,7 @@ function ProviderInstanceRow({
   modelPreferences,
   favorites,
   actions,
+  accounts,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
@@ -1332,6 +1551,9 @@ function ProviderInstanceRow({
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
   readonly liveProvider: ServerProvider | undefined;
+  readonly logicalDisplayName: string | undefined;
+  readonly logicalEnabled: boolean | undefined;
+  readonly catalogModels: ReadonlyArray<ServerProviderModel> | undefined;
   readonly isUpdateDispatching: boolean;
   readonly showProjectOverride: boolean;
   readonly projectOverrideValue: boolean | undefined;
@@ -1341,9 +1563,10 @@ function ProviderInstanceRow({
     | undefined;
   readonly favorites: UnifiedSettings["favorites"];
   readonly actions: ProviderInstanceRowActions;
+  readonly accounts: ReactNode;
 }) {
   const gt = useGT();
-  const allProjects = useProjects();
+  const allProjects = useListedProjects();
   const secretSources = useSecretSources(environmentId);
   const acpProjects =
     mode === "editor" && liveProvider?.driver === "acpRegistry"
@@ -1361,8 +1584,11 @@ function ProviderInstanceRow({
     isUpdateDispatching || (liveProvider !== undefined && isProviderUpdateActive(liveProvider));
   const hiddenModels = modelPreferences?.hiddenModels ?? NO_MODELS;
   const modelOrder = modelPreferences?.modelOrder ?? NO_MODELS;
+  const preferenceInstanceId = MULTI_ACCOUNT_DRIVERS.has(driver)
+    ? defaultInstanceIdForDriver(driver)
+    : instanceId;
   const favoriteModels = Arr.filterMap(favorites, (favorite) =>
-    favorite.provider === instanceId ? Result.succeed(favorite.model) : Result.failVoid,
+    favorite.provider === preferenceInstanceId ? Result.succeed(favorite.model) : Result.failVoid,
   );
   const resetLabel = driverOption?.label ?? String(driver);
   const projectOverride = showProjectOverride
@@ -1395,6 +1621,9 @@ function ProviderInstanceRow({
       instance={instance}
       driverOption={driverOption}
       liveProvider={liveProvider}
+      displayNameOverride={logicalDisplayName}
+      enabledOverride={logicalEnabled}
+      catalogModels={catalogModels}
       mode={mode}
       selected={selected}
       onSelect={mode === "list" ? () => actions.selectInstance(instanceId) : undefined}
@@ -1409,6 +1638,7 @@ function ProviderInstanceRow({
         ) : undefined
       }
       canWriteSettings={canWriteSettings}
+      accounts={accounts}
       setup={
         mode === "editor" && driver === "antigravity" ? (
           <ProviderSetupSection
@@ -1427,6 +1657,7 @@ function ProviderInstanceRow({
         ) : mode === "editor" && codexSetupMode === "managed" ? (
           <CodexSetupSection
             environmentId={environmentId}
+            environmentLabel={environmentLabel}
             instanceId={instanceId}
             provider={liveProvider}
             mode={codexSetupMode}
@@ -1502,19 +1733,19 @@ function ProviderInstanceRow({
         const hidden = new Set(next);
         void actions.updateModelPreferences({
           setModelsHidden: affectedModels.map((model) => ({
-            provider: instanceId,
+            provider: preferenceInstanceId,
             model,
             hidden: hidden.has(model),
           })),
         });
       }}
       onToggleFavorite={(model) => {
-        void actions.toggleModelFavorite(instanceId, model);
+        void actions.toggleModelFavorite(preferenceInstanceId, model);
       }}
       onFavoriteModelsChange={(next) => {
         void actions.updateModelPreferences({
           setModelFavorites: modelListChanges(favoriteModels, next).map(({ model, selected }) => ({
-            provider: instanceId,
+            provider: preferenceInstanceId,
             model,
             favorite: selected,
           })),
@@ -1522,7 +1753,7 @@ function ProviderInstanceRow({
       }}
       onModelOrderChange={(nextOrder) => {
         void actions.updateModelPreferences({
-          setProviderModelOrder: { provider: instanceId, modelOrder: nextOrder },
+          setProviderModelOrder: { provider: preferenceInstanceId, modelOrder: nextOrder },
         });
       }}
       onInstallRecommended={

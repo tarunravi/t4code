@@ -1623,6 +1623,80 @@ describe("buildThreadFeed", () => {
       ),
     ).toEqual(["message", "run-fold", "message"]);
   });
+  it("keeps helpers and messages to other bots in a bot chat, apart from its other work", () => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const messageBot = (id: string, second: number) =>
+      ({
+        ...base(id, at(second), second),
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__message_bot",
+        input: { bot: "kai", message: "Is the build green?" },
+        output: { botMessage: { status: "replied", reply: "Green." } },
+      }) as unknown as OrchestrationV2TurnItem;
+    const ran = (id: string, second: number) => ({
+      ...command(at(second)),
+      id: TurnItemId.make(id),
+      ordinal: second,
+    });
+    const helper: OrchestrationV2TurnItem = {
+      ...base("helper", at(6), 6),
+      type: "subagent",
+      subagentId: NodeId.make("helper"),
+      origin: "provider_native",
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: null,
+      prompt: "Check the build",
+      result: "Green.",
+    };
+    const final = {
+      ...assistantMessage(at(7)),
+      id: TurnItemId.make("final"),
+      messageId: MessageId.make("final"),
+      ordinal: 7,
+    };
+    const items = [
+      userMessage(at(1)),
+      ran("before", 2),
+      messageBot("asked", 3),
+      messageBot("followed-up", 4),
+      ran("after", 5),
+      helper,
+      final,
+    ];
+    const rows = (botChat: boolean) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(items.map((item, index) => projected(item, index))),
+        null,
+        new Set(),
+        new Set(),
+        null,
+        false,
+        undefined,
+        { toolCallVisibility: "zen", revealedMessageId: null, botChat },
+      ).map((row) =>
+        row.type === "activity-group"
+          ? row.activities.map((activity) => activity.projectedItem.item.id).join("+")
+          : row.id,
+      );
+    expect(rows(true)).toEqual(["message-user", "asked+followed-up", "helper", "final"]);
+    expect(rows(false)).toEqual(["message-user", "final"]);
+
+    const startedAt = at(1);
+    const liveRows = deriveThreadFeedPresentation(
+      buildThreadFeed(items.slice(0, 4).map((item, index) => projected(item, index))),
+      { runId, status: "running", startedAt, completedAt: null },
+      new Set(),
+      new Set(),
+      startedAt,
+      false,
+      undefined,
+      { toolCallVisibility: "zen", revealedMessageId: null, botChat: true },
+    );
+    expect(liveRows.map((row) => row.type)).toEqual(["message", "activity-group", "thinking"]);
+    expect(liveRows[1]).not.toHaveProperty("continuesWorkLog", true);
+  });
+
   it("hides tool calls or everything but the final answer", () => {
     const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
     const say = (name: string, second: number, user = false, steer = false) => ({
@@ -1647,8 +1721,9 @@ describe("buildThreadFeed", () => {
     const running = { runId, status: "running" as const, startedAt: at(1), completedAt: null };
     const rows = (
       items: ReadonlyArray<OrchestrationV2TurnItem>,
-      toolCallVisibility: "hideSuccessful" | "hideAll" | "zen",
+      toolCallVisibility: "showAll" | "hideSuccessful" | "hideAll" | "zen",
       latestRun: ThreadFeedLatestRun | null = null,
+      botChat = false,
     ) =>
       deriveThreadFeedPresentation(
         buildThreadFeed(items.map((item, index) => projected(item, index))),
@@ -1658,7 +1733,7 @@ describe("buildThreadFeed", () => {
         latestRun ? at(1) : null,
         false,
         undefined,
-        { toolCallVisibility, revealedMessageId: null },
+        { toolCallVisibility, revealedMessageId: null, botChat },
       ).map((row) =>
         row.type === "activity-group"
           ? row.activities.map((activity) => activity.projectedItem.item.id).join("+")
@@ -1673,10 +1748,24 @@ describe("buildThreadFeed", () => {
     expect(rows(turn, "hideSuccessful")).toEqual(["user", "fold", "step", "failed", "final"]);
     expect(rows(turn, "hideAll")).toEqual(["user", "fold", "step", "final"]);
     expect(rows(turn, "zen")).toEqual(["user", "final"]);
+    expect(rows([user, step, passed], "showAll", running, true)).toEqual(["user", "thinking:"]);
+    expect(rows(turn, "showAll", null, true)).toEqual(["user", "final"]);
     const [steer, answer] = [say("steer", 2, true, true), say("answer", 3)];
     expect(rows([user, steer, answer, final], "zen")).toEqual(["user", "steer", "answer", "final"]);
     const commentary = { ...step, phase: "commentary" as const };
     expect(rows([user, commentary, steer, final], "zen")).toEqual(["user", "steer", "final"]);
+    expect(
+      rows(
+        [
+          user,
+          { ...commentary, text: "**Checking the Notion guide.**\n\nI'll report back." },
+          { ...passed, status: "running" },
+        ],
+        "showAll",
+        running,
+        true,
+      ),
+    ).toEqual(["user", "thinking:Checking the Notion guide."]);
     for (const phase of ["commentary", "partial_answer", "final_answer", undefined] as const) {
       const partial = { ...answer, ...(phase === undefined ? {} : { phase }) };
       const interrupted = buildThreadFeed(

@@ -2,7 +2,7 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { PlayIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
 import { useGT } from "gt-react";
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 
 import { observeIntersection } from "../../lib/observeIntersection";
 import { cn } from "../../lib/utils";
@@ -28,6 +28,18 @@ interface MediaVideoPlayerProps {
   readonly copyMarkdown?: string | undefined;
   readonly onRetry?: (() => Promise<unknown>) | undefined;
   readonly actionsSource?: MediaActionSource | undefined;
+  /** `poster` sizes the clip to itself, with a play button and duration, outside a wide player. */
+  readonly presentation?: "player" | "poster" | undefined;
+}
+
+function videoClock(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remain = total % 60;
+  const remainLabel = String(remain).padStart(2, "0");
+  if (hours === 0) return `${minutes}:${remainLabel}`;
+  return `${hours}:${String(minutes).padStart(2, "0")}:${remainLabel}`;
 }
 
 export function MediaVideoPlayer({
@@ -47,6 +59,7 @@ export function MediaVideoPlayer({
   copyMarkdown,
   onRetry,
   actionsSource,
+  presentation = "player",
 }: MediaVideoPlayerProps) {
   const gt = useGT();
   const [playbackSource, setPlaybackSource] = useState<{
@@ -58,7 +71,12 @@ export function MediaVideoPlayer({
   const [retrying, setRetrying] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [preloadedSrc, setPreloadedSrc] = useState<string | null>(null);
+  const [ready, setReady] = useState<{ src: string; duration: number | null } | null>(null);
+  const videoNode = useRef<HTMLVideoElement | null>(null);
+  const poster = presentation === "poster";
   const src = playbackSource?.src ?? latestSrc;
+  const framed = ready?.src === src;
+  const duration = framed ? ready.duration : null;
   const sourceRevision = playbackSource === null ? revision : playbackSource.revision;
   const failed = src !== null ? failedSrc === src : sourceFailed;
   const preloaded = preloadedSrc === src || typeof IntersectionObserver === "undefined";
@@ -77,6 +95,7 @@ export function MediaVideoPlayer({
 
   // Retry and failure remount the element, so its listeners live and die with it.
   const attachVideo = (video: HTMLVideoElement) => {
+    videoNode.current = video;
     const pauseWhenHidden = () => {
       // Native fullscreen can hide the inline page while this video is still visible.
       const fullscreen =
@@ -88,6 +107,7 @@ export function MediaVideoPlayer({
     document.addEventListener("fullscreenchange", pauseWhenHidden);
     video.addEventListener("webkitendfullscreen", pauseWhenHidden);
     return () => {
+      if (videoNode.current === video) videoNode.current = null;
       document.removeEventListener("visibilitychange", pauseWhenHidden);
       document.removeEventListener("fullscreenchange", pauseWhenHidden);
       video.removeEventListener("webkitendfullscreen", pauseWhenHidden);
@@ -136,7 +156,8 @@ export function MediaVideoPlayer({
         <span
           role="alert"
           className={cn(
-            "flex aspect-video max-h-full w-full flex-col items-center justify-center gap-3 rounded-lg border border-border/40 bg-muted/40 p-4 text-center text-sm text-muted-foreground",
+            "flex flex-col items-center justify-center gap-3 rounded-lg border border-border/40 bg-muted/40 p-4 text-center text-sm text-muted-foreground",
+            poster ? "h-56 w-36" : "aspect-video max-h-full w-full",
             stateClassName,
           )}
         >
@@ -165,20 +186,28 @@ export function MediaVideoPlayer({
           ref={attachVideo}
           src={src}
           aria-label={label || gt`Video preview`}
-          aria-hidden={onOpen ? true : undefined}
+          aria-hidden={onOpen || (poster && !playing) ? true : undefined}
           autoPlay={onOpen ? false : autoPlay}
-          controls={!onOpen}
+          controls={poster ? playing : !onOpen}
           muted={onOpen ? true : undefined}
           playsInline
           preload={preload === "metadata" || preloaded ? "metadata" : "none"}
           className={cn(
-            "aspect-video max-h-full w-full bg-black object-contain",
+            poster
+              ? "h-auto max-h-64 w-auto max-w-56 rounded-2xl object-cover"
+              : "aspect-video max-h-full w-full bg-black object-contain",
+            poster && !framed && "absolute size-0 opacity-0",
             onOpen && "pointer-events-none",
             videoClassName,
           )}
           style={style}
           onLoadedMetadata={(event) => {
             prepareVideoFirstFrame(event.currentTarget);
+            const length = event.currentTarget.duration;
+            setReady({
+              src,
+              duration: Number.isFinite(length) && length > 0 ? length : null,
+            });
             if (sourceRevision !== null) setPlaybackSource({ src, revision: sourceRevision });
           }}
           onPlay={() => {
@@ -197,10 +226,21 @@ export function MediaVideoPlayer({
         <span
           role="status"
           aria-label={failed ? gt`Video preview unavailable` : gt`Loading video`}
-          className={cn("block aspect-video w-full rounded-lg bg-muted/60", stateClassName)}
+          className={cn(
+            "block rounded-lg bg-muted/60",
+            poster ? "h-56 w-36 rounded-2xl" : "aspect-video w-full",
+            stateClassName,
+          )}
           style={style}
         />
       )}
+      {poster && src !== null && !failed && !framed ? (
+        <span
+          role="status"
+          aria-label={gt`Loading video`}
+          className="block h-56 w-36 rounded-2xl bg-muted/60"
+        />
+      ) : null}
       {onOpen ? (
         <button
           type="button"
@@ -211,6 +251,23 @@ export function MediaVideoPlayer({
           <span className="flex size-8 items-center justify-center rounded-full bg-black/50 text-white">
             <PlayIcon aria-hidden className="size-4 fill-current" />
           </span>
+        </button>
+      ) : null}
+      {poster && framed && !playing && !failed ? (
+        <button
+          type="button"
+          aria-label={label ? gt`Play ${{ name: label }}` : gt`Play video`}
+          onClick={() => void videoNode.current?.play()}
+          className="absolute inset-0 flex cursor-pointer items-center justify-center rounded-2xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        >
+          <span className="flex size-11 items-center justify-center rounded-full bg-white/95 text-black shadow-md">
+            <PlayIcon aria-hidden className="ms-0.5 size-5 fill-current" />
+          </span>
+          {duration !== null ? (
+            <span className="absolute right-2 bottom-2 rounded-full bg-black/75 px-1.5 py-0.5 text-2xs font-medium text-white">
+              {videoClock(duration)}
+            </span>
+          ) : null}
         </button>
       ) : null}
     </span>

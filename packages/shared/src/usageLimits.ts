@@ -1,6 +1,9 @@
 import {
+  defaultInstanceIdForDriver,
   type EnvironmentId,
+  MULTI_ACCOUNT_DRIVERS,
   type ModelSelection,
+  ProviderDriverKind,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -20,62 +23,98 @@ import {
 
 import * as DateTime from "effect/DateTime";
 
+import {
+  accountPoolDescriptor,
+  applicableUsageWindows,
+  providerOffersModel,
+} from "./accountPooling.ts";
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
+
+export function providerNeedsSignIn(provider: ServerProvider): boolean {
+  const unavailable = provider.usageLimits?.unavailable;
+  return (
+    provider.enabled &&
+    provider.installed &&
+    unavailable?.reason === "probeFailed" &&
+    (unavailable.needsSignIn === true ||
+      // Older hosts report Antigravity expiry only in the diagnostic message.
+      (provider.driver === "antigravity" &&
+        unavailable.message?.startsWith("Antigravity's saved sign-in has expired.") === true))
+  );
+}
 
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string,
 ) {
-  const windows = provider?.usageLimits?.windows ?? [];
-  const exhausted = windows.filter(
-    (window) =>
-      (window.usedPercent ?? 0) >= 100 &&
-      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (model === undefined ||
-        window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
-  );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "antigravity": {
-      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
-      // A saved default is an alias of the model the instance advertises as its default.
-      const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
-      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          (pool === "gemini") === (family === "gemini")
-        );
-      });
-    }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
-    }
-    case "opencode":
-      return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
-      );
-    default:
-      return exhausted[0];
+  const windows = applicableUsageWindows(provider, now, model);
+  if (model === undefined || provider === undefined) {
+    return windows.find((window) => window.usedPercent >= 100);
   }
+  const descriptor = accountPoolDescriptor(provider.driver);
+  if (descriptor) return descriptor.measure(provider, windows, model).exhausted;
+  return windows.find(
+    (window) =>
+      window.usedPercent >= 100 &&
+      (provider.driver !== "opencode" ||
+        !window.id.startsWith("go_") ||
+        model.startsWith("opencode-go/")),
+  );
+}
+
+export type PooledModelDisabledReason = "exhausted" | "unavailable";
+
+export interface PooledModelChoice {
+  /** The driver's logical instance id, which the server pools when the pick is not an account. */
+  readonly instanceId: ProviderInstanceId;
+  readonly selectable: boolean;
+  readonly disabledReason: PooledModelDisabledReason | null;
+}
+
+const signedInAccount = (account: ServerProvider) =>
+  account.enabled &&
+  account.installed &&
+  account.availability !== "unavailable" &&
+  account.status !== "error" &&
+  account.status !== "disabled" &&
+  account.auth.status !== "unauthenticated";
+
+/**
+ * One composer choice for a model across a driver's accounts. A pinned or exhausted account
+ * stays inside the pool instead of becoming its own row. The choice is disabled only when no
+ * account can run the model.
+ */
+export function pooledModelChoice(input: {
+  readonly driver: ProviderDriverKind;
+  readonly accounts: ReadonlyArray<ServerProvider>;
+  readonly model: string;
+  readonly nowMs: number;
+  readonly canRun?: (account: ServerProvider) => boolean;
+  readonly offersModel?: (account: ServerProvider, model: string) => boolean;
+}): PooledModelChoice | null {
+  const offers = input.offersModel ?? providerOffersModel;
+  const offering = input.accounts.filter((account) => offers(account, input.model));
+  if (offering.length === 0) return null;
+  const canRun = input.canRun ?? signedInAccount;
+  const ready = offering.filter(canRun);
+  const runnable = ready.filter(
+    (account) => exhaustedUsageWindow(account, input.nowMs, input.model) === undefined,
+  );
+  const instanceId = defaultInstanceIdForDriver(input.driver);
+  if (runnable.length > 0) {
+    return { instanceId, selectable: true, disabledReason: null };
+  }
+  const exhausted =
+    ready.length > 0 &&
+    ready.every((account) => exhaustedUsageWindow(account, input.nowMs, input.model) !== undefined);
+  return {
+    instanceId,
+    selectable: false,
+    disabledReason: exhausted ? "exhausted" : "unavailable",
+  };
 }
 
 export function resolveNewThreadModelSelection(input: {
@@ -241,22 +280,41 @@ interface AccountReport {
 
 const nativeReport = (provider: ServerProvider): AccountReport => ({
   driver: provider.driver,
-  email: provider.auth.email,
+  email: provider.auth.subscriptionSharing ? undefined : provider.auth.email,
   workspaceId: provider.auth.workspaceId,
   usageLimits: provider.usageLimits,
 });
 
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
-  const workspaces = new Map<string, Set<string>>();
-  for (const report of reports) {
+  const reportList = [...reports];
+  // A report naming both an email and a credential lets a report with only that credential, such
+  // as a hub reading of a local login, resolve to the same account. A credential seen with two
+  // emails names neither.
+  const emailByCredential = new Map<string, string | null>();
+  for (const report of reportList) {
+    const emailKey = accountKey(report.driver, report.email);
+    const credentialKey = accountKey(report.driver, undefined, report.usageLimits);
+    if (!emailKey || !credentialKey) continue;
+    const known = emailByCredential.get(credentialKey);
+    emailByCredential.set(
+      credentialKey,
+      known === undefined || known === emailKey ? emailKey : null,
+    );
+  }
+  const identityKey = (report: AccountReport): string | null => {
     const key = accountKey(report.driver, report.email, report.usageLimits);
+    return (key && emailByCredential.get(key)) || key;
+  };
+  const workspaces = new Map<string, Set<string>>();
+  for (const report of reportList) {
+    const key = identityKey(report);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
     }
   }
   return (report: AccountReport): string | null => {
-    const key = accountKey(report.driver, report.email, report.usageLimits);
+    const key = identityKey(report);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
     const known = workspaces.get(key);
@@ -311,6 +369,7 @@ export interface LimitAccount {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   readonly displayName: string | null;
+  readonly iconUrl?: string | undefined;
   readonly email: string | undefined;
   readonly plan: string | undefined;
   readonly accentColor: string | undefined;
@@ -414,6 +473,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           ? null
           : displayName,
       plan: planSources.get(key)?.plan ?? previous.plan ?? next.plan,
+      iconUrl: previous.iconUrl ?? next.iconUrl,
       accentColor: previous.accentColor ?? next.accentColor,
       environments,
       sourceLabel: environments.length > 0 ? null : (previous.sourceLabel ?? next.sourceLabel),
@@ -437,6 +497,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         key: `${environmentId}:${provider.instanceId}`,
         driver: provider.driver,
         displayName: provider.displayName?.trim() || null,
+        ...(provider.iconUrl ? { iconUrl: provider.iconUrl } : {}),
         email: provider.auth.email,
         plan: provider.auth.label,
         accentColor: provider.accentColor,
@@ -547,7 +608,12 @@ export interface LimitPoolWindow {
 }
 
 export interface LimitPool {
+  readonly key: string;
   readonly driver: ServerProvider["driver"];
+  /** The one account of a pool that is not shared across accounts. */
+  readonly account: LimitAccount | null;
+  /** Totals a multi-account driver's accounts, which also get a pool each. */
+  readonly summary: boolean;
   readonly accounts: readonly LimitAccount[];
   readonly windows: readonly LimitPoolWindow[];
 }
@@ -573,6 +639,16 @@ function hasDuplicateCursorTotal(pool: LimitPool): boolean {
 }
 
 export function displayLimitWindows(pool: LimitPool) {
+  if (pool.driver === "antigravity") {
+    return [...pool.windows].sort(
+      (left, right) =>
+        Number(!left.id.startsWith("gemini-")) - Number(!right.id.startsWith("gemini-")) ||
+        left.id
+          .replace(/-(5h|weekly|quota)$/, "")
+          .localeCompare(right.id.replace(/-(5h|weekly|quota)$/, "")) ||
+        WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind],
+    );
+  }
   if (pool.driver !== "cursor") return pool.windows;
   const hasAuto = pool.windows.some((window) => window.id === "autoPercentUsed");
   const hasApi = pool.windows.some((window) => window.id === "apiPercentUsed");
@@ -649,17 +725,55 @@ function withOrderedWindows(
   return windows === limits.windows ? limits : { ...limits, windows };
 }
 
+export const hasIndividualLimitPools = (driver: ServerProvider["driver"]) =>
+  driver === "acpRegistry" || driver === "codex" || MULTI_ACCOUNT_DRIVERS.has(driver);
+
+/**
+ * Cursor and Codex keep every account inside the summary row. Once that row
+ * exists, the separate card for each account is the same usage twice.
+ */
+const POOLED_ACCOUNT_DRIVERS = new Set<ServerProvider["driver"]>([
+  ProviderDriverKind.make("cursor"),
+  ProviderDriverKind.make("codex"),
+]);
+
+export function visibleUsageLimitPools(allPools: readonly LimitPool[]): readonly LimitPool[] {
+  const summarized = new Set(
+    allPools.flatMap((pool) =>
+      pool.summary && POOLED_ACCOUNT_DRIVERS.has(pool.driver) ? [pool.driver] : [],
+    ),
+  );
+  if (summarized.size === 0) return allPools;
+  return allPools.filter((pool) => !summarized.has(pool.driver) || pool.summary);
+}
+
 export function collectLimitPools(
   accounts: readonly LimitAccount[],
   now: number,
 ): readonly LimitPool[] {
-  const byDriver = new Map<ServerProvider["driver"], LimitAccount[]>();
-  for (const account of accounts) {
-    const list = byDriver.get(account.driver);
+  const byPool = new Map<string, LimitAccount[]>();
+  const add = (key: string, account: LimitAccount) => {
+    const list = byPool.get(key);
     if (list) list.push(account);
-    else byDriver.set(account.driver, [account]);
+    else byPool.set(key, [account]);
+  };
+  const perAccountCounts = new Map<string, number>();
+  for (const account of accounts) {
+    // ACP Registry instances can be distinct agents with separate allowances.
+    if (account.driver !== "acpRegistry" && hasIndividualLimitPools(account.driver)) {
+      perAccountCounts.set(account.driver, (perAccountCounts.get(account.driver) ?? 0) + 1);
+    }
   }
-  return [...byDriver].map(([driver, members]) => {
+  for (const account of accounts) {
+    if (!hasIndividualLimitPools(account.driver)) {
+      add(account.driver, account);
+      continue;
+    }
+    if ((perAccountCounts.get(account.driver) ?? 0) > 1) add(`${account.driver}:all`, account);
+    add(`${account.driver}:${account.key}`, account);
+  }
+  return [...byPool].map(([key, members]) => {
+    const driver = members[0]!.driver;
     const orderWindow = members
       .flatMap((account) => account.limits.windows)
       .sort((left, right) => compareUsageWindows(driver, left, right))[0];
@@ -678,7 +792,15 @@ export function collectLimitPools(
         accountSortName(left).localeCompare(accountSortName(right)) ||
         left.key.localeCompare(right.key),
     );
-    return { driver, accounts: sorted, windows: poolWindows(sorted, now) };
+    const summary = key === `${driver}:all`;
+    return {
+      key,
+      driver,
+      account: hasIndividualLimitPools(driver) && !summary ? members[0]! : null,
+      summary,
+      accounts: sorted,
+      windows: poolWindows(sorted, now),
+    };
   });
 }
 
@@ -1008,6 +1130,24 @@ export function instanceHubs(
 ): UsageLimitSourceSnapshots {
   const endpoint = provider.auth.endpoint;
   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
+}
+
+// Antigravity meters Gemini Argon, Gemini Carbon, other Gemini, and Claude/GPT models apart.
+function antigravityQuotaFamily(id: string) {
+  if (!id.startsWith("gemini")) return "shared";
+  return id.includes("argon") ? "argon" : id.includes("carbon") ? "carbon" : "gemini";
+}
+
+/** Each Antigravity quota blocks only the models it meters. */
+export function antigravityWindowLimitsModel(
+  window: Pick<ServerProviderUsageWindow, "id">,
+  model: string | null,
+): boolean {
+  // A hub can prefix model ids, such as "ag/gemini-3.1-pro".
+  const base = model?.slice(model.lastIndexOf("/") + 1);
+  // An alias such as "fast" may route to either quota, so both hold it back.
+  if (base === undefined || !/^(gemini|claude|gpt)/.test(base)) return true;
+  return antigravityQuotaFamily(window.id) === antigravityQuotaFamily(base);
 }
 
 /** The hub accounts that serve a model: those that list it, else every account of the driver. */

@@ -61,6 +61,7 @@ import {
   Globe2,
   MessagesSquare,
   Plus,
+  Smile,
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
@@ -685,6 +686,8 @@ function surfaceTitle(
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
     case "device":
       return surface.title ?? surface.target?.name ?? resolve(msg("Device"));
+    case "character":
+      return resolve(msg("Character"));
     case "thread":
       // Until the thread's own title loads.
       return resolve(msg("Thread"));
@@ -805,6 +808,8 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "character":
+      return <Smile className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />

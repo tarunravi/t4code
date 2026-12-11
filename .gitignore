@@ -51,3 +51,11 @@ node_modules/
 .pnpm-store/
 
 /packages/ssh/.ssh-launcher-test-*/
+
+# Local-only T4 Code state: never commit databases, provider keys, or recordings.
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.p8
+/userdata/
+/secrets/

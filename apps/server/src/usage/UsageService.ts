@@ -48,6 +48,7 @@ import type {
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
+import * as UsageBotAttribution from "./UsageBotAttribution.ts";
 import {
   canonicalModelFilter,
   makeUsageDayFormatter,
@@ -334,6 +335,7 @@ export const make = Effect.gen(function* () {
     });
   const hostname = yield* HostProcess.Hostname;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
+  const botAttribution = yield* UsageBotAttribution.UsageBotAttribution;
 
   const fileCache: ScanCache = new Map();
   let fileCacheVersion = 0;
@@ -727,6 +729,7 @@ export const make = Effect.gen(function* () {
       const reader = driver.usage;
       if (reader === undefined) continue;
       for (const instance of yield* usageInstances(driver, settings, "unasked")) {
+        if (reader.kind === "scan" && reader.supportsInstance?.(instance) === false) continue;
         const paths =
           reader.kind === "transcripts"
             ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
@@ -1356,6 +1359,7 @@ export const make = Effect.gen(function* () {
   interface ScannedDir {
     readonly provider: UsageProviderKind;
     readonly dir: string;
+    readonly instanceId?: ProviderInstanceId;
     readonly volumeId: string;
     readonly physicalSourceId?: string;
     readonly hostId?: string;
@@ -1485,7 +1489,9 @@ export const make = Effect.gen(function* () {
         usageInstances(driver, settings).pipe(
           Effect.flatMap((instances) =>
             reader.scan({
-              instances,
+              instances: instances.filter(
+                (instance) => reader.supportsInstance?.(instance) !== false,
+              ),
               settings,
               windowStartMs,
               retentionCutoffMs,
@@ -1937,6 +1943,7 @@ export const make = Effect.gen(function* () {
     const rateModelResolver = (provider: UsageProviderKind, model: string) =>
       providerRateModels.get(provider)?.(model);
 
+    const sessionBots = yield* botAttribution.read;
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -1947,6 +1954,7 @@ export const make = Effect.gen(function* () {
       priceOverrides,
       modelAliases,
       rateModel: rateModelResolver,
+      botForSession: (sessionId) => sessionBots.get(sessionId),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
     });
 
@@ -2090,6 +2098,7 @@ export const make = Effect.gen(function* () {
         message,
         refreshing,
         hostId: sourceHostId,
+        instanceId,
       },
     ] of scannedDirs.entries()) {
       let scannedFiles = 0;
@@ -2112,7 +2121,9 @@ export const make = Effect.gen(function* () {
           !(
             sharedSessionProviders.has(provider) &&
             getFileMeta(cached).sessionIds.some((id) => crossFileSessions.has(id))
-          );
+          ) &&
+          // A rollup drops sessions, so a file with bot usage is read record by record.
+          !getFileMeta(cached).sessionIds.some((id) => sessionBots.has(id));
 
         if (canUseRollup) {
           const rollup = getOrBuildRollup(cached);
@@ -2215,6 +2226,7 @@ export const make = Effect.gen(function* () {
             : sourceMessage,
         // A saved answer misses what changed since its scan, so the client must ask again. An
         // empty source stays unmarked: it would only flash a loading row.
+        ...(instanceId === undefined ? {} : { instanceId }),
         ...(refreshing || (fromMemory && counted && transcriptFormats.has(provider))
           ? { refreshing: true }
           : {}),

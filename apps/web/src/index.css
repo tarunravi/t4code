@@ -235,6 +235,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
       transparent calc(var(--chat-composer-attachment-overlap) + 10px)
     );
   --color-zinc-25: oklch(99.2% 0 0);
+  --color-bot-quote-surface: #f3f3f3;
+  --color-bot-quote-foreground: #1a1a1a;
+  --color-bot-quote-reply-surface: #f6d0bd;
+  --color-bot-quote-reply-foreground: #272727;
+  --color-bot-receipt-foreground: #8a8a8a;
   --animate-skeleton: skeleton 2.4s infinite;
   /* Duty-cycled indicator animations: long holds with stepped ramps, so the
      compositor updates discrete frames instead of every vsync. */

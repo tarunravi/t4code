@@ -38,19 +38,12 @@ import {
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
 
-export interface PendingUserInputCardProps {
+interface PendingUserInputPanelProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly workspaceRoot: string | null;
   readonly canOperateThread: boolean;
   readonly pendingUserInput: PendingUserInput;
-  readonly maxHeight: DerivedValue<number>;
-  readonly collapsed: boolean;
-  readonly onToggleCollapsed: () => void;
-  readonly onStopThread?: () => void;
-  readonly cardProgress: SharedValue<number>;
-  readonly cardCoverage: SharedValue<number>;
-  readonly onLayout?: (event: LayoutChangeEvent) => void;
   readonly onInputFocusChange?: (focused: boolean) => void;
   readonly drafts: Record<string, PendingUserInputDraftAnswer>;
   readonly answers: Record<string, string | ReadonlyArray<string>> | null;
@@ -67,6 +60,16 @@ export interface PendingUserInputCardProps {
   ) => void;
   readonly onSubmit: () => Promise<unknown>;
   readonly onDismiss: () => Promise<unknown>;
+}
+
+export interface PendingUserInputCardProps extends PendingUserInputPanelProps {
+  readonly maxHeight: DerivedValue<number>;
+  readonly collapsed: boolean;
+  readonly onToggleCollapsed: () => void;
+  readonly onStopThread?: () => void;
+  readonly cardProgress: SharedValue<number>;
+  readonly cardCoverage: SharedValue<number>;
+  readonly onLayout?: (event: LayoutChangeEvent) => void;
 }
 
 function proseDirectionStyle(text: string, setDirection: TextDirection | undefined) {
@@ -121,21 +124,12 @@ function QuestionText(props: {
   );
 }
 
+const panelClassName =
+  "overflow-hidden gap-2.5 rounded-[20px] border border-border bg-card-alt p-4";
+
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const questionCount = props.pendingUserInput.questions.length;
-  const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
-  const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
-  const responseDisabled = !canRespond || isResponding;
-  const setDirection = markdownProseDirection(
-    props.pendingUserInput.questions
-      .flatMap((question) => [
-        question.header,
-        question.question,
-        ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
-      ])
-      .join(" "),
-  );
 
   const { cardCoverage, cardProgress, maxHeight } = props;
   const barHeightRef = useRef(0);
@@ -237,7 +231,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       pointerEvents={props.collapsed ? "none" : "auto"}
       accessibilityElementsHidden={props.collapsed}
       importantForAccessibility={props.collapsed ? "no-hide-descendants" : "auto"}
-      className="overflow-hidden gap-2.5 rounded-[20px] border border-border bg-card-alt p-4"
+      className={panelClassName}
       style={cardAnimatedStyle}
     >
       <View className="flex-row items-start gap-2">
@@ -266,6 +260,55 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         </Pressable>
         {stopButton}
       </View>
+      <PendingUserInputFields {...props} />
+    </Animated.View>
+  );
+  return (
+    <Animated.View
+      className="relative"
+      style={Platform.OS === "android" ? androidBoundsStyle : undefined}
+      onLayout={props.onLayout}
+    >
+      {bar}
+      <Animated.View
+        pointerEvents={props.collapsed ? "none" : "box-none"}
+        className="absolute inset-x-0 bottom-0 justify-end overflow-hidden"
+        style={overlayHeightStyle}
+      >
+        {card}
+      </Animated.View>
+    </Animated.View>
+  );
+}
+
+export function PendingUserInputPanel(props: PendingUserInputPanelProps) {
+  return (
+    <View className={panelClassName} style={{ flexShrink: 1 }}>
+      <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
+        <T>User input needed</T>
+      </Text>
+      <PendingUserInputFields key={props.pendingUserInput.requestId} {...props} />
+    </View>
+  );
+}
+
+function PendingUserInputFields(props: PendingUserInputPanelProps) {
+  const gt = useGT();
+  const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
+  const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
+  const responseDisabled = !props.canOperateThread || !canRespond || isResponding;
+  const setDirection = markdownProseDirection(
+    props.pendingUserInput.questions
+      .flatMap((question) => [
+        question.header,
+        question.question,
+        ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
+      ])
+      .join(" "),
+  );
+
+  return (
+    <>
       <ScrollView
         bounces={false}
         className="min-h-0"
@@ -364,6 +407,8 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               {question.allowCustomAnswer !== false ? (
                 <QuestionAttachments
                   key={`${props.pendingUserInput.requestId}:${question.id}`}
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
                   requestId={props.pendingUserInput.requestId}
                   question={question}
                   questions={props.pendingUserInput.questions}
@@ -383,14 +428,14 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         label={gt`Submit answers`}
         fullWidth
         tone={props.answers ? "primary" : "secondary"}
-        disabled={!props.canOperateThread || responseDisabled || props.answers === null}
+        disabled={responseDisabled || props.answers === null}
         onPress={() => void props.onSubmit()}
       />
       {props.pendingUserInput.dismissible ? (
         <Button
           label={gt`Dismiss without answering`}
           tone="text"
-          disabled={isResponding}
+          disabled={!props.canOperateThread || isResponding}
           onPress={() => void props.onDismiss()}
         />
       ) : null}
@@ -399,22 +444,6 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           <T>This connection cannot submit answers.</T>
         </Text>
       ) : null}
-    </Animated.View>
-  );
-  return (
-    <Animated.View
-      className="relative"
-      style={Platform.OS === "android" ? androidBoundsStyle : undefined}
-      onLayout={props.onLayout}
-    >
-      {bar}
-      <Animated.View
-        pointerEvents={props.collapsed ? "none" : "box-none"}
-        className="absolute inset-x-0 bottom-0 justify-end overflow-hidden"
-        style={overlayHeightStyle}
-      >
-        {card}
-      </Animated.View>
-    </Animated.View>
+    </>
   );
 }

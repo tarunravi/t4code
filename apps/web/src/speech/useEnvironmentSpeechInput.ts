@@ -49,6 +49,8 @@ import {
 
 /** A product name, shown untranslated. */
 export const APPLE_SPEECH_LABEL = "Apple Speech";
+/** A product name, shown untranslated. */
+export const CODEX_SPEECH_LABEL = "Codex";
 
 const INITIAL_SETUP = {
   open: false,
@@ -125,10 +127,12 @@ type HookInput = {
 };
 
 /**
- * Microphone audio leaves this device only for the environment the person chose, and the
- * recording is abandoned the moment that choice changes or its connection drops. Apple Speech
- * ("device") and `localDefaultEnvironmentId`, the environment on this same machine, keep audio
- * on the device; the latter becomes a grant only on a mic press.
+ * Microphone audio leaves this device only for the environment the person chose in
+ * Voice settings. Nothing is inferred from the primary or the draft's environment, and
+ * the recording is abandoned the moment that choice changes or its connection drops.
+ * Apple Speech ("device") and Codex ("codex") run in the desktop app and need no environment.
+ * `localDefaultEnvironmentId` is the environment on this same machine; it keeps audio on
+ * the device and becomes a grant only on a mic press.
  */
 export function useVoiceTranscriptionDestination() {
   const gt = useGT();
@@ -137,8 +141,9 @@ export function useVoiceTranscriptionDestination() {
   const grant = choice === "off" ? null : choice;
   const appleSpeechAvailable = useAppleSpeechLocales().length > 0;
   const device = hydrated && grant?.destination.kind === "device";
+  const codex = hydrated && grant?.destination.kind === "codex";
   const environmentId =
-    hydrated && grant && grant.destination.kind !== "device"
+    hydrated && grant && grant.destination.kind !== "device" && grant.destination.kind !== "codex"
       ? grant.destination.environmentId
       : null;
   const environment = useEnvironment(environmentId);
@@ -166,14 +171,17 @@ export function useVoiceTranscriptionDestination() {
     ...(clientHost ? { clientHost: true } : {}),
     environmentId,
     ...(device ? { device: true, onDevice: appleSpeechAvailable } : {}),
+    ...(codex ? { codex: true } : {}),
     ...(provider ? { cloudProvider: provider } : {}),
     ...(model ? { cloudModel: model } : {}),
     grantId: grant?.id ?? null,
     label: device
       ? APPLE_SPEECH_LABEL
-      : provider && environment
-        ? gt`${{ provider: CLOUD_SPEECH_LABELS[provider] }} via ${{ environment: environment.label }}`
-        : (environment?.label ?? null),
+      : codex
+        ? CODEX_SPEECH_LABEL
+        : provider && environment
+          ? gt`${{ provider: CLOUD_SPEECH_LABELS[provider] }} via ${{ environment: environment.label }}`
+          : (environment?.label ?? null),
     prepared: supported && canDictate ? connection : null,
   };
 }
@@ -183,6 +191,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const destination = useVoiceTranscriptionDestination();
   const prepared = destination.prepared;
   const onDevice = destination.onDevice === true;
+  const codex = destination.codex === true;
   const grantId = destination.grantId;
   const cloudProvider = destination.cloudProvider;
   const cloudModel = destination.cloudModel;
@@ -224,6 +233,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     prepared,
     grantId,
     onDevice,
+    codex,
     cloudProvider,
     cloudModel,
   });
@@ -541,7 +551,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     if (!session || voiceInputBlocksSubmission(session.state)) return;
     const request = ++startRequestRef.current;
     const owner = latestRef.current.input.ownerKey;
-    if (onDevice) {
+    if (onDevice || codex) {
       await session.start(createTarget());
       return;
     }
@@ -608,6 +618,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       ? Boolean(destination.localDefaultEnvironmentId) ||
         (Boolean(destination.offerFirstRunSetup) && input.offerSetup !== false)
       : onDevice ||
+        codex ||
         (prepared !== null &&
           (cloudProvider !== undefined ||
             (status?.prepared === prepared && status.value?.supported !== false)));

@@ -752,6 +752,29 @@ function PermissionsMenu(props: {
   );
 }
 
+/**
+ * The composer's speed row without the permissions menu. Bot settings use this so Fast stays
+ * in the same picker, and a model with no speed option adds no empty bar.
+ */
+export function ComposerSpeedFooter(props: { traits: TraitsSelectionInput | null }) {
+  const messages = useMessages();
+  if (!props.traits) return null;
+  const visibility = getTraitsSectionVisibility({ ...props.traits, resolve: messages });
+  const { speedSelect, fastToggle, ultracodeToggle } = splitSpeed(
+    visibility.selectDescriptors,
+    visibility.booleanDescriptors,
+  );
+  if (visibility.modelIsUnavailable || (!speedSelect && !fastToggle && !ultracodeToggle)) {
+    return null;
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2">
+      <SpeedControl traits={props.traits} />
+      <UltracodeControl traits={props.traits} />
+    </div>
+  );
+}
+
 /** The model picker's footer: speed stays one click away, permissions sit one menu deeper. */
 export function ComposerPickerFooter(props: {
   traits: TraitsSelectionInput | null;

@@ -8,7 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import {
+  poolSources,
+  resolveThreadDetailsLimits,
+  resolveThreadHttpQuotas,
+} from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -102,7 +106,7 @@ function shown(
   if (resolved?.kind !== "pool") return resolved;
   return {
     kind: resolved.kind,
-    rows: resolved.windows.map((window) => ({
+    rows: resolved.rows.map(({ window }) => ({
       label: window.label,
       left: window.remainingPercent,
       accounts: window.members.length,
@@ -123,5 +127,69 @@ describe("resolveThreadDetailsLimits", () => {
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
+  });
+});
+
+describe("resolveThreadDetailsLimits for Antigravity accounts behind a hub", () => {
+  it("gives each account its own keyed, labeled row", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const gemini = (usedPercent: number): ServerProviderUsageLimits => ({
+      checkedAt,
+      windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent }],
+    });
+    const instance: ServerProvider = {
+      ...claudeInstance(unsupported),
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: antigravity,
+    };
+    const source: UsageLimitSourceSnapshot = {
+      ...hub("Hub", []),
+      accounts: [
+        { id: "a.json", driver: antigravity, email: "me@gmail.com", usageLimits: gemini(10) },
+        { id: "b.json", driver: antigravity, email: "me@work.example", usageLimits: gemini(70) },
+      ],
+    };
+    const resolved = resolveThreadDetailsLimits(
+      instance.instanceId,
+      null,
+      [instance],
+      [source],
+      now,
+    );
+    if (resolved?.kind !== "pool") throw new Error("expected a pool");
+    expect(
+      resolved.rows.map(({ accountLabel, window }) => [accountLabel, window.remainingPercent]),
+    ).toEqual([
+      ["me@gmail.com", 90],
+      ["me@work.example", 30],
+    ]);
+    expect(new Set(resolved.rows.map((row) => row.key)).size).toBe(2);
+  });
+});
+
+describe("resolveThreadHttpQuotas", () => {
+  it("shows only the quota accounts bound to the thread's provider instance", () => {
+    const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 } as const;
+    const source: UsageLimitSourceSnapshot = {
+      id: UsageLimitSourceId.make("quota"),
+      kind: "http",
+      label: "Quota server",
+      checkedAt,
+      accounts: [],
+      quotaAccounts: [
+        { id: "bound", label: "Work plan", providerInstanceId: instanceId, windows: [window] },
+        { id: "unbound", label: "Unbound", windows: [window] },
+        {
+          id: "other",
+          label: "Other plan",
+          providerInstanceId: ProviderInstanceId.make("other"),
+          windows: [window],
+        },
+      ],
+    };
+    expect(
+      resolveThreadHttpQuotas(instanceId, [source]).map((quota) => quota.accountLabel),
+    ).toEqual(["Work plan"]);
+    expect(resolveThreadHttpQuotas(null, [source])).toEqual([]);
   });
 });

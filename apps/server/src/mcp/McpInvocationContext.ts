@@ -26,6 +26,8 @@ const ALL_MCP_CAPABILITIES = [
   "pull-requests",
   "issues",
   "background-wait",
+  /** A bot's own thread: it may message other bots. */
+  "bot",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -236,6 +238,19 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
     scope === undefined || (scope.thread !== undefined && scope.capabilities.has("background-wait"))
   );
 };
+
+/** `McpSchema.EnabledWhen` for tools only a bot's own thread is offered, such as `message_bot`. */
+export const botThreadsOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread !== undefined && scope.capabilities.has("bot");
+};
+
+/**
+ * `botThreadsOnly`, minus threads running as a delegated subagent: Phase 1
+ * gives computers only to bots a user talks to directly, never to helpers.
+ */
+export const botOwnerThreadsOnly = (): boolean => botThreadsOnly() && hiddenFromSubagents();
 
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {

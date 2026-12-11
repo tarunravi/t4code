@@ -21,6 +21,14 @@ async function loadMetadata(screen: Screen) {
 }
 
 describe("MediaVideoPlayer", () => {
+  it("renders a poster clip without reading its source early", async () => {
+    using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
+    await using screen = await render(
+      <MediaVideoPlayer src="/asset/poster/clip.mp4" label="clip" presentation="poster" />,
+    );
+    expect(screen.getByRole("status", { name: "Loading video" }).element()).toBeTruthy();
+  });
+
   it("keeps a loaded paused video when only its URL is re-signed", async () => {
     using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
     await using screen = await render(

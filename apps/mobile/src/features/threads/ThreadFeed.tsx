@@ -171,6 +171,8 @@ import {
   Share,
   StyleSheet,
   type ColorValue,
+  type StyleProp,
+  type ViewStyle,
   useWindowDimensions,
   View,
   type ViewInstance,
@@ -277,6 +279,7 @@ import {
   isFeedbackRequestActivityGroup,
   isHandoffRequestActivityGroup,
   isSecretRequestActivityGroup,
+  isBotExchangeActivityGroup,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
   type WorkRowCopyCoordinator,
@@ -295,6 +298,17 @@ import {
   type ThreadHistoryGapSeam,
 } from "@t3tools/client-runtime/state/threads";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
+import {
+  BotInboundMessage,
+  BotMessagedLines,
+  BotThinkingRow,
+  BotWorkingMascot,
+  CompactBubbleMenu,
+  UserBubbleMenu,
+  type CompactBubbleAction,
+} from "../bots/BotChatRows";
+import { useBotChatScope } from "../bots/botChatScope";
+import { botChatAccent } from "../bots/botPresentation";
 import {
   resolveThreadFeedReflowAnchor,
   resolveThreadWorkGroupInitialScroll,
@@ -445,6 +459,7 @@ export interface ThreadFeedHistoryControls {
 }
 
 export interface ThreadFeedProps {
+  readonly botChat?: boolean;
   /** The cached messages can be out of date while the thread checks in; they dim until it is current. */
   readonly syncing?: boolean;
   readonly toolCallVisibility?: ToolCallVisibility;
@@ -544,11 +559,8 @@ function UserMessageCopyButton(props: {
   );
 }
 
-function AssistantForkButton(props: {
+function useAssistantForkAction(props: {
   readonly environmentId: EnvironmentId;
-  readonly iconColor: ColorValue;
-  readonly buttonSize: number;
-  readonly iconSize: number;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly sourceTitle: string;
 }) {
@@ -561,61 +573,82 @@ function AssistantForkButton(props: {
   const forkFromRun = useAtomCommand(threadEnvironment.forkFromRun, "fork from response");
   const selectDetail = useSelectWorkspaceDetail();
   const [busy, setBusy] = useState(false);
-  const canFork = canForkProjectedAssistantItem({
-    projectedItem: props.projectedItem,
-    capabilities: support.providerSession?.capabilities,
-  });
   const runId = props.projectedItem.item.runId;
+  const available =
+    runId !== null &&
+    canForkProjectedAssistantItem({
+      projectedItem: props.projectedItem,
+      capabilities: support.providerSession?.capabilities,
+    });
 
-  if (!canFork || runId === null) return null;
+  const fork = () => {
+    if (!available || busy) return;
+    const targetThreadId = ThreadId.make(uuidv4());
+    const stillOnSourcePage = watchShownPage();
+    setBusy(true);
+    void Haptics.selectionAsync();
+    void forkFromRun({
+      environmentId: props.environmentId,
+      input: {
+        sourceThreadId: props.projectedItem.sourceThreadId,
+        targetThreadId,
+        runId,
+        title: gt("{title} fork", { title: props.sourceTitle }),
+        creationSource: "mobile",
+      },
+    })
+      .then(async (result) => {
+        if (isAtomCommandInterrupted(result)) return;
+        if (result._tag !== "Success") {
+          Dialog.alert(
+            gt("Could not confirm fork"),
+            gt("Reconnect and check the thread list before trying again."),
+          );
+          return;
+        }
+        const targetThreadReady = await waitForThreadShell(
+          scopeThreadRef(props.environmentId, targetThreadId),
+        );
+        if (!targetThreadReady) {
+          Dialog.alert(
+            gt("Fork created"),
+            gt(
+              "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
+            ),
+          );
+          return;
+        }
+        if (!stillOnSourcePage()) return;
+        selectDetail({
+          name: "Thread",
+          params: { environmentId: props.environmentId, threadId: targetThreadId },
+        });
+      })
+      .finally(() => setBusy(false));
+  };
+
+  return { available, busy, fork };
+}
+
+function AssistantForkButton(props: {
+  readonly environmentId: EnvironmentId;
+  readonly iconColor: ColorValue;
+  readonly buttonSize: number;
+  readonly iconSize: number;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly sourceTitle: string;
+}) {
+  const gt = useGT();
+  const { available, busy, fork } = useAssistantForkAction(props);
+
+  if (!available) return null;
 
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={gt`Fork from this response`}
       disabled={busy}
-      onPress={() => {
-        const targetThreadId = ThreadId.make(uuidv4());
-        const stillOnSourcePage = watchShownPage();
-        setBusy(true);
-        void Haptics.selectionAsync();
-        void forkFromRun({
-          environmentId: props.environmentId,
-          input: {
-            sourceThreadId: props.projectedItem.sourceThreadId,
-            targetThreadId,
-            runId,
-            title: gt`${{ title: props.sourceTitle }} fork`,
-            creationSource: "mobile",
-          },
-        })
-          .then(async (result) => {
-            if (isAtomCommandInterrupted(result)) return;
-            if (result._tag !== "Success") {
-              Dialog.alert(
-                gt`Could not confirm fork`,
-                gt`Reconnect and check the thread list before trying again.`,
-              );
-              return;
-            }
-            const targetThreadReady = await waitForThreadShell(
-              scopeThreadRef(props.environmentId, targetThreadId),
-            );
-            if (!targetThreadReady) {
-              Dialog.alert(
-                gt`Fork created`,
-                gt`Its thread data did not reach this client. Reconnect and try opening it from the thread list.`,
-              );
-              return;
-            }
-            if (!stillOnSourcePage()) return;
-            selectDetail({
-              name: "Thread",
-              params: { environmentId: props.environmentId, threadId: targetThreadId },
-            });
-          })
-          .finally(() => setBusy(false));
-      }}
+      onPress={fork}
       className="h-7 w-7 items-center justify-center disabled:opacity-40"
       style={
         Platform.OS === "android"
@@ -634,6 +667,99 @@ function AssistantForkButton(props: {
         />
       )}
     </Pressable>
+  );
+}
+
+const runReplyBubbleAction = (id: string, text: string) => {
+  if (id === "copy-message") copyTextWithHaptic(text);
+  else if (id === "share-response") {
+    void Haptics.selectionAsync();
+    Share.share({ message: text }).catch((cause: unknown) =>
+      console.error("Failed to share response.", cause),
+    );
+  }
+};
+
+/** Copy/Share for a compact reply bubble, plus Fork when the provider supports it. */
+function BotReplyBubbleMenu(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem | null;
+  readonly sourceTitle: string;
+  readonly text: string;
+  readonly className: string;
+  readonly style: StyleProp<ViewStyle>;
+  readonly children: ReactNode;
+}) {
+  const gt = useGT();
+  const baseActions: CompactBubbleAction[] = [
+    { id: "copy-message", title: gt("Copy message"), image: "doc.on.doc" },
+    ...(props.text.trim().length > 0
+      ? [{ id: "share-response", title: gt("Share response"), image: "square.and.arrow.up" }]
+      : []),
+  ];
+  return props.projectedItem === null ? (
+    <CompactBubbleMenu
+      actions={baseActions}
+      accessibilityLabel={props.text}
+      accessibilityHint={gt("Long press for message actions")}
+      onAction={(id) => runReplyBubbleAction(id, props.text)}
+    >
+      <Pressable className={props.className} style={props.style}>
+        {props.children}
+      </Pressable>
+    </CompactBubbleMenu>
+  ) : (
+    <ForkReplyBubbleMenu
+      environmentId={props.environmentId}
+      projectedItem={props.projectedItem}
+      sourceTitle={props.sourceTitle}
+      text={props.text}
+      baseActions={baseActions}
+      className={props.className}
+      style={props.style}
+    >
+      {props.children}
+    </ForkReplyBubbleMenu>
+  );
+}
+
+function ForkReplyBubbleMenu(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly sourceTitle: string;
+  readonly text: string;
+  readonly baseActions: ReadonlyArray<CompactBubbleAction>;
+  readonly className: string;
+  readonly style: StyleProp<ViewStyle>;
+  readonly children: ReactNode;
+}) {
+  const gt = useGT();
+  const { available, fork } = useAssistantForkAction(props);
+  return (
+    <CompactBubbleMenu
+      actions={[
+        ...props.baseActions,
+        ...(available
+          ? [
+              {
+                id: "fork-response",
+                title: gt("Fork from this response"),
+                image: "arrow.triangle.branch",
+              },
+            ]
+          : []),
+      ]}
+      accessibilityLabel={props.text}
+      accessibilityHint={gt("Long press for message actions")}
+      onAction={(id) => {
+        if (id === "fork-response") fork();
+        else runReplyBubbleAction(id, props.text);
+      }}
+    >
+      <Pressable className={props.className} style={props.style}>
+        {props.children}
+      </Pressable>
+    </CompactBubbleMenu>
   );
 }
 
@@ -1378,6 +1504,43 @@ interface MarkdownStyleSet {
   readonly nativeTextStyle: NativeMarkdownTextStyle;
 }
 
+/** A bot chat's bubbles: the neutral bubble the bot's messages sit in, and its text styles. */
+interface BotChatRendering {
+  readonly bubbleColor: string | ColorValue;
+  readonly markdownStyles: MarkdownStyleSet;
+  readonly userAccent: {
+    readonly fill: string;
+    readonly foreground: string;
+    readonly markdownStyles: MarkdownStyleSet;
+  } | null;
+}
+
+function markdownStyleOnColor(
+  styles: MarkdownStyleSets,
+  { fill, foreground }: NonNullable<ReturnType<typeof botChatAccent>>,
+): MarkdownStyleSet {
+  const codeStyle = styles.assistant.nativeTextStyle;
+  return {
+    nativeTextStyle: {
+      ...styles.user.nativeTextStyle,
+      color: foreground,
+      strongColor: foreground,
+      mutedColor: foreground,
+      linkColor: foreground,
+      linkUnderline: true,
+      inlineCodeColor: foreground,
+      codeColor: themeColorWithContrast(codeStyle.codeColor, codeStyle.codeBlockBackgroundColor),
+      codeBackgroundColor: codeStyle.codeBackgroundColor,
+      codeBlockBackgroundColor: codeStyle.codeBlockBackgroundColor,
+      tableHeaderBackgroundColor: fill,
+      fileTextColor: foreground,
+      quoteMarkerColor: foreground,
+      dividerColor: foreground,
+      contextChipBorderColor: foreground,
+    },
+  };
+}
+
 const ARTIFACT_TEMPLATE_SYMBOL_BY_KIND: Record<
   CodexArtifactTemplate["artifactKind"],
   AppSymbolName
@@ -1765,13 +1928,13 @@ function AgentMessageFoldHeader(props: {
   readonly summary: string;
   readonly expanded: boolean;
   readonly onToggle: () => void;
-  readonly iconSubtleColor: ColorValue;
 }) {
   const senderShell = useQuietThreadShell(
     props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
   );
   const gt = useGT();
-  const label = senderShell?.title.trim() || props.senderTitle?.trim() || gt`Agent`;
+  const chevronColor = useUniwindTheme()["--color-user-bubble-foreground-muted"];
+  const label = senderShell?.title.trim() || props.senderTitle?.trim() || gt("Agent");
   return (
     <Pressable
       accessibilityRole="button"
@@ -1780,8 +1943,7 @@ function AgentMessageFoldHeader(props: {
         props.expanded ? gt`Double tap to hide the message.` : gt`Double tap to show the message.`
       }
       accessibilityState={{ expanded: props.expanded }}
-      hitSlop={4}
-      className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
+      className="min-h-11 flex-row items-center gap-1.5 px-3.5 py-2"
       onPress={() => {
         void Haptics.selectionAsync();
         props.onToggle();
@@ -1791,7 +1953,7 @@ function AgentMessageFoldHeader(props: {
         name="bubble.left.and.bubble.right"
         size={14}
         weight="medium"
-        tintColorClassName="accent-user-bubble-foreground-muted"
+        tintColor={chevronColor}
         type="monochrome"
       />
       <Text
@@ -1807,7 +1969,7 @@ function AgentMessageFoldHeader(props: {
         expanded={props.expanded}
         collapsedDirection="down"
         size={11}
-        tintColor={props.iconSubtleColor}
+        tintColor={chevronColor}
       />
     </Pressable>
   );
@@ -1825,7 +1987,7 @@ function OpenSenderThreadButton(props: {
   return (
     <Pressable
       accessibilityRole="link"
-      hitSlop={6}
+      className="min-h-11 justify-center"
       onPress={() =>
         openLinkedThread({
           environmentId: String(props.environmentId),
@@ -1846,7 +2008,7 @@ function ThreadAutomationMessageRow(props: {
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
-  readonly timestampLabel: string;
+  readonly timestampLabel: string | null;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly bubbleColor: ColorValue;
@@ -1862,6 +2024,7 @@ function ThreadAutomationMessageRow(props: {
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  const chevronColor = useUniwindTheme()["--color-user-bubble-foreground-muted"];
   const tasks = useEnvironmentQuery(
     props.scheduledTaskId
       ? serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} })
@@ -1887,8 +2050,7 @@ function ThreadAutomationMessageRow(props: {
             props.expanded ? gt`Double tap to hide the prompt.` : gt`Double tap to show the prompt.`
           }
           accessibilityState={{ expanded: props.expanded }}
-          hitSlop={4}
-          className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
+          className="min-h-11 flex-row items-center gap-1.5 px-3.5 py-2"
           onPress={() => {
             void Haptics.selectionAsync();
             props.onToggle();
@@ -1898,7 +2060,7 @@ function ThreadAutomationMessageRow(props: {
             name="calendar.badge.clock"
             size={14}
             weight="medium"
-            tintColorClassName="accent-user-bubble-foreground-muted"
+            tintColor={chevronColor}
             type="monochrome"
           />
           <Text className="font-t3-medium text-sm text-user-bubble-foreground-muted">
@@ -1911,7 +2073,7 @@ function ThreadAutomationMessageRow(props: {
             expanded={props.expanded}
             collapsedDirection="down"
             size={11}
-            tintColor={props.iconSubtleColor}
+            tintColor={chevronColor}
           />
         </Pressable>
         {props.expanded ? (
@@ -1932,12 +2094,12 @@ function ThreadAutomationMessageRow(props: {
           </View>
         ) : null}
       </View>
-      {props.expanded ? (
+      {props.expanded && (props.scheduledTaskId || props.timestampLabel !== null) ? (
         <View className="mt-1 flex-row items-center justify-end gap-2 pr-0.5">
           {props.scheduledTaskId ? (
             <Pressable
               accessibilityRole="link"
-              hitSlop={6}
+              className="min-h-11 justify-center"
               onPress={() => openSettings(navigation, "SettingsScheduledTasks")}
             >
               <Text className="font-t3-medium text-xs text-foreground-secondary">
@@ -1945,15 +2107,19 @@ function ThreadAutomationMessageRow(props: {
               </Text>
             </Pressable>
           ) : null}
-          <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
-            {props.timestampLabel}
-          </Text>
-          <UserMessageCopyButton
-            text={props.text}
-            onBeforeCopy={props.onCancelPendingWorkRowCopy}
-            onCopy={undefined}
-            tintColor={props.iconSubtleColor}
-          />
+          {props.timestampLabel !== null ? (
+            <>
+              <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+                {props.timestampLabel}
+              </Text>
+              <UserMessageCopyButton
+                text={props.text}
+                onBeforeCopy={props.onCancelPendingWorkRowCopy}
+                onCopy={undefined}
+                tintColor={props.iconSubtleColor}
+              />
+            </>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -2145,6 +2311,8 @@ function renderFeedEntry(
     readonly screenColor: string;
     readonly userBubbleColor: string | import("react-native").ColorValue;
     readonly markdownStyles: MarkdownStyleSets;
+    /** Set in a bot chat, which draws messages as a texting conversation. */
+    readonly botChat: BotChatRendering | null;
     readonly reviewCommentColors: ReviewCommentColors;
     readonly reviewCommentBubbleWidth: number;
     readonly themeAppearance: "light" | "dark";
@@ -2233,6 +2401,11 @@ function renderFeedEntry(
   }
 
   if (entry.type === "thinking") {
+    if (props.botChat !== null) {
+      return (
+        <BotThinkingRow label={entry.label} minHeight={props.workRowSizing.estimatedRowHeight} />
+      );
+    }
     return (
       <ThreadThinkingRow
         rowSizing={props.workRowSizing}
@@ -2421,7 +2594,12 @@ function renderFeedEntry(
     const isUser = message.role === "user";
     const presentation = resolveUserMessagePresentation(message);
     const renderedText = presentation.text;
-    const styles = isUser ? markdownStyles.user : markdownStyles.assistant;
+    const userAccent =
+      isUser && presentation.attribution === null ? props.botChat?.userAccent : null;
+    const messageBubbleColor = userAccent?.fill ?? userBubbleColor;
+    const styles = isUser
+      ? (userAccent?.markdownStyles ?? markdownStyles.user)
+      : markdownStyles.assistant;
     const attachments = message.attachments ?? [];
     const hasReviewCommentContext = presentation.text.includes("<review_comment");
     // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
@@ -2481,7 +2659,9 @@ function renderFeedEntry(
           text={presentation.text}
           context={message.context}
           scheduledTaskId={presentation.scheduledTaskId}
-          timestampLabel={props.formatMessageTime(message.createdAt)}
+          timestampLabel={
+            props.botChat === null ? props.formatMessageTime(message.createdAt) : null
+          }
           expanded={props.expandedWorkRows[rowId] ?? false}
           onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
           bubbleColor={userBubbleColor}
@@ -2515,6 +2695,24 @@ function renderFeedEntry(
             message.projectedItem?.item.status === "pending",
             props.m,
           );
+      const showPendingStatus =
+        entry.pendingMessage !== undefined &&
+        !entry.acknowledged &&
+        entry.id !== props.pendingFoldMessageId;
+      const editablePendingMessage =
+        props.onEditPendingMessage !== null &&
+        !entry.acknowledged &&
+        !entry.pendingMessage?.creation &&
+        entry.pendingMessage?.messageId !== props.dispatchingMessageId
+          ? entry.pendingMessage
+          : undefined;
+      const showSenderLink = foldRowId !== null && senderRef !== null;
+      const showMessageMeta =
+        props.botChat === null ||
+        showPendingStatus ||
+        editablePendingMessage ||
+        intentBadge ||
+        showSenderLink;
       const referenceIds = new Set(
         collectComposerContextReferences(message.text).map((reference) => reference.contextId),
       );
@@ -2552,7 +2750,7 @@ function renderFeedEntry(
         (foldRowId !== null ||
           presentation.text.trim().length > 0 ||
           visibleAttachments.length + pendingBubbleAttachments.length > 0);
-      return (
+      const userRow = (
         <Animated.View
           // A prompt sits close to its own response; the answer's margin separates turns.
           className={cn("items-end", props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2")}
@@ -2612,10 +2810,23 @@ function renderFeedEntry(
             </View>
           ) : null}
           {hasBubble ? (
-            <View
+            <UserBubbleMenu
+              enabled={props.botChat !== null && presentation.text.trim().length > 0}
+              text={presentation.text}
+              contextCopy={
+                message.context && presentation.attribution !== "guest"
+                  ? () => {
+                      void writeComposerContextClipboard(message.text, {
+                        version: 1,
+                        source: { environmentId: props.environmentId, messageId: message.id },
+                        records: message.context!.records,
+                      });
+                    }
+                  : undefined
+              }
               className="min-w-0 rounded-[20px]"
               style={{
-                backgroundColor: userBubbleColor,
+                backgroundColor: messageBubbleColor,
                 maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
                 ...(!bubbleBodyVisible
                   ? null
@@ -2640,7 +2851,6 @@ function renderFeedEntry(
                   ).trim()}
                   expanded={foldExpanded}
                   onToggle={() => props.onToggleWorkRow(foldRowId, entry.id)}
-                  iconSubtleColor={iconSubtleColor}
                 />
               ) : null}
               {bubbleBodyVisible ? (
@@ -2726,7 +2936,8 @@ function renderFeedEntry(
                         onToggle={() =>
                           props.onToggleUserMessage(`message:${message.id}`, entry.id)
                         }
-                        bubbleColor={userBubbleColor}
+                        bubbleColor={messageBubbleColor}
+                        foreground={userAccent?.foreground}
                       >
                         <UserMessageContent
                           text={renderedText}
@@ -2744,11 +2955,11 @@ function renderFeedEntry(
                   ) : null}
                 </View>
               ) : null}
-            </View>
+            </UserBubbleMenu>
           ) : null}
-          {bubbleBodyVisible ? (
+          {bubbleBodyVisible && showMessageMeta ? (
             <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">
-              {foldRowId !== null && senderRef ? (
+              {showSenderLink ? (
                 <OpenSenderThreadButton
                   environmentId={senderRef.environmentId}
                   senderThreadId={senderRef.threadId}
@@ -2767,7 +2978,7 @@ function renderFeedEntry(
                   </Text>
                 </View>
               ) : null}
-              {intentBadge ? (
+              {intentBadge && (showPendingStatus || props.botChat === null) ? (
                 <Text
                   accessible={false}
                   accessibilityElementsHidden
@@ -2777,33 +2988,24 @@ function renderFeedEntry(
                   ·
                 </Text>
               ) : null}
-              <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
-                {entry.pendingMessage &&
-                !entry.acknowledged &&
-                entry.id !== props.pendingFoldMessageId
-                  ? m(msg({ context: "message not yet sent" })`Pending`)
-                  : props.formatMessageTime(message.createdAt)}
-              </Text>
-              {props.onEditPendingMessage !== null &&
-              entry.pendingMessage &&
-              !entry.acknowledged &&
-              !entry.pendingMessage.creation &&
-              entry.pendingMessage.messageId !== props.dispatchingMessageId ? (
+              {showPendingStatus || props.botChat === null ? (
+                <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+                  {showPendingStatus
+                    ? m(msg("Pending", { $context: "message not yet sent" }))
+                    : props.formatMessageTime(message.createdAt)}
+                </Text>
+              ) : null}
+              {editablePendingMessage ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={m(msg("Edit pending message"))}
-                  hitSlop={8}
-                  className="size-7 items-center justify-center"
-                  onPress={() => {
-                    if (entry.pendingMessage && props.onEditPendingMessage) {
-                      props.onEditPendingMessage(entry.pendingMessage);
-                    }
-                  }}
+                  className="size-11 items-center justify-center"
+                  onPress={() => props.onEditPendingMessage?.(editablePendingMessage)}
                 >
                   <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
                 </Pressable>
               ) : null}
-              {presentation.text.trim().length > 0 ? (
+              {props.botChat === null && presentation.text.trim().length > 0 ? (
                 <UserMessageCopyButton
                   text={presentation.text}
                   onBeforeCopy={props.onCancelPendingWorkRowCopy}
@@ -2824,6 +3026,45 @@ function renderFeedEntry(
           ) : null}
         </Animated.View>
       );
+      if (props.botChat === null || foldRowId === null || message.linkedSender) return userRow;
+      // Another bot's message, credited to it on the bot's side; any other agent keeps the fold.
+      return (
+        <BotInboundMessage
+          environmentId={props.environmentId}
+          senderThreadId={message.senderThreadId}
+          fallback={userRow}
+          bubbleColor={props.botChat.bubbleColor}
+          bubbleMaxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
+          fullWidth={
+            hasWideBlock || hasReviewCommentContext || visibleAttachments.some(isImageAttachment)
+          }
+          menuText={presentation.text}
+        >
+          <MessageAttachmentList
+            attachments={visibleAttachments}
+            environmentId={props.environmentId}
+            onPressPreview={props.onPressPreview}
+            onPlaybackStart={props.onPlaybackStart}
+          />
+          {renderedText.trim().length > 0 ? (
+            <MarkdownImageAvailableWidthContext
+              value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
+            >
+              <UserMessageContent
+                text={renderedText}
+                environmentId={props.environmentId}
+                context={message.context}
+                markdownStyles={props.botChat.markdownStyles}
+                reviewCommentColors={props.reviewCommentColors}
+                skills={props.skills}
+                linkHandlers={props.markdownLinkHandlers}
+                renderImage={props.renderMarkdownImage}
+                onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+              />
+            </MarkdownImageAvailableWidthContext>
+          ) : null}
+        </BotInboundMessage>
+      );
     }
 
     if (renderedText.trim().length === 0 && attachments.length === 0) {
@@ -2831,6 +3072,54 @@ function renderFeedEntry(
     }
 
     const readAloudId = `${props.environmentId}:${props.threadId}:${message.id}`;
+    if (props.botChat !== null) {
+      const bubbleMaxWidth = props.duoColumns ? "85%" : props.userBubbleMaxWidth;
+      return (
+        <Animated.View
+          className="mb-2 items-start"
+          {...(isFreshTimestamp(message.createdAt) ? { entering: FadeIn.duration(220) } : {})}
+        >
+          <BotReplyBubbleMenu
+            environmentId={props.environmentId}
+            projectedItem={message.projectedItem ?? null}
+            sourceTitle={props.threadTitle}
+            text={renderedText}
+            className="min-w-0 gap-2 rounded-[20px] px-3.5 py-2.5"
+            style={{
+              backgroundColor: props.botChat.bubbleColor,
+              maxWidth: bubbleMaxWidth,
+              ...(hasWideBlock ? { width: bubbleMaxWidth } : null),
+            }}
+          >
+            {renderedText.trim().length > 0 ? (
+              <MarkdownImageAvailableWidthContext
+                value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
+              >
+                <AssistantMarkdownContent
+                  markdown={renderedText}
+                  environmentId={props.environmentId}
+                  citationSource={{ threadId: props.threadId, messageId: message.id }}
+                  onCiteAssistantText={props.onCiteAssistantText}
+                  markdownStyles={props.botChat.markdownStyles}
+                  linkHandlers={props.markdownLinkHandlers}
+                  reply={message.projectedItem}
+                  onUseArtifactTemplate={props.onUseArtifactTemplate}
+                  renderImage={props.renderMarkdownImage}
+                  skills={props.skills}
+                />
+              </MarkdownImageAvailableWidthContext>
+            ) : null}
+            <MessageAttachmentList
+              attachments={attachments}
+              environmentId={props.environmentId}
+              onPressPreview={props.onPressPreview}
+              onPlaybackStart={props.onPlaybackStart}
+            />
+          </BotReplyBubbleMenu>
+        </Animated.View>
+      );
+    }
+
     const enterAnimated = isFreshTimestamp(message.createdAt);
     return (
       <Animated.View
@@ -2905,6 +3194,10 @@ function renderFeedEntry(
         ) : null}
       </Animated.View>
     );
+  }
+
+  if (props.botChat !== null && isBotExchangeActivityGroup(entry)) {
+    return <BotMessagedLines activities={entry.activities} />;
   }
 
   return (
@@ -3199,6 +3492,7 @@ function useThreadFeedPresentation(
         toolCallVisibility: props.toolCallVisibility ?? "showAll",
         revealedMessageId,
         windowsHost: props.windowsHost ?? false,
+        botChat: props.botChat === true,
       },
       messages,
       locale,
@@ -3516,6 +3810,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const screenColor = theme["--color-screen"];
   const userBubbleColor = theme["--color-user-bubble"];
+  const botChatScope = useBotChatScope();
+  // In a bot chat the user's bubbles take the bot's colour and the bot answers in the neutral one.
+  const botAccent =
+    props.botChat === true && botChatScope?.bot ? botChatAccent(botChatScope.bot) : null;
   const openSkillInstructions = (path: string) => {
     void Haptics.selectionAsync();
     navigation.navigate("ThreadFile", {
@@ -4016,6 +4314,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     ) : null;
   };
   const markdownStyles = useMarkdownStyles();
+  const botChatRendering: BotChatRendering | null =
+    props.botChat === true
+      ? {
+          bubbleColor: userBubbleColor,
+          markdownStyles: markdownStyles.user,
+          userAccent: botAccent && {
+            ...botAccent,
+            markdownStyles: markdownStyleOnColor(markdownStyles, botAccent),
+          },
+        }
+      : null;
   const renderReasoning = (text: string, sourceId?: MessageId) => (
     <AssistantMarkdownContent
       markdown={text}
@@ -4064,6 +4373,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     workRowSizing,
     iconSubtleColor,
     markdownStyles,
+    botChatRendering,
     reviewCommentColors,
     themeAppearance,
     userBubbleColor,
@@ -4140,15 +4450,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
   }
   const [appendPendingTurn] = useState(createPendingTurnAppender);
-  const presentedFeed = appendGuestPendingMessages(
+  const feedWithPending = appendGuestPendingMessages(
     appendPendingTurn(
       useThreadFeedPresentation(props, expandedTurnIds, expandedWorkGroups, revealedMessageId),
-      { zen: props.toolCallVisibility === "zen" },
+      { zen: props.botChat === true || props.toolCallVisibility === "zen" },
       m,
     ),
     guestShare,
     m,
   );
+  const botHasBackgroundLine =
+    props.botChat === true && props.statusLines?.some((line) => line.key === "background");
+  const presentedFeed = botHasBackgroundLine
+    ? feedWithPending.filter((entry) => entry.type !== "thinking")
+    : feedWithPending;
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
@@ -4759,6 +5074,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         if (entry.activities[0]?.projectedItem.item.type === "subagent") {
           return undefined;
         }
+        if (props.botChat === true && isBotExchangeActivityGroup(entry)) {
+          return undefined;
+        }
         if (isContextCompactionActivityGroup(entry) || isContextHandoffActivityGroup(entry)) {
           return undefined;
         }
@@ -4870,7 +5188,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       >
         <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
           {gapControls(info.item.id)}
-          {info.item.type === "message" &&
+          {!props.botChat &&
+          info.item.type === "message" &&
           info.item.message.projectedItem?.item.type === "user_message" &&
           info.item.message.projectedItem.item.freshContext ? (
             <ThreadContextDivider
@@ -4879,7 +5198,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               iconColor={iconSubtleColor}
             />
           ) : null}
-          {info.item.type === "message" &&
+          {!props.botChat &&
+          info.item.type === "message" &&
           !isCompactionCommandFeedEntry(info.item) &&
           info.item.message.projectedItem?.item.type === "user_message" &&
           info.item.message.projectedItem.item.modelSwitch ? (
@@ -4930,6 +5250,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             screenColor,
             userBubbleColor,
             markdownStyles,
+            botChat: botChatRendering,
             reviewCommentColors,
             reviewCommentBubbleWidth,
             themeAppearance,
@@ -5121,7 +5442,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                     />
                   ) : null}
                   {props.statusLines?.map((line) => (
-                    <ThreadStatusLine key={line.key} line={line} iconColor={iconSubtleColor} />
+                    <ThreadStatusLine
+                      key={line.key}
+                      line={line}
+                      iconColor={iconSubtleColor}
+                      iconNode={
+                        botHasBackgroundLine && line.key === "background" ? (
+                          <BotWorkingMascot />
+                        ) : null
+                      }
+                    />
                   ))}
                   {props.footer}
                 </>
