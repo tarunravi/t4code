@@ -1,3 +1,4 @@
+import { TemporaryComputer } from "./TemporaryComputer";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -2104,6 +2105,14 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      {props.canOperateThread &&
+                      props.selectedThreadDetailRef &&
+                      !props.draftMode ? (
+                        <TemporaryComputer
+                          key={selectedThreadKey}
+                          threadRef={props.selectedThreadDetailRef}
+                        />
+                      ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}
