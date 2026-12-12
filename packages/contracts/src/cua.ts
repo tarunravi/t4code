@@ -122,3 +122,46 @@ export class BrowserTabsError extends Schema.TaggedError<BrowserTabsError>()("Br
     return "Chrome DevTools MCP did not install.";
   }
 }
+
+export const GuestAction = Schema.Struct({
+  action: Schema.Literals(["look", "click", "type", "key"]),
+  x: Schema.optionalKey(Schema.Int),
+  y: Schema.optionalKey(Schema.Int),
+  text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
+});
+export type GuestAction = typeof GuestAction.Type;
+
+export const TemporaryComputerInput = Schema.Struct({
+  threadId: ThreadId,
+  controller: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  operation: Schema.Literals([
+    "status",
+    "deny",
+    "approve",
+    "watch",
+    "take",
+    "release",
+    "input",
+    "stop",
+    "delete",
+  ]),
+  generation: Schema.optionalKey(Schema.String),
+  input: Schema.optionalKey(GuestAction),
+});
+export type TemporaryComputerInput = typeof TemporaryComputerInput.Type;
+export const TemporaryComputerState = Schema.Struct({
+  power: Schema.Literals([
+    "off",
+    "requested",
+    "ready",
+    "running",
+    "stopped",
+    "deleting",
+    "unknown",
+  ]),
+  generation: Schema.optionalKey(Schema.String),
+  control: Schema.Literals(["agent", "mine", "other"]),
+  error: Schema.optionalKey(Schema.String),
+  frame: Schema.optionalKey(CuaWindowPreviewFrame),
+});
+export type TemporaryComputerState = typeof TemporaryComputerState.Type;

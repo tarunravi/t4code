@@ -400,6 +400,8 @@ import {
   CuaHostStatus,
   CuaApplication,
   CuaApplicationsError,
+  TemporaryComputerInput,
+  TemporaryComputerState,
   CuaWindowPreviewState,
   CuaWindowPreviewSubscribeInput,
 } from "./cua.ts";
@@ -629,6 +631,7 @@ export const WS_METHODS = {
   deviceClose: "device.close",
   deviceShutdown: "device.shutdown",
   deviceDetail: "device.detail",
+  temporaryComputer: "cua.temporaryComputer",
   deviceAction: "device.action",
 
   serverProbe: "server.probe",
@@ -2324,6 +2327,12 @@ const WsDeviceDetailRpc = Rpc.make(WS_METHODS.deviceDetail, {
   error: Schema.Union([DeviceError, EnvironmentAuthorizationError]),
 });
 
+const WsTemporaryComputerRpc = Rpc.make(WS_METHODS.temporaryComputer, {
+  payload: TemporaryComputerInput,
+  success: TemporaryComputerState,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsDeviceActionRpc = Rpc.make(WS_METHODS.deviceAction, {
   payload: DeviceActionInput,
   success: DeviceDetail,
@@ -2983,6 +2992,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceCloseRpc,
   WsDeviceShutdownRpc,
   WsDeviceDetailRpc,
+  WsTemporaryComputerRpc,
   WsDeviceActionRpc,
   WsSubscribeDeviceStateRpc,
   WsSubscribeCuaWindowPreviewRpc,

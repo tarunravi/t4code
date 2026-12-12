@@ -35,6 +35,8 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { GuestAction } from "@t3tools/contracts";
+import { computers } from "../cua/TemporaryComputers.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
@@ -100,6 +102,7 @@ import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
 import {
+  TemporaryComputerTool,
   PreviewSnapshotTool,
   PreviewSnapshotToolkit,
   PreviewStandardToolkit,
@@ -753,6 +756,94 @@ const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
   }).pipe(Effect.as(result));
 });
 
+const decodeGuestAction = Schema.decodeUnknownEffect(GuestAction);
+const registerGuest = Effect.fn("McpHttpServer.registerGuest")(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const sessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  yield* registerImageTool(
+    TemporaryComputerTool,
+    (payload) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.requireThreadScope(
+          yield* McpInvocationContext.McpInvocationContext,
+          "temporary_computer",
+        );
+        const input = yield* decodeGuestAction(payload);
+        const id = scope.thread.threadId;
+        const guests = computers(config.stateDir);
+        if (!guests.enabled(id)) {
+          const key = "temporary-computer";
+          const reply = yield* McpClientInput.answered(key);
+          const answer =
+            reply === undefined
+              ? yield* McpClientInput.askApproval({
+                  key,
+                  state: id,
+                  message:
+                    "Allow this thread to use a temporary offline Linux computer on this environment? It can read the desktop and send input until you take control. Files stay on its disk until deletion.",
+                })
+              : reply.state === id
+                ? reply.answer
+                : "declined";
+          if (answer === "accepted") {
+            const shell = yield* threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null));
+            if (!shell || shell.deletedAt !== null)
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Thread unavailable.",
+              });
+            const flags = Option.isSome(settings)
+              ? yield* settings.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+              : null;
+            const session = Option.isSome(sessions) ? yield* sessions.value.read(id) : undefined;
+            const host =
+              !flags ||
+              flags.enableCua ||
+              flags.enableAgentBrowserTabs ||
+              !!session?.cuaDriver ||
+              !!session?.browserTabs;
+            const approved = yield* Effect.promise(() =>
+              guests.user({ threadId: id, operation: "approve", controller: "approval" }, host),
+            );
+            if (approved.error)
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: approved.error,
+              });
+          } else if (answer !== "unavailable") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Temporary computer not approved. Do not use the host.",
+            });
+          }
+        }
+        const frame = yield* Effect.tryPromise({
+          try: (signal) => guests.perform(id, input, signal),
+          catch: (cause) =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: cause instanceof Error ? cause.message : "Computer unavailable",
+            }),
+        });
+        return {
+          encodedResult: {
+            screenshot: {
+              mimeType: frame.mimeType,
+              width: frame.width,
+              height: frame.height,
+              data: frame.dataBase64,
+            },
+          },
+        };
+      }),
+    (effect) => effect,
+    "temporary_computer",
+    (error) => (error instanceof Error ? error.message : "Invalid desktop action."),
+  );
+});
+
 const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot")(function* () {
   const server = yield* McpServer.McpServer;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
@@ -1312,6 +1403,7 @@ const withToolAnalytics =
 
 const SCREENSHOT_TOOLS: ReadonlySet<string> = new Set([
   "preview_snapshot",
+  "temporary_computer",
   "device_screenshot",
   "html_preview",
 ]);
@@ -1565,6 +1657,7 @@ const layerPreviewSnapshotRegistration = imageToolRegistration(
 );
 
 export const layerPreviewToolkit = Layer.mergeAll(
+  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(registerGuest())))),
   layerPreviewStandardToolkitRegistration,
   layerPreviewSnapshotRegistration,
 );

@@ -66,6 +66,8 @@ import {
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { computers } from "../cua/TemporaryComputers.ts";
+import * as ServerConfig from "../config.ts";
 import * as CuaDriver from "../cua/CuaDriver.ts";
 import * as BrowserTabs from "../mcp/BrowserTabs.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
@@ -555,12 +557,15 @@ export const layerWithOptions = (
         // Codex's own config does.
         const userServer = (name: string) =>
           config.tools?.servers.some((server) => server.name === name) === true;
+        const server = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+        const guest =
+          Option.isSome(server) && computers(server.value.stateDir).enabled(config.threadId);
         const cua =
-          Option.isSome(cuaDriver) && !userServer(CUA_MCP_SERVER_NAME)
+          !guest && Option.isSome(cuaDriver) && !userServer(CUA_MCP_SERVER_NAME)
             ? yield* cuaDriver.value.acquire
             : Option.none();
         const tabs =
-          Option.isSome(browserTabs) && !userServer(BROWSER_TABS_MCP_SERVER_NAME)
+          !guest && Option.isSome(browserTabs) && !userServer(BROWSER_TABS_MCP_SERVER_NAME)
             ? yield* browserTabs.value.server
             : Option.none<BrowserTabs.BrowserTabsMcpServer>();
         const { cuaDriver: _cua, browserTabs: _tabs, ...rest } = config;

@@ -265,6 +265,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.deviceClose]: AuthOrchestrationOperateScope,
   [WS_METHODS.deviceShutdown]: AuthOrchestrationOperateScope,
   [WS_METHODS.deviceDetail]: AuthOrchestrationReadScope,
+  [WS_METHODS.temporaryComputer]: AuthOrchestrationOperateScope,
   [WS_METHODS.deviceAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.subscribeDeviceState]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeCuaWindowPreview]: AuthOrchestrationReadScope,

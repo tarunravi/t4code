@@ -251,6 +251,8 @@ import * as DeviceService from "./device/DeviceService.ts";
 import * as CuaDriver from "./cua/CuaDriver.ts";
 import * as CuaApplications from "./cua/CuaApplications.ts";
 import * as BrowserTabs from "./mcp/BrowserTabs.ts";
+import { computers } from "./cua/TemporaryComputers.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as CuaWindowPreview from "./cua/CuaWindowPreview.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
@@ -4411,6 +4413,34 @@ export const layerWsRpc = (
         [WS_METHODS.deviceClose]: (input) => deviceService.close(input),
         [WS_METHODS.deviceShutdown]: (input) => deviceService.shutdown(input),
         [WS_METHODS.deviceDetail]: (input) => deviceService.detail(input),
+        [WS_METHODS.temporaryComputer]: Effect.fn("TemporaryComputers.user")(function* (input) {
+          const shell = yield* threadManagement
+            .getThreadShell(input.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (!shell || shell.deletedAt !== null)
+            return {
+              power: "off" as const,
+              control: "agent" as const,
+              error: "Thread unavailable.",
+            };
+          let host = false;
+          if (input.operation === "approve") {
+            const settings = yield* serverSettings.getSettings.pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            const sessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
+            const attached = Option.isSome(sessions)
+              ? yield* sessions.value.read(input.threadId)
+              : undefined;
+            host =
+              !settings ||
+              settings.enableCua ||
+              settings.enableAgentBrowserTabs ||
+              !!attached?.cuaDriver ||
+              !!attached?.browserTabs;
+          }
+          return yield* Effect.promise(() => computers(config.stateDir).user(input, host));
+        }),
         [WS_METHODS.deviceAction]: (input) => deviceService.action(input),
         [WS_METHODS.subscribeDeviceState]: (_input) => DeviceService.stateStream(deviceService),
         [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),

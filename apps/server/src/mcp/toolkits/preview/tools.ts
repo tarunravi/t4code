@@ -1,4 +1,5 @@
 import {
+  GuestAction,
   BrowserNavigationTarget,
   OrchestratorMcpFailure,
   ToolActivityIcon,
@@ -77,7 +78,7 @@ const EnvironmentPortTarget = BrowserNavigationTarget.members[1];
 const PreviewOpenTool = browserTool(
   Tool.make("preview_open", {
     description:
-      "Open a preview tab in this thread and show it. For a dev server, pass `target` instead of `url`. `open=false` keeps it in the background. Reuses your current tab unless `tabId` or `reuseExistingTab=false` says otherwise. Parallel subagents in one session must each use `reuseExistingTab=false`, then their own returned `tabId`.",
+      "Open browser preview. Use target for dev servers, url for sites. Parallel subagents in one session must set reuseExistingTab=false and use their own tabId.",
     parameters: PreviewAutomationOpenInput.mapFields(
       (fields) => ({ ...fields, target: Schema.optional(EnvironmentPortTarget) }),
       { unsafePreserveChecks: true },
@@ -145,7 +146,7 @@ const PreviewSetAppearanceTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Use it only when the current request asks for browser work, including checking an edit in the browser. Never use it unasked to verify your own edit, or to repeat a snapshot from an earlier turn. Works on a tab the user is driving. Returns page state, elements, diagnostics, and screenshot size. Target one element with `locator='aria-ref=<ref>'` from `accessibilityTree`, even in frames. Refs die on navigation, a new snapshot, or handoff. Text caps near 20 KB; on your own or an unclaimed tab, `preview_evaluate` reads more. To show a screenshot when asked: `save=true`, then embed ![alt](screenshotPath).",
+      "Only for browser work requested this turn. Never repeat prior-turn snapshots or check edits unasked. Reads even user-driven tabs. Returns state, elements, diagnostics and screenshot size. Use accessibilityTree locator='aria-ref=<ref>' even in frames. Refs expire on navigation, snapshot or handoff. Text limit ~20 KB. Read more via preview_evaluate on owned or unclaimed tabs. For requested screenshots set save=true and embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
       includeImage: Schema.optional(
@@ -168,7 +169,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
 const PreviewActTool = browserTool(
   Tool.make("preview_act", {
     description:
-      "Act on the chosen tab. Target with `locator='aria-ref=<ref>'` from `preview_snapshot`; `x` and `y` go together. `timeoutMs` defaults to 15000. click: `button`, `clickCount` 1 to 3. type: literal `text`, `clear=true` replaces it. hover: shows menus or tooltips. select: `values` in one native <select>, by value or label; for a custom dropdown, click it open, then click the option. drag: `source` onto `target`. upload: absolute `paths` answer the file picker `preview_status` reports, [] cancels it, or a `locator` sets an <input type=file>. press: one `key`, such as 'Enter', with `modifiers`, to the focused element; click a field first to focus it. scroll: the tab, or one container with a locator; positive `deltaY` scrolls down, positive `deltaX` right.",
+      "Act with locator='aria-ref=<ref>' from preview_snapshot or paired x,y. Default timeoutMs 15000. Click with button and clickCount 1-3. Type literal text, clear=true to replace. Hover reveals menus/tooltips. Select native <select> values by value or label. For custom menus click then click option. Drag source onto target. Upload absolute paths to preview_status file picker ([] cancels) or use locator for <input type=file>. Press one key with modifiers after clicking to focus. Scroll tab or located container (+deltaY down, +deltaX right).",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
       Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...presentationFields }),
@@ -264,3 +265,12 @@ export const PreviewStandardToolkit = Toolkit.make(
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);
+
+export const TemporaryComputerTool = Tool.make("temporary_computer", {
+  description:
+    "Request or use this thread's offline Linux desktop. Start with look. Never use the host. Click screenshot pixels x,y. Type literal text or send key via text (Return, ctrl+l). Returns PNG. Takeover pauses calls until handback and drops stale input. On denial, wait.",
+  parameters: GuestAction,
+})
+  .annotate(Tool.Title, "Use temporary computer")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
