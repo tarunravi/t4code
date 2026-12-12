@@ -299,7 +299,9 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import {
+  BotDeliveryLine,
   BotInboundMessage,
+  useBotDeliveryRows,
   BotMessagedLines,
   BotThinkingRow,
   BotWorkingMascot,
@@ -593,7 +595,7 @@ function useAssistantForkAction(props: {
         sourceThreadId: props.projectedItem.sourceThreadId,
         targetThreadId,
         runId,
-        title: gt("{title} fork", { title: props.sourceTitle }),
+        title: gt`${{ title: props.sourceTitle }} fork`,
         creationSource: "mobile",
       },
     })
@@ -601,8 +603,8 @@ function useAssistantForkAction(props: {
         if (isAtomCommandInterrupted(result)) return;
         if (result._tag !== "Success") {
           Dialog.alert(
-            gt("Could not confirm fork"),
-            gt("Reconnect and check the thread list before trying again."),
+            gt`Could not confirm fork`,
+            gt`Reconnect and check the thread list before trying again.`,
           );
           return;
         }
@@ -611,10 +613,8 @@ function useAssistantForkAction(props: {
         );
         if (!targetThreadReady) {
           Dialog.alert(
-            gt("Fork created"),
-            gt(
-              "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
-            ),
+            gt`Fork created`,
+            gt`Its thread data did not reach this client. Reconnect and try opening it from the thread list.`,
           );
           return;
         }
@@ -692,16 +692,16 @@ function BotReplyBubbleMenu(props: {
 }) {
   const gt = useGT();
   const baseActions: CompactBubbleAction[] = [
-    { id: "copy-message", title: gt("Copy message"), image: "doc.on.doc" },
+    { id: "copy-message", title: gt`Copy message`, image: "doc.on.doc" },
     ...(props.text.trim().length > 0
-      ? [{ id: "share-response", title: gt("Share response"), image: "square.and.arrow.up" }]
+      ? [{ id: "share-response", title: gt`Share response`, image: "square.and.arrow.up" }]
       : []),
   ];
   return props.projectedItem === null ? (
     <CompactBubbleMenu
       actions={baseActions}
       accessibilityLabel={props.text}
-      accessibilityHint={gt("Long press for message actions")}
+      accessibilityHint={gt`Long press for message actions`}
       onAction={(id) => runReplyBubbleAction(id, props.text)}
     >
       <Pressable className={props.className} style={props.style}>
@@ -743,14 +743,14 @@ function ForkReplyBubbleMenu(props: {
           ? [
               {
                 id: "fork-response",
-                title: gt("Fork from this response"),
+                title: gt`Fork from this response`,
                 image: "arrow.triangle.branch",
               },
             ]
           : []),
       ]}
       accessibilityLabel={props.text}
-      accessibilityHint={gt("Long press for message actions")}
+      accessibilityHint={gt`Long press for message actions`}
       onAction={(id) => {
         if (id === "fork-response") fork();
         else runReplyBubbleAction(id, props.text);
@@ -1934,7 +1934,7 @@ function AgentMessageFoldHeader(props: {
   );
   const gt = useGT();
   const chevronColor = useUniwindTheme()["--color-user-bubble-foreground-muted"];
-  const label = senderShell?.title.trim() || props.senderTitle?.trim() || gt("Agent");
+  const label = senderShell?.title.trim() || props.senderTitle?.trim() || gt`Agent`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -2329,6 +2329,7 @@ function renderFeedEntry(
   const entry = info.item;
   const { markdownStyles, iconSubtleColor, userBubbleColor, m } = props;
 
+  if (entry.type === "bot-delivery") return <BotDeliveryLine row={entry} />;
   if (entry.type === "guest-pending") {
     return (
       <ThreadGuestPendingMessage
@@ -2991,7 +2992,7 @@ function renderFeedEntry(
               {showPendingStatus || props.botChat === null ? (
                 <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
                   {showPendingStatus
-                    ? m(msg("Pending", { $context: "message not yet sent" }))
+                    ? m(msg({ context: "message not yet sent" })`Pending`)
                     : props.formatMessageTime(message.createdAt)}
                 </Text>
               ) : null}
@@ -3026,44 +3027,21 @@ function renderFeedEntry(
           ) : null}
         </Animated.View>
       );
-      if (props.botChat === null || foldRowId === null || message.linkedSender) return userRow;
-      // Another bot's message, credited to it on the bot's side; any other agent keeps the fold.
+      if (
+        props.botChat === null ||
+        foldRowId === null ||
+        message.linkedSender ||
+        message.creationSource !== "mcp" ||
+        message.scheduledTaskId ||
+        message.idleCompaction
+      )
+        return userRow;
       return (
         <BotInboundMessage
           environmentId={props.environmentId}
           senderThreadId={message.senderThreadId}
           fallback={userRow}
-          bubbleColor={props.botChat.bubbleColor}
-          bubbleMaxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
-          fullWidth={
-            hasWideBlock || hasReviewCommentContext || visibleAttachments.some(isImageAttachment)
-          }
-          menuText={presentation.text}
-        >
-          <MessageAttachmentList
-            attachments={visibleAttachments}
-            environmentId={props.environmentId}
-            onPressPreview={props.onPressPreview}
-            onPlaybackStart={props.onPlaybackStart}
-          />
-          {renderedText.trim().length > 0 ? (
-            <MarkdownImageAvailableWidthContext
-              value={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
-            >
-              <UserMessageContent
-                text={renderedText}
-                environmentId={props.environmentId}
-                context={message.context}
-                markdownStyles={props.botChat.markdownStyles}
-                reviewCommentColors={props.reviewCommentColors}
-                skills={props.skills}
-                linkHandlers={props.markdownLinkHandlers}
-                renderImage={props.renderMarkdownImage}
-                onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
-              />
-            </MarkdownImageAvailableWidthContext>
-          ) : null}
-        </BotInboundMessage>
+        />
       );
     }
 
@@ -4461,9 +4439,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const botHasBackgroundLine =
     props.botChat === true && props.statusLines?.some((line) => line.key === "background");
-  const presentedFeed = botHasBackgroundLine
-    ? feedWithPending.filter((entry) => entry.type !== "thinking")
-    : feedWithPending;
+  const presentedFeed = useBotDeliveryRows(
+    botHasBackgroundLine
+      ? feedWithPending.filter((entry) => entry.type !== "thinking")
+      : feedWithPending,
+  );
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
@@ -4505,7 +4485,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     resolveThreadWorkGroupInitialScroll(groupedFeed, props.resumePosition),
   );
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
-    row.type === "guest-pending" || row.type === "pending-fold"
+    row.type === "guest-pending" || row.type === "pending-fold" || row.type === "bot-delivery"
       ? undefined
       : feedEntryHistoryEndOrdinal(row),
   );
@@ -5051,7 +5031,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // corrects each row's height as it mounts — the feed visibly jumps.
   const getFixedItemSize = (entry: ThreadFeedRow) => {
     if (gapSeamsByRow.has(entry.id)) return undefined;
-    if (entry.type === "guest-pending") return undefined;
+    if (entry.type === "guest-pending" || entry.type === "bot-delivery") return undefined;
     if (entry.type === "pending-fold") {
       return workRowSizing.fixedRowHeight === undefined
         ? undefined
@@ -5177,6 +5157,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         props.syncing === true &&
         info.item.type !== "guest-pending" &&
         info.item.type !== "pending-fold" &&
+        info.item.type !== "bot-delivery" &&
         info.item.pendingMessage === undefined
       }
     >

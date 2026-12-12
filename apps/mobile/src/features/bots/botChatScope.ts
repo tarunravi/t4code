@@ -4,6 +4,7 @@ import { createContext, use } from "react";
 
 /** Which two-bot conversation is open: one this chat's bot started, or one another bot started. */
 export type BotSideView =
+  | { readonly kind: "delivery"; readonly messageId: string }
   | { readonly kind: "sent"; readonly exchangeId: string }
   | { readonly kind: "received"; readonly senderBotId: string };
 

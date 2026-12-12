@@ -1,6 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
-  EMAIL_PROVIDER_IDS,
   presentServerConnectors,
   type BotConnectorWrite,
   type EmailProviderId,
@@ -8,34 +7,17 @@ import {
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
-import { View } from "react-native";
+import { use, useState } from "react";
 
-import { AppText } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
-import { ListActionRow } from "../../components/ui/ListActionRow";
 import { botConnectorsAtom, startBotEmailConnect, writeBotConnector } from "../../state/bots";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { BotConnectorList, BotConnectorProfileContext } from "./botConnectorProfile";
 import { gmailConnectFailureText } from "./gmailConnectAlert";
 
-function builtinDescription(gt: ReturnType<typeof useGT>, id: string): string | null {
-  switch (id) {
-    case "stripe":
-      return gt`Payments and customers.`;
-    case "revenuecat":
-      return gt`Subscriptions and entitlements.`;
-    case "tailscale":
-      return gt`This bot on your private network.`;
-    case "cloudflare":
-      return gt`DNS, tunnels, and the edge.`;
-    default:
-      return null;
-  }
-}
-
-/** The same connector list as Settings → Bots on the desktop. */
+/** Rows for one bot. On the profile those rows sit under Configure bot; setup replaces the profile. */
 export function BotConnectorsSection(props: {
   readonly environmentId: EnvironmentId;
   readonly handle: string;
@@ -43,12 +25,12 @@ export function BotConnectorsSection(props: {
   readonly canWrite: boolean;
 }) {
   const gt = useGT();
+  const profile = use(BotConnectorProfileContext);
   const query = useEnvironmentQuery(botConnectorsAtom(props.environmentId, props.handle));
   const save = useAtomCommand(writeBotConnector, { reportFailure: false });
   const connectMail = useAtomCommand(startBotEmailConnect, { reportFailure: false });
   const [pending, setPending] = useState(false);
-  // Built-ins stay on the list when the server has no connector route yet.
-  const connectors = presentServerConnectors(query.data?.connectors ?? []);
+  const connectors = query.isSuccess ? presentServerConnectors(query.data?.connectors ?? []) : null;
   const disabled = !props.canWrite || pending;
 
   const apply = async (write: BotConnectorWrite) => {
@@ -75,7 +57,6 @@ export function BotConnectorsSection(props: {
     });
     setPending(false);
     if (result._tag === "Success") {
-      // Google redirects to 127.0.0.1 on the device showing consent; nothing listens there here.
       Dialog.alert(
         gt`Gmail`,
         gt`Connect Gmail from the T3 Code desktop app. Google answers on that computer's 127.0.0.1, which this phone cannot receive. The mailbox stays disconnected.`,
@@ -112,71 +93,19 @@ export function BotConnectorsSection(props: {
     });
   };
 
-  return (
-    <SettingsSection
-      title={gt`Connectors`}
-      footer={gt`Open a connector to set it up. Nothing here connects with a switch.`}
-    >
-      {connectors.map((connector) =>
-        connector.id === "email" ? (
-          <EmailProviders
-            key="email"
-            botName={props.botName}
-            disabled={disabled}
-            onConnect={(provider) => void connectProvider(provider)}
-          />
-        ) : (
-          <ListActionRow
-            key={connector.id}
-            icon="link"
-            label={connector.name}
-            description={builtinDescription(gt, connector.id) ?? connector.description}
-            detail={gt`Set up`}
-            disabled={disabled}
-            onPress={() =>
-              Dialog.alert(
-                connector.name,
-                gt`This stays disconnected until you finish its setup. Ask ${{ name: props.botName }} to walk you through it. A switch does not connect it.`,
-              )
-            }
-          />
-        ),
-      )}
-      <ListActionRow
-        icon="plus"
-        label={gt`Add connector`}
-        disabled={disabled}
-        loading={pending}
-        onPress={addCustom}
-      />
-    </SettingsSection>
+  const list = (
+    <BotConnectorList
+      botName={props.botName}
+      canWrite={props.canWrite}
+      connectors={connectors}
+      error={query.error}
+      onAdd={addCustom}
+      onConnectGmail={() => void connectProvider("gmail")}
+      pending={pending}
+    />
   );
-}
 
-function EmailProviders(props: {
-  readonly botName: string;
-  readonly disabled: boolean;
-  readonly onConnect: (provider: EmailProviderId) => void;
-}) {
-  const gt = useGT();
-  const permission = () => gt`Let ${{ name: props.botName }} use Gmail`;
-  const ask = gt`${{ name: props.botName }} always asks before making changes. Disconnect at any time.`;
-  return (
-    <View>
-      {EMAIL_PROVIDER_IDS.map((provider) => (
-        <View key={provider}>
-          <ListActionRow
-            label={gt`Gmail`}
-            description={permission()}
-            detail={gt`Connect`}
-            disabled={props.disabled}
-            onPress={() => props.onConnect(provider)}
-          />
-        </View>
-      ))}
-      <AppText textRole="footnote" className="px-4 py-2 text-foreground-muted">
-        {ask}
-      </AppText>
-    </View>
-  );
+  if (profile !== null) return list;
+
+  return <SettingsSection>{list}</SettingsSection>;
 }

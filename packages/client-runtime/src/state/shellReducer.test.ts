@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   OrchestrationV2ShellHttpSnapshot,
+  OrchestrationV2ShellSnapshotJson,
+  OrchestrationV2ShellStreamItem,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -303,6 +305,53 @@ describe("applyShellStreamEvents", () => {
     expect(batched.threads[0]?.visibleItemCount).toBe(3);
     expect(batched.threads[0]?.lastVisitedAt).toEqual(later);
     expect(batched.threads[0]?.providerInstanceHistory).toEqual([ProviderInstanceId.make("codex")]);
+  });
+
+  it("keeps older bot shells distinct from no reply through compact sync, patches and cache", () => {
+    const legacy = row("bot-main:legacy");
+    const bot = { ...row("bot-main:current"), latestBotReplyAt: null };
+    const http = Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot);
+    const initial = Schema.decodeSync(http)(
+      Schema.encodeSync(http)({
+        ...v2ShellSnapshot,
+        compactShell: true,
+        threads: [legacy, bot],
+      }),
+    );
+    expect(initial.threads[0]).not.toHaveProperty("latestBotReplyAt");
+    expect(initial.threads[1]?.latestBotReplyAt).toBeNull();
+
+    const wire = Schema.toCodecJson(OrchestrationV2ShellStreamItem);
+    const patch = (sequence: number, latestBotReplyAt: DateTime.Utc | null) => {
+      const event = Schema.decodeSync(wire)(
+        Schema.encodeSync(wire)({
+          kind: "thread.patched",
+          sequence,
+          location: "active",
+          threadId: bot.id,
+          patch: { latestBotReplyAt },
+        }),
+      );
+      if (event.kind !== "thread.patched") throw new Error("Expected a thread patch");
+      return event;
+    };
+    const updated = applyShellStreamEvents(initial, [
+      patch(1, v2Now),
+      {
+        kind: "thread.patched",
+        sequence: 2,
+        location: "active",
+        threadId: bot.id,
+        patch: { latestRunCompletedAt: DateTime.add(v2Now, { seconds: 5 }) },
+      },
+    ]);
+    const cache = Schema.fromJsonString(OrchestrationV2ShellSnapshotJson);
+    const restored = Schema.decodeSync(cache)(Schema.encodeSync(cache)(updated));
+    expect(restored.threads[1]?.latestBotReplyAt).toEqual(v2Now);
+    const cleared = applyShellStreamEvent(restored, patch(3, null));
+    expect(cleared.threads[1]?.latestBotReplyAt).toBeNull();
+    expect(applyShellStreamEvent(restored, remove(3, bot)).threads).toEqual([initial.threads[0]]);
+    expect(reuseUnchangedThreadShells(restored, initial).threads[1]?.latestBotReplyAt).toBeNull();
   });
 
   it("flags missing active thread.patched targets without advancing snapshotSequence past them", () => {

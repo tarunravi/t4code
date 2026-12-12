@@ -43,8 +43,10 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
+import { accountPoolDescriptor } from "@t3tools/shared/accountPooling";
 import * as BotTurnContext from "../bots/BotTurnContext.ts";
 import { capRefusalFailureFields } from "../bots/BotUsage.ts";
+import { ACCOUNT_PROMPT_REFUSED } from "./modelAccountRouting.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
@@ -615,6 +617,7 @@ export class RunExecutionStartError extends Schema.TaggedError<RunExecutionStart
   }
 }
 
+const isTurnStartError = Schema.is(ProviderAdapter.ProviderAdapterTurnStartError);
 const isProviderEventStreamError = Schema.is(ProviderAdapter.ProviderAdapterEventStreamError);
 
 export class RunExecutionIngestError extends Schema.TaggedError<RunExecutionIngestError>()(
@@ -2436,8 +2439,21 @@ export const layer: Layer.Layer<
               Effect.forkDetach,
             ),
           ),
-          Effect.catchCause((cause) =>
-            Effect.logError("orchestration V2 provider turn start failed", {
+          Effect.catchCause((cause) => {
+            const failure = Cause.squash(cause);
+            const refused =
+              Exit.isSuccess(shouldStart) &&
+              !compact &&
+              !input.resume &&
+              cause.reasons.length === 1 &&
+              Cause.hasFails(cause) &&
+              isTurnStartError(failure) &&
+              accountPoolDescriptor(input.session.driver)?.automaticFailover === true &&
+              failure.driver === input.session.driver &&
+              failure.providerThreadId === input.providerThread.id &&
+              failure.runId === input.run.id &&
+              failure.refusedBeforePrompt === true;
+            return Effect.logError("orchestration V2 provider turn start failed", {
               runId: input.run.id,
               cause,
             }).pipe(
@@ -2461,9 +2477,10 @@ export const layer: Layer.Layer<
                           openRunOwnedSubagents: openSubagents,
                           terminal: makeFailedTerminalEvent(
                             makeProviderFailure({
-                              cause: Cause.squash(cause),
+                              cause: failure,
                               class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                              ...capRefusalFailureFields(Cause.squash(cause)),
+                              ...(refused ? { code: ACCOUNT_PROMPT_REFUSED } : {}),
+                              ...capRefusalFailureFields(failure),
                             }),
                             latestItemOrdinal + 1,
                           ),
@@ -2483,8 +2500,8 @@ export const layer: Layer.Layer<
                     cause: { start: cause, write: writeCause },
                   }),
               ),
-            ),
-          ),
+            );
+          }),
         );
       }),
     } satisfies RunExecutionServiceV2Shape);

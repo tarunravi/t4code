@@ -32,6 +32,8 @@ export function useComposerAttachmentActions(props: {
   readonly draftKey: string | null;
   readonly serverConfig: ServerConfig | null | undefined;
   readonly locked?: boolean;
+  /** Plain text inputs show images only in the strip, never as inline context chips. */
+  readonly appendReference?: boolean;
 }) {
   const reservedNames = useRef(new Map<string, Set<string>>());
   const capabilities = props.serverConfig?.environment.capabilities;
@@ -50,7 +52,7 @@ export function useComposerAttachmentActions(props: {
       return 0;
     }
     return appendComposerDraftAttachments(key, attachments, {
-      appendReference: true,
+      appendReference: props.appendReference ?? true,
       skipImageReferencesWithoutText: true,
       insertion,
     });

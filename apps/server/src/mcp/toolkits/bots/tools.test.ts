@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { McpSchema, type Tool } from "effect/ai";
 
+import { advertisedJsonSchema } from "../../advertisedJsonSchema.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OrchestratorToolkit } from "../orchestrator/tools.ts";
 import { BotsToolkit } from "./tools.ts";
@@ -38,7 +39,11 @@ const listed = (tool: Tool.Any, caller: McpInvocationContext.McpInvocationScope)
 
 describe("bot thread tools", () => {
   it("validates create-bot parameters at the MCP boundary", () => {
-    const decode = Schema.decodeUnknownExit(BotsToolkit.tools.t3_bot_create.parametersSchema);
+    const create = BotsToolkit.tools.t3_bot_create;
+    const connectorsField = JSON.stringify(advertisedJsonSchema(create));
+    assert.strictEqual(connectorsField.includes("connectors to enable"), false);
+    assert.match(connectorsField, /does not connect or enable/);
+    const decode = Schema.decodeUnknownExit(create.parametersSchema);
     assert.isTrue(Exit.isSuccess(decode({ name: "Scout", character: "kai", characterMode: true })));
     assert.isTrue(Exit.isFailure(decode({ name: "Scout", character: "unknown" })));
     assert.isTrue(Exit.isFailure(decode({ name: "Scout", characterMode: "true" })));

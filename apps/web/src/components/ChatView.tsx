@@ -2322,7 +2322,9 @@ export default function ChatView(props: ChatViewProps) {
       ? activePreviewMiniPlayer
       : null;
   const canvasPreview = useThreadPreviewCanvasSource(activeThreadRef, shownPreviewMiniPlayer);
-  const detailsCardThread = embedded ? null : activeThreadRef;
+  const botChatCandidate = useBotChat(serverThread?.source ?? null);
+  const botChat = embedded || serverThread === null ? null : botChatCandidate;
+  const detailsCardThread = embedded || botChat !== null ? null : activeThreadRef;
   const threadPanelInlineOpen = useRightPanelStore((state) =>
     selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, detailsCardThread, "inline"),
   );
@@ -3558,9 +3560,6 @@ export default function ChatView(props: ChatViewProps) {
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
   const botStageMode = useBotStageMode(serverThread?.source ?? null);
   const botStageActive = botStageMode !== "off";
-  // A bot's own thread reads as a chat with the bot; every other thread keeps the timeline.
-  const botChatCandidate = useBotChat(serverThread?.source ?? null);
-  const botChat = embedded || serverThread === null ? null : botChatCandidate;
   const botChrome = useBotChrome(
     botChat === null ? null : `${botChat.environmentId}:${botChat.threadId ?? botChat.id}`,
   );
@@ -4172,7 +4171,7 @@ export default function ChatView(props: ChatViewProps) {
                   {...(characterMain ? { bottomInset: composerReservedHeight } : {})}
                 />
               )}
-{characterMain ? null : (
+              {characterMain ? null : (
                 <div className="contents">
                   {botChat !== null && serverThread !== null ? (
                     <BotChatTimeline

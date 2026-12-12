@@ -20,6 +20,7 @@ export type BotHttpRoute =
   | { readonly kind: "email-connect"; readonly handle: string }
   | { readonly kind: "connector-connect"; readonly handle: string; readonly connectorId: string }
   | { readonly kind: "connector-disconnect"; readonly handle: string; readonly connectorId: string }
+  | { readonly kind: "exchanges"; readonly handle: string }
   | { readonly kind: "actions"; readonly handle: string }
   | { readonly kind: "action-send"; readonly handle: string; readonly actionId: string }
   | { readonly kind: "action-decline"; readonly handle: string; readonly actionId: string }
@@ -144,6 +145,10 @@ export function parseBotHttpPath(pathname: string): BotHttpRoute | null {
     HANDLE.test(actionUpdate[1])
   ) {
     return { kind: "action-update", handle: actionUpdate[1], actionId: actionUpdate[2] };
+  }
+  const exchanges = /^\/api\/bots\/([^/]+)\/exchanges\/?$/u.exec(path);
+  if (exchanges?.[1] !== undefined && HANDLE.test(exchanges[1])) {
+    return { kind: "exchanges", handle: exchanges[1] };
   }
   const actions = /^\/api\/bots\/([^/]+)\/actions\/?$/u.exec(path);
   if (actions?.[1] !== undefined && HANDLE.test(actions[1])) {

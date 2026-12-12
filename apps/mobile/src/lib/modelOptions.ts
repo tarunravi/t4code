@@ -31,6 +31,7 @@ import { providerClients, resolveModelShortName } from "@t3tools/client-runtime/
 import { logicalInstanceIdFor } from "@t3tools/shared/accountPooling";
 import { pooledModelChoice, type PooledModelDisabledReason } from "@t3tools/shared/usageLimits";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import { composerModelPool } from "@t3tools/client-runtime/state/composer-dispatch";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 
 /** The contracts `disallowedProviderMessage` English, as translatable sentences. */
@@ -51,9 +52,8 @@ export type ModelOption = {
   readonly providerDriver: string;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly providerIconUrl?: string | undefined;
-  readonly accountOptions?: ReadonlyArray<ModelOption>;
-  readonly accountLabel?: string;
-  readonly explicitAccount?: boolean;
+  /** Match a concrete selection restored from a thread or an older draft to its logical row. */
+  readonly poolInstanceIds?: ReadonlyArray<ProviderInstanceId>;
   /** Set when no account in the pool can run this model. */
   readonly poolBlock?: PooledModelDisabledReason;
   readonly providerBadge?: {
@@ -264,7 +264,7 @@ export function modelPreferencesForProvider(
 }
 
 export function automaticRoutingModelOption(option: ModelOption): ModelOption {
-  return option.accountOptions
+  return option.poolInstanceIds && option.selection.instanceId !== option.providerKey
     ? {
         ...option,
         selection: {
@@ -275,7 +275,7 @@ export function automaticRoutingModelOption(option: ModelOption): ModelOption {
     : option;
 }
 
-/** Keep account-specific options intact so a row always sends the chosen account's capabilities. */
+/** Choose capabilities from a compatible member while leaving placement to the server. */
 function mergeLogicalAccountOptions(
   input: ReadonlyArray<ModelOption>,
   config: T3ServerConfig | null | undefined,
@@ -285,7 +285,6 @@ function mergeLogicalAccountOptions(
 ): ReadonlyArray<ModelOption> {
   const rows = new Map<string, ModelOption[]>();
   const aliases = new Map<string, ModelOption[]>();
-  const providers = new Map(config?.providers.map((provider) => [provider.instanceId, provider]));
   const modelAliases = new Map<string, ReadonlyArray<string> | undefined>(
     config?.providers.flatMap((provider) =>
       provider.models.map(
@@ -293,7 +292,20 @@ function mergeLogicalAccountOptions(
       ),
     ),
   );
-  for (const option of input) {
+  // A saved alias changes the selection, but its catalog slug still has just one row.
+  const aliasRow =
+    current &&
+    input.find(
+      (option) =>
+        (option.providerKey === current.instanceId ||
+          option.selection.instanceId === current.instanceId) &&
+        modelAliases.get(option.key)?.includes(current.model),
+    );
+  for (const entry of input) {
+    const option =
+      current && aliasRow?.providerKey === entry.providerKey && aliasRow.slug === entry.slug
+        ? { ...entry, selection: { ...entry.selection, model: current.model } }
+        : entry;
     const key = `${option.providerKey}:${option.selection.model}`;
     const row = rows.get(key);
     if (row) row.push(option);
@@ -336,62 +348,40 @@ function mergeLogicalAccountOptions(
       ) ??
       available[0] ??
       first;
-    // Account choices list every known account of the logical provider. Accounts missing from
-    // this model's catalog stay present but unavailable, matching the desktop picker's disabled
-    // per-account compatibility affordance.
-    const choiceCandidates = [...candidates];
-    for (const provider of accountProviders) {
-      if (
-        provider.driver !== driver ||
-        choiceCandidates.some((option) => option.selection.instanceId === provider.instanceId)
-      ) {
-        continue;
-      }
-      choiceCandidates.push({
-        ...first,
-        selection: { instanceId: provider.instanceId, model: slug },
-        capabilities: null,
-        isUnavailable: true,
-      });
-    }
-    const rawAccountLabel = (id: ModelSelection["instanceId"]) => {
-      const snapshot = providers.get(id);
-      const instance = config?.settings?.providerInstances[id];
-      return resolveProviderInstanceDisplayName({
-        instanceId: id,
-        driver,
-        displayName: snapshot?.displayName ?? instance?.displayName,
-      });
-    };
-    const labelCounts = new Map<string, number>();
-    for (const option of choiceCandidates) {
-      const label = rawAccountLabel(option.selection.instanceId);
-      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
-    }
-    const accountOptions = choiceCandidates.map((option) => {
-      const id = option.selection.instanceId;
-      const label = rawAccountLabel(id);
-      return {
-        ...option,
-        key,
-        providerKey: defaultInstanceIdForDriver(driver),
-        accountLabel: labelCounts.get(label) === 1 ? label : `${label} (${id})`,
-        explicitAccount: true,
-      };
-    });
+    const accounts = accountProviders.filter((provider) => provider.driver === driver);
     const pooled = pooledModelChoice({
       driver,
-      accounts: accountProviders.filter((provider) => provider.driver === driver),
+      accounts: accounts.filter((provider) =>
+        isProviderEnabledForProject(config, provider, projectId),
+      ),
       model: slug,
       nowMs: Date.now(),
     });
+    const logicalId = pooled?.instanceId ?? defaultInstanceIdForDriver(driver);
+    const poolInstanceIds = accounts.map((account) => account.instanceId);
+    const currentMatches =
+      current?.model === slug &&
+      (current.instanceId === logicalId || poolInstanceIds.includes(current.instanceId));
+    const selection =
+      currentMatches && current.options
+        ? driver === "antigravity"
+          ? current
+          : normalizeSelectionOptions(current, chosen.capabilities)
+        : chosen.selection;
+    const multiple = config?.providers.some(
+      (account) => account.driver === driver && account.instanceId !== selection.instanceId,
+    );
     return {
       ...chosen,
       key,
-      providerKey: defaultInstanceIdForDriver(driver),
+      providerKey: logicalId,
       providerBadge: undefined,
       providerLabel: logicalProviderLabel(driver),
-      accountOptions,
+      poolInstanceIds,
+      selection:
+        multiple && selection.instanceId !== logicalId
+          ? { ...selection, instanceId: logicalId }
+          : selection,
       ...(pooled?.selectable === false && pooled.disabledReason !== null
         ? { isUnavailable: true as const, poolBlock: pooled.disabledReason }
         : {}),
@@ -444,11 +434,10 @@ export function modelOptionForSelection(
   for (const option of options) {
     if (option.selection.model !== selection.model) continue;
     if (option.selection.instanceId === selection.instanceId) return option;
-    const account = option.accountOptions?.find(
-      (entry) => entry.selection.instanceId === selection.instanceId,
-    );
-    if (account) return account;
-    if (option.accountOptions !== undefined && option.providerKey === selection.instanceId) {
+    if (
+      option.providerKey === selection.instanceId ||
+      option.poolInstanceIds?.includes(selection.instanceId)
+    ) {
       return option;
     }
   }
@@ -464,6 +453,8 @@ export function isModelSelectionUnavailable(
   if (!config || !selection) {
     return false;
   }
+  const pool = composerModelPool(config, selection, projectId);
+  if (pool) return isDriverDisallowed(config, pool.driver) || !pool.selectable;
   const provider = config.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
@@ -493,20 +484,29 @@ export function describeUnavailableModelSelection(
   const provider = config?.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
-  const driver = selectionDriver(config, selection.instanceId);
+  const pool = composerModelPool(config, selection, projectId);
+  const driver = pool?.driver ?? selectionDriver(config, selection.instanceId);
   if (isDriverDisallowed(config, driver)) {
-    const label = providerDisplayLabel({
-      driver: driver ?? selection.instanceId,
-      displayName:
-        provider?.displayName ??
-        config?.settings?.providerInstances[selection.instanceId]?.displayName,
-      instanceId: selection.instanceId,
-    });
+    const label = pool
+      ? logicalProviderLabel(pool.driver)
+      : providerDisplayLabel({
+          driver: driver ?? selection.instanceId,
+          displayName:
+            provider?.displayName ??
+            config?.settings?.providerInstances[selection.instanceId]?.displayName,
+          instanceId: selection.instanceId,
+        });
     return {
       title: m(msg("Provider not allowed")),
       detail: m(
         msg`${{ message: disallowedProviderText(config?.managedPolicy?.organization, label) }} Choose another model.`,
       ),
+    };
+  }
+  if (pool) {
+    return {
+      title: m(msg("Model unavailable")),
+      detail: m(msg("Set up this provider on web or desktop, or select another model.")),
     };
   }
   return isDisabledForProject(config, provider, selection.instanceId, projectId)
@@ -529,6 +529,10 @@ export function resolveSelectableModelSelection(
 ): ModelSelection | null {
   if (!selection || !config) {
     return selection;
+  }
+  const pool = composerModelPool(config, selection, projectId);
+  if (pool) {
+    return isDriverDisallowed(config, pool.driver) ? null : pool.modelSelection;
   }
   const provider = config.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
@@ -554,6 +558,19 @@ export function resolveDefaultableModelSelection(
   const usable = resolveSelectableModelSelection(config, selection, projectId);
   if (!usable || !config) {
     return usable;
+  }
+  const pool = composerModelPool(config, usable, projectId);
+  if (pool && pool.driver !== "antigravity") {
+    const eligible = config.providers.filter(
+      (provider) =>
+        provider.driver === pool.driver && isProviderEnabledForProject(config, provider, projectId),
+    );
+    return eligible.some((provider) => {
+      const model = findSelectedModel(provider, usable.model);
+      return model && !model.isLegacy;
+    })
+      ? usable
+      : null;
   }
   const provider = config.providers.find((candidate) => candidate.instanceId === usable.instanceId);
   const model = provider?.models.find((candidate) => candidate.slug === usable.model);
@@ -583,6 +600,8 @@ export function resolveThreadModelSelection(
     readonly projectId: ProjectId;
   },
 ): ModelSelection {
+  const pool = composerModelPool(config, thread.modelSelection, thread.projectId);
+  if (pool?.selectable) return thread.modelSelection;
   return resolveUnstartedThreadModelSelection(thread, config?.providers ?? [], () =>
     resolveNewTaskModelSelection({
       draftSelection: null,
@@ -667,7 +686,12 @@ function computeModelOptions(
   );
   const matchesLockedProvider = (provider: T3ServerConfig["providers"][number]) => {
     if (providerInstanceId === undefined || provider.instanceId === providerInstanceId) return true;
-    if (!lockedProvider || provider.driver !== lockedProvider.driver) return false;
+    if (!lockedProvider)
+      return (
+        MULTI_ACCOUNT_DRIVERS.has(provider.driver) &&
+        defaultInstanceIdForDriver(provider.driver) === providerInstanceId
+      );
+    if (provider.driver !== lockedProvider.driver) return false;
     const groupKey = lockedProvider.continuation?.groupKey;
     if (groupKey) return provider.continuation?.groupKey === groupKey;
     return provider.driver !== "antigravity";
@@ -831,7 +855,7 @@ function computeModelOptions(
         ? defaultInstanceIdForDriver(logicalDriver)
         : fallbackModelSelection.instanceId;
       // A saved model can outlive its account's catalog. If a sibling offers it, only that
-      // sibling can be chosen for a new turn. Keep the saved account visible in the row.
+      // sibling supplies the capabilities of the logical row.
       const siblingOffersModel =
         logicalDriver !== null &&
         config?.providers.some(

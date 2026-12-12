@@ -442,6 +442,8 @@ function VoiceActionButton({
 export function ComposerDictationError(props: {
   readonly error: string | null;
   readonly onDismiss: () => void;
+  readonly openMicrophoneSettings?: boolean;
+  readonly onVoiceSettings?: () => void;
 }) {
   const gt = useGT();
   if (!props.error) return null;
@@ -450,6 +452,22 @@ export function ComposerDictationError(props: {
       <Text accessibilityRole="alert" className="min-w-0 flex-1 text-sm text-danger-foreground">
         {props.error}
       </Text>
+      {props.onVoiceSettings ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            props.openMicrophoneSettings ? gt`Open microphone settings` : gt`Voice`
+          }
+          hitSlop={6}
+          onPress={() => {
+            props.onDismiss();
+            if (props.openMicrophoneSettings) void Linking.openSettings();
+            else props.onVoiceSettings?.();
+          }}
+        >
+          <Text className="text-sm text-primary">{gt`Settings`}</Text>
+        </Pressable>
+      ) : null}
       <Pressable
         accessibilityLabel={gt`Dismiss voice input error`}
         accessibilityRole="button"

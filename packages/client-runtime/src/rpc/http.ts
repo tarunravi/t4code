@@ -23,6 +23,7 @@ import {
   BotComputerViewerTicketInput,
 } from "@t3tools/bots/computer";
 import {
+  BotDelivery,
   BotId,
   EnvironmentHttpApi,
   EnvironmentHttpCommonError,
@@ -258,6 +259,12 @@ const EnvironmentBotsHttpApi = HttpApiGroup.make("bots")
         }),
       },
     ),
+    HttpApiEndpoint.get("exchanges", "/api/bots/:handle/exchanges", {
+      headers: botAuthHeaders,
+      params: BotHandleParams,
+      query: Schema.Struct({ threadId: Schema.String, messageId: Schema.String }),
+      success: Schema.Struct({ exchanges: Schema.Array(BotDelivery) }),
+    }),
     HttpApiEndpoint.get("connectorActions", "/api/bots/:handle/actions", {
       headers: botAuthHeaders,
       params: BotHandleParams,

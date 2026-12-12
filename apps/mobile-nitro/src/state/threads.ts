@@ -1,5 +1,6 @@
 import {
   type ActiveTurnComposerAction,
+  composerModelPool,
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -263,9 +264,18 @@ function updateComposerSettings(
 export function selectThreadModel(
   ref: ThreadRef,
   modelSelection: ModelSelection,
-  explicitAccount?: boolean,
+  pinned?: boolean,
 ) {
-  const pick = { ...modelSelection };
+  const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+  const pool = pinned
+    ? null
+    : composerModelPool(
+        appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId)),
+        modelSelection,
+        thread?.projectId ?? null,
+      );
+  const pick = { ...(pool?.modelSelection ?? modelSelection) };
+  const explicitAccount = pool ? false : pinned;
   updateComposerSettings(ref, (current) => {
     const { explicitAccount: _previous, ...rest } = current;
     return {
@@ -274,7 +284,6 @@ export function selectThreadModel(
       ...(explicitAccount === undefined ? {} : { explicitAccount }),
     };
   });
-  const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   if (thread?.modelSelection.instanceId !== pick.instanceId) return;
   void runAtomCommand(appAtomRegistry, threadEnvironment.setModelSelection, {
     environmentId: ref.environmentId,

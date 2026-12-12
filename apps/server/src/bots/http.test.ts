@@ -1,4 +1,3 @@
-// @effect-diagnostics globalFetch:off globalFetchInEffect:off - drives the real HTTP routes.
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -6,9 +5,9 @@ import { normalizeColor, normalizeShape } from "@t3tools/bots/look";
 import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
-  DEFAULT_SERVER_SETTINGS,
   ProjectId,
   type AuthEnvironmentScope,
+  type BotDelivery,
   type BotId,
   type OrchestrationV2AppThread,
   type Project,
@@ -16,20 +15,20 @@ import {
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import type * as NetAddress from "effect/net/NetAddress";
 
+import * as BotServices from "../testUtils/botServices.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as BotDatabase from "./BotDatabase.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotStore from "./BotStore.ts";
@@ -56,7 +55,7 @@ interface PresentedBot {
 
 const orchestrator = Effect.gen(function* () {
   const threads = yield* Ref.make<ReadonlyArray<{ id: ThreadId; botId: BotId }>>([]);
-  return Layer.mock(Orchestrator.OrchestratorV2)({
+  return BotServices.orchestration({
     dispatch: (command) =>
       Effect.gen(function* () {
         if (command.type !== "thread.create" || command.managedByBotId === undefined) {
@@ -139,11 +138,12 @@ const serveBots = (
       ),
     );
     const deps = Layer.mergeAll(
+      Sqlite.layerMemory,
       store.pipe(Layer.provide(BotDatabase.layerAt(":memory:"))),
       BotMemory.layer,
       ServerConfig.layerTest("/tmp", { prefix: "t3-bot-http-" }),
       yield* orchestrator,
-      Layer.mock(ProjectService.ProjectService)({
+      BotServices.projects({
         bootstrap: () =>
           Effect.succeed({
             created: true,
@@ -151,9 +151,7 @@ const serveBots = (
           }),
         getById: (projectId) => Effect.succeedSome({ id: projectId, deletedAt: null } as Project),
       }),
-      Layer.mock(ServerSettings.ServerSettingsService)({
-        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-      }),
+      ServerSettings.layerTest(),
       seededSecrets,
       Layer.succeed(
         HttpClient.HttpClient,
@@ -176,7 +174,7 @@ const serveBots = (
           }),
         ),
       ),
-      Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+      BotServices.auth({
         authenticateHttpRequest: () =>
           Effect.succeed({ scopes } as unknown as EnvironmentAuth.AuthenticatedSession),
       }),
@@ -187,12 +185,12 @@ const serveBots = (
           Layer.mergeAll(
             store.pipe(Layer.provide(BotDatabase.layerAt(":memory:"))),
             Layer.succeed(CuaSpaceAdapter.CuaSpaceAdapter, cua.service),
-            Layer.mock(SessionStore.SessionStore)({
+            BotServices.sessions({
               cookieName: "t3_session",
               legacyCookieName: undefined,
               awaitInvalidation: () => Effect.never,
             }),
-            Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+            BotServices.threads({}),
             FetchHttpClient.layer,
           ),
         ),
@@ -206,6 +204,7 @@ const serveBots = (
     const server = yield* HttpServer.HttpServer;
     const address = server.address as NetAddress.InetAddress;
     const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+    const fetch = yield* FetchHttpClient.Fetch;
     return (path: string, init?: RequestInit) =>
       Effect.promise(async () => {
         const response = await fetch(`http://${host}:${address.port}${path}`, {
@@ -215,11 +214,18 @@ const serveBots = (
         const body = (await response.json().catch(() => null)) as {
           readonly bot?: PresentedBot;
           readonly bots?: ReadonlyArray<PresentedBot>;
+          readonly exchanges?: ReadonlyArray<BotDelivery>;
           readonly connectors?: ReadonlyArray<{
             readonly id: string;
             readonly connected: boolean;
             readonly account?: string | null;
             readonly scopes?: ReadonlyArray<string>;
+            readonly category?: string;
+            readonly actions?: ReadonlyArray<{
+              readonly id: string;
+              readonly title: string;
+              readonly approval: boolean;
+            }>;
             readonly endpointUrl?: string | null;
             readonly hasSecret?: boolean;
           }>;
@@ -240,6 +246,9 @@ const remove: RequestInit = { method: "DELETE" };
 
 it.live("creates a bot with a normalised look, its own handle and its thread", () =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const workParent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-http-workdir-" });
     const request = yield* serveBots([AuthOrchestrationReadScope, AuthSettingsWriteScope]);
     const created = yield* request(
       "/api/bots",
@@ -265,20 +274,32 @@ it.live("creates a bot with a normalised look, its own handle and its thread", (
 
     const read = yield* request("/api/bots/nova");
     assert.strictEqual(read.body?.bot?.color, "blue");
+    const exchanges = yield* request("/api/bots/nova/exchanges?threadId=unknown");
+    assert.strictEqual(exchanges.status, 200);
+    assert.deepStrictEqual(exchanges.body, { exchanges: [] });
+    assert.strictEqual((yield* request("/api/bots/nova/exchanges")).status, 400);
 
     assert.strictEqual((yield* request("/api/bots", post({ name: "" }))).status, 400);
     assert.strictEqual((yield* request("/api/bots", post({ name: "X", main: true }))).status, 400);
     const withDirectory = yield* request(
       "/api/bots",
-      post({ name: "Dot", workDirectory: "/work/dot" }),
+      post({ name: "Dot", workDirectory: workParent }),
     );
     assert.strictEqual(withDirectory.status, 201);
+    assert.strictEqual(withDirectory.body?.bot?.handle, "dot");
     assert.strictEqual(withDirectory.body?.bot?.projectId, "proj-bot");
-    assert.strictEqual(
-      (yield* request("/api/bots", post({ name: "Dot", workDirectory: "/work/bad\npath" }))).status,
-      400,
+    assert.isTrue(
+      (yield* fs.readFileString(path.join(workParent, "dot", "AGENT.md"))).includes(
+        "delegate_task",
+      ),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+    const rejected = yield* request(
+      "/api/bots",
+      post({ name: "Dot", workDirectory: "/work/bad\npath" }),
+    );
+    assert.strictEqual(rejected.status, 400);
+    assert.strictEqual(rejected.body?.error, "workDirectory is a path on one line.");
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );
 
 it.live("takes the next handle when another request claims it first", () =>
@@ -324,6 +345,19 @@ it.live(
           { id: "tailscale", connected: false },
           { id: "cloudflare", connected: false },
         ],
+      );
+      const stripe = connectors.body?.connectors?.find((connector) => connector.id === "stripe");
+      assert.strictEqual(stripe?.category, "finance");
+      assert.strictEqual(stripe?.connected, false);
+      assert.strictEqual(
+        stripe?.actions?.some((action) => action.id === "stripe_refund" && action.approval),
+        true,
+      );
+      const email = connectors.body?.connectors?.find((connector) => connector.id === "email");
+      assert.strictEqual(email?.category, "email");
+      assert.strictEqual(
+        email?.actions?.some((action) => action.id === "email_send" && action.approval),
+        true,
       );
 
       const second = yield* request("/api/bots", post({ name: "Poe" }));
@@ -519,6 +553,7 @@ it.live(
       const state = authUrl.searchParams.get("state") ?? "";
 
       // Hit the actual server-bound ephemeral loopback port as Google's redirect would.
+      const fetch = yield* FetchHttpClient.Fetch;
       const callbackRes = yield* Effect.promise(() =>
         fetch(`${boundRedirect}?state=${encodeURIComponent(state)}&code=4/ephemeral-code`),
       );
@@ -706,6 +741,13 @@ it.live("names Google's refusal without the code or the client secret", () =>
     );
     assert.deepStrictEqual(secretWrites, []);
     assert.strictEqual(emailConnected((yield* request("/api/bots/wren/connectors")).body), false);
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("requires orchestration read access before looking up a bot exchange", () =>
+  Effect.gen(function* () {
+    const request = yield* serveBots([AuthSettingsWriteScope]);
+    assert.strictEqual((yield* request("/api/bots/nova/exchanges?threadId=unknown")).status, 401);
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 

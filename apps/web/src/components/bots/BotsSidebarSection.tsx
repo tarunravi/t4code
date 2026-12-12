@@ -558,8 +558,10 @@ export function BotsSidebarSection(props: {
 
   return (
     <section
-      // Cancels the fixed header's bottom inset so "Threads" stacks right under the bots.
-      className="-mb-[var(--sidebar-content-inset)] flex flex-col"
+      // The header's coarse-pointer hit area extends 0.5rem under the icon row.
+      // The count sits below that slop so it does not take the New thread tap.
+      // The negative bottom margin lets "Threads" stack right under the bots.
+      className="mt-2 -mb-[var(--sidebar-content-inset)] flex flex-col"
       aria-label={gt`Bots`}
       data-bots-section
     >

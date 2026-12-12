@@ -914,14 +914,14 @@ function ThreadDetailBody(
       },
       action: {
         label: statusPending
-          ? gt("Stopping...")
+          ? gt`Stopping...`
           : botChat && helperStops === null
-            ? gt("Stop thread")
-            : gt("Stop", { $context: "verb, button" }),
+            ? gt`Stop thread`
+            : gt({ context: "verb, button" })`Stop`,
         accessibilityLabel:
           botChat && helperStops === null
-            ? gt("Stop all work on this thread")
-            : gt("Stop background work"),
+            ? gt`Stop all work on this thread`
+            : gt`Stop background work`,
         disabled: !props.canOperateThread || statusPending,
         onPress: () => void runStatusAction("stop"),
       },
@@ -2204,11 +2204,11 @@ function ThreadDetailBody(
                         placeholder={
                           props.activePendingApproval
                             ? props.activePendingApproval.supportsFeedback
-                              ? gt("Send feedback to decline this request")
-                              : gt("Send a message to decline and redirect the agent")
+                              ? gt`Send feedback to decline this request`
+                              : gt`Send a message to decline and redirect the agent`
                             : props.botName
-                              ? gt("Ask {name}", { name: props.botName })
-                              : gt("Ask anything")
+                              ? gt`Ask ${{ name: props.botName }}`
+                              : gt`Ask anything`
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

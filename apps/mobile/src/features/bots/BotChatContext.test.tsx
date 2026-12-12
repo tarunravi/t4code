@@ -1,16 +1,11 @@
+import "../../../test/botChatHost";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 
 import { BotChatScope } from "./BotChatContext";
-import { useBotChatScope, type BotSideView } from "./botChatScope";
-
-vi.mock("./BotSideConversationSheet", () => ({
-  BotSideConversationSheet: ({ view }: { view: BotSideView }) => (
-    <div role="dialog">{view.kind === "sent" ? view.exchangeId : view.senderBotId}</div>
-  ),
-}));
+import { useBotChatScope } from "./botChatScope";
 
 function OpenConversation() {
   const scope = useBotChatScope();
@@ -20,7 +15,6 @@ function OpenConversation() {
 }
 
 it("discards an open conversation when either part of its chat identity changes", () => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
   const render = (environmentId: string, threadId: string) =>
@@ -43,7 +37,12 @@ it("discards an open conversation when either part of its chat identity changes"
   try {
     render("first-environment", "common-thread");
     open();
-    expect(dialog()?.textContent).toBe("exchange");
+    expect(dialog()?.textContent).toContain("Ready for review?");
+    expect(dialog()?.textContent).toContain("Read-only");
+    act(() => dialog()!.querySelector("button")!.click());
+    expect(dialog()).toBeNull();
+    open();
+    expect(dialog()?.textContent).toContain("Ready for review?");
     render("second-environment", "common-thread");
     expect(dialog()).toBeNull();
     render("first-environment", "common-thread");

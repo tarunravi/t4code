@@ -47,7 +47,8 @@ vi.mock("../../lib/rootNavigation", () => ({
     else navigate();
   },
 }));
-import { startDevAutoConnect } from "./devAutoConnect";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { devAutoConnectAttemptAtom, startDevAutoConnect } from "./devAutoConnect";
 
 const PAIRING_URL = "http://192.168.1.10:3773/pair#token=abc";
 

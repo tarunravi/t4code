@@ -46,6 +46,8 @@ describe("compactDynamicToolOutput", () => {
     ];
     expect(compactDynamicToolOutput(result("Green."), "mcp__t3-code__message_bot")).toEqual({
       threadId: "bot-main:kai",
+      messageId: "bot-message:handoff-1",
+      runId: "run-1",
       botMessage: { status: "replied", bot, reply: "Green." },
     });
     // A long reply, even past the generic parse budget, keeps a prefix that fits the wire item.

@@ -1,8 +1,10 @@
-import type { ConnectorActionView } from "@t3tools/bots/connectorActions";
+import { useAtom } from "@effect/atom-react";
+import { placeEmailCards, type ConnectorActionView } from "@t3tools/bots/connectorActions";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { Atom } from "effect/reactivity";
 import { msg, useGT } from "gt-react-native";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
@@ -34,33 +36,48 @@ export interface EmailDraftFields {
   readonly body: string;
 }
 
+// A cached or in-flight list can predate an approval. Keep only confirmed decisions
+// for the lifetime of the chat's query cache. A successful decline returns no body.
+const emailDecisions = Atom.family((_chat: string) =>
+  Atom.make<ReadonlyMap<string, ConnectorActionView | null>>(new Map()).pipe(
+    Atom.setIdleTTL(5 * 60_000),
+  ),
+);
+
 /**
  * Drafts saved for this chat. Send email is the only control that delivers one.
  */
-export function useBotEmailActions(props: {
+export function useBotEmailCards(props: {
   readonly environmentId: EnvironmentId;
   readonly handle: string;
-  readonly threadId: string;
+  readonly threadId: string | null;
+  readonly canSend: boolean;
+  readonly bubbles: readonly { readonly id: string }[];
+  readonly markAt: ReadonlyMap<string, number>;
 }) {
   const query = useEnvironmentQuery(
-    botConnectorActionsAtom(props.environmentId, props.handle, props.threadId),
+    props.threadId
+      ? botConnectorActionsAtom(props.environmentId, props.handle, props.threadId)
+      : null,
   );
+  const chat = JSON.stringify([props.environmentId, props.handle, props.threadId]);
+  const [decisions, record] = useAtom(emailDecisions(chat));
   const send = useAtomCommand(sendBotConnectorAction, { reportFailure: false });
   const decline = useAtomCommand(declineBotConnectorAction, { reportFailure: false });
   const update = useAtomCommand(updateBotConnectorAction, { reportFailure: false });
   const [busyId, setBusyId] = useState<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drafts land on the server while this chat is open, and the timer stops when it closes
-  useEffect(() => {
-    const timer = setInterval(() => query.refresh(), 3000);
-    return () => clearInterval(timer);
-  }, [query]);
-
   const post = async (kind: "send" | "decline", actionId: string) => {
     setBusyId(actionId);
     const result = await (kind === "send" ? send : decline)({
       environmentId: props.environmentId,
       input: { handle: props.handle, actionId },
     });
+    if (result._tag === "Success") {
+      const receipt = result.value?.action;
+      if (kind === "decline" || (receipt?.status === "sent" && receipt.id === actionId)) {
+        record((current) => new Map(current).set(actionId, receipt ?? null));
+      }
+    }
     setBusyId(null);
     if (result._tag === "Failure" && isAtomCommandInterrupted(result)) return;
     query.refresh();
@@ -72,16 +89,55 @@ export function useBotEmailActions(props: {
       input: { handle: props.handle, actionId, ...draft },
     });
     if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result)) return null;
-      query.refresh();
+      if (!isAtomCommandInterrupted(result)) query.refresh();
       return m(msg("That draft could not be saved."));
     }
     query.refresh();
     return null;
   };
 
-  const actions = (query.data?.actions ?? []).filter((action) => action.status !== "declined");
-  return { actions, busyId, post, save };
+  const actions = new Map(decisions);
+  for (const action of query.data?.actions ?? []) {
+    const known = actions.get(action.id);
+    if (known === null || known?.status === "sent" || known?.status === "declined") continue;
+    actions.set(action.id, action);
+  }
+  const placed = placeEmailCards(
+    props.bubbles.map(({ id }) => ({
+      id,
+      atMs: props.markAt.get(id) ?? Number.MAX_SAFE_INTEGER,
+    })),
+    [...actions.values()].filter((action) => action !== null),
+  );
+  const before = new Map<string, ConnectorActionView[]>();
+  let receipts: ConnectorActionView[] = [];
+  const drafts: ConnectorActionView[] = [];
+  for (const slot of placed) {
+    if (slot.kind === "email") {
+      if (slot.place === "composer") drafts.push(slot.action);
+      else receipts.push(slot.action);
+    } else if (receipts.length > 0) {
+      before.set(slot.message.id, receipts);
+      receipts = [];
+    }
+  }
+  const list = (actions: readonly ConnectorActionView[], slot: string) =>
+    actions.length === 0 ? null : (
+      <EmailDraftList
+        key={`${chat}:${slot}`}
+        actions={actions}
+        busyId={busyId}
+        canSend={props.canSend}
+        onDecline={(id) => void post("decline", id)}
+        onSave={save}
+        onSend={(id) => void post("send", id)}
+      />
+    );
+  return {
+    insertBefore: (id: string) => list(before.get(id) ?? [], id),
+    insertAfterBubbles: list(receipts, "receipts"),
+    footer: list(drafts, "drafts"),
+  };
 }
 
 export function EmailDraftList(props: {
@@ -147,7 +203,11 @@ export function EmailDraftCard(props: {
     setBody(action.body);
   }
   const toText = action.to.join(", ");
-  const title = sent ? gt`Sent · ${{ to: toText }}` : gt`Draft · ${{ to: toText }}`;
+  const title = sent
+    ? gt`Sent · ${{ to: toText }}`
+    : action.status === "sending"
+      ? gt`Sending…`
+      : gt`Draft · ${{ to: toText }}`;
   // Older servers omit reply. `undefined !== null`, so the card must not read it.
   const replyMessages = action.reply?.messages ?? [];
 
@@ -304,13 +364,13 @@ export function EmailDraftCard(props: {
       {sent || saveError === null ? null : (
         <AppText style={{ color: "#FF3E51", fontSize: 14 }}>{saveError}</AppText>
       )}
-      {sent ? null : (
+      {action.status === "pending" ? (
         <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
           <Pressable
             accessibilityLabel={gt`Send email`}
             accessibilityRole="button"
             accessibilityState={{ disabled: !props.canSend || props.busy }}
-            disabled={!props.canSend || props.busy || action.status === "sending"}
+            disabled={!props.canSend || props.busy}
             onPress={() =>
               void save().then((error) => {
                 if (error === null) props.onSend();
@@ -347,7 +407,7 @@ export function EmailDraftCard(props: {
             </AppText>
           </Pressable>
         </View>
-      )}
+      ) : null}
     </View>
   );
 }

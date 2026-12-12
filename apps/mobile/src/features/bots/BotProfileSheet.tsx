@@ -1,4 +1,5 @@
 import { BOT_COLORS, BOT_SHAPES } from "@t3tools/bots/look";
+import type { BotHistoryRow } from "@t3tools/client-runtime/state/bot-history";
 import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useState } from "react";
@@ -8,11 +9,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { BotConnectorProfileNav } from "./botConnectorProfile";
 import { BotMascot, type BotMascotLook } from "./BotMascot";
 
 /**
  * The sheet behind the chat face. Edit is the shape and color picker.
- * Library, Computer, and Connectors are the rows we actually have.
+ * Configure bot lists this bot's services on the profile. A service opens its
+ * own setup, and Back returns here. There is no separate Connectors page.
  */
 export function BotProfileSheet(props: {
   readonly name: string;
@@ -24,18 +27,16 @@ export function BotProfileSheet(props: {
   readonly history: ReadonlyArray<{
     readonly key: string;
     readonly label: string;
-    readonly rows: ReadonlyArray<{
-      readonly id: string;
-      readonly title: string;
-      readonly description: string;
-      readonly running: boolean;
-      readonly openThreadId: string;
-    }>;
+    readonly rows: readonly BotHistoryRow[];
   }>;
   readonly onClose: () => void;
   readonly onLibrary: () => void;
-  readonly onHistory: (threadId: string) => void;
-  readonly onMessageBot?: () => void;
+  readonly onHistory: (row: BotHistoryRow) => void;
+  /**
+   * The parent-model control. Rendered in the Configure bot group, after the
+   * service rows. The profile does not own the picker.
+   */
+  readonly modelSetting?: ReactNode;
   readonly onComputer: () => void;
   readonly onShape: (shape: string) => void;
   readonly onColor: (color: string) => void;
@@ -50,11 +51,11 @@ export function BotProfileSheet(props: {
   const card = dark ? "#1C1C1E" : "#FFFFFF";
   const chrome = dark ? "#2C2C2E" : "#E4E4E7";
   const [editing, setEditing] = useState(false);
-  const [pageName, setPageName] = useState<"profile" | "library" | "connectors" | "history">(
-    "profile",
-  );
+  const [connectorId, setConnectorId] = useState<string | null>(null);
+  const [pageName, setPageName] = useState<"profile" | "library" | "history">("profile");
+  const atProfile = pageName === "profile" && connectorId === null;
 
-  return (
+  const profile = (
     <View
       testID="bot-profile"
       style={{
@@ -78,16 +79,20 @@ export function BotProfileSheet(props: {
         }}
       >
         <Pressable
-          accessibilityLabel={pageName === "profile" ? gt`Close` : gt`Back`}
+          accessibilityLabel={atProfile ? gt`Close` : gt`Back`}
           accessibilityRole="button"
           onPress={() => {
+            if (connectorId !== null) {
+              setConnectorId(null);
+              return;
+            }
             if (pageName === "profile") props.onClose();
             else setPageName("profile");
           }}
           style={circle(chrome)}
         >
           <SymbolView
-            name={pageName === "profile" ? "xmark" : "chevron.left"}
+            name={atProfile ? "xmark" : "chevron.left"}
             size={16}
             tintColor={foreground}
             type="monochrome"
@@ -114,22 +119,27 @@ export function BotProfileSheet(props: {
             props.history.map((group) => (
               <View key={group.key} style={{ gap: 4, marginBottom: 16 }}>
                 <AppText style={{ color: muted, fontSize: 13 }}>{group.label}</AppText>
-                {group.rows.map((row) => (
-                  <Pressable
-                    accessibilityLabel={row.title || gt`Subagent`}
-                    accessibilityRole="button"
-                    key={row.id}
-                    onPress={() => props.onHistory(row.openThreadId)}
-                    style={{ minHeight: 52, justifyContent: "center", paddingVertical: 6 }}
-                  >
-                    <AppText numberOfLines={1} style={{ color: foreground, fontSize: 17 }}>
-                      {row.title || (row.running ? gt`Working` : gt`Subagent`)}
-                    </AppText>
-                    <AppText numberOfLines={1} style={{ color: muted, fontSize: 13 }}>
-                      {row.description || (row.running ? gt`Working` : gt`Finished`)}
-                    </AppText>
-                  </Pressable>
-                ))}
+                {group.rows.map((row) => {
+                  const title = row.title || gt`Subagent`;
+                  const status = row.running ? gt`Working` : gt`Finished`;
+                  return (
+                    <Pressable
+                      accessibilityLabel={title}
+                      accessibilityValue={{ text: status }}
+                      accessibilityRole="button"
+                      key={JSON.stringify([row.environmentId, row.id])}
+                      onPress={() => props.onHistory(row)}
+                      style={{ minHeight: 52, justifyContent: "center", paddingVertical: 6 }}
+                    >
+                      <AppText numberOfLines={1} style={{ color: foreground, fontSize: 17 }}>
+                        {title}
+                      </AppText>
+                      <AppText numberOfLines={1} style={{ color: muted, fontSize: 13 }}>
+                        {status}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
               </View>
             ))
           )}
@@ -140,17 +150,11 @@ export function BotProfileSheet(props: {
             {gt`Pages, files, and apps this Bot makes show up here`}
           </AppText>
         </View>
-      ) : pageName === "connectors" ? (
+      ) : connectorId !== null ? (
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24 }}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         >
-          <AppText
-            accessibilityRole="header"
-            style={{ color: foreground, fontSize: 22, fontWeight: "700", paddingBottom: 12 }}
-          >
-            {gt`Connectors`}
-          </AppText>
           {props.connectors}
         </ScrollView>
       ) : (
@@ -165,12 +169,30 @@ export function BotProfileSheet(props: {
           <BotMascot bot={props.look} size={96} />
           <AppText
             accessibilityRole="header"
-            style={{ color: foreground, fontSize: 28, fontWeight: "700", marginTop: 12 }}
+            ellipsizeMode="tail"
+            numberOfLines={2}
+            style={{
+              color: foreground,
+              fontSize: 28,
+              fontWeight: "700",
+              marginTop: 12,
+              textAlign: "center",
+              width: "100%",
+            }}
           >
             {props.name}
           </AppText>
           {props.machine === undefined || props.machine === "" ? null : (
-            <AppText style={{ color: muted, fontSize: 15, marginTop: 4 }} testID="bot-home">
+            <AppText
+              style={{
+                color: muted,
+                fontSize: 15,
+                marginTop: 4,
+                textAlign: "center",
+                width: "100%",
+              }}
+              testID="bot-home"
+            >
               {gt`Runs on ${{ machine: props.machine }}`}
             </AppText>
           )}
@@ -232,30 +254,18 @@ export function BotProfileSheet(props: {
               {gt`Configure bot`}
             </AppText>
             <View style={group(card)}>
-              <ProfileRow
-                foreground={foreground}
-                icon="link"
-                label={gt`Connectors`}
-                muted={muted}
-                onPress={() => setPageName("connectors")}
-              />
-              {props.onMessageBot === undefined ? null : (
-                <ProfileRow
-                  foreground={foreground}
-                  icon="bubble.left.and.bubble.right"
-                  label={gt`Message a bot`}
-                  muted={muted}
-                  onPress={() => {
-                    props.onClose();
-                    props.onMessageBot?.();
-                  }}
-                />
-              )}
+              {props.connectors}
+              {props.modelSetting}
             </View>
           </View>
         </ScrollView>
       )}
     </View>
+  );
+  return (
+    <BotConnectorProfileNav onOpen={setConnectorId} openId={connectorId}>
+      {profile}
+    </BotConnectorProfileNav>
   );
 }
 

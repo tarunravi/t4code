@@ -3,6 +3,7 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   BotId,
+  type BotDelivery,
   type AssetCreateUrlResult,
   AuthStandardClientScopes,
   EnvironmentId,
@@ -725,6 +726,7 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** Served from `GET /api/bots`. */
     readonly bots?: ReadonlyArray<unknown>;
+    readonly botExchanges?: ReadonlyArray<BotDelivery>;
   },
 ): Disposable {
   threads = fixtures;
@@ -760,6 +762,14 @@ export function installFakeEnvironment(
         scopes: AuthStandardClientScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    }
+    if (url.pathname.endsWith("/exchanges") && options?.botExchanges) {
+      const id = url.searchParams.get("messageId");
+      return json({
+        exchanges: id
+          ? options.botExchanges.filter((entry) => entry.messageId === id)
+          : options.botExchanges.map((entry) => ({ ...entry, message: null, reply: null })),
       });
     }
     if (url.pathname === "/api/bots" && options?.bots !== undefined) {

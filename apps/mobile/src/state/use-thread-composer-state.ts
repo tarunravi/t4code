@@ -120,6 +120,7 @@ import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/co
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
+  composerModelPool,
   resolveComposerDispatchMode,
   type ActiveTurnComposerAction,
 } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -714,9 +715,13 @@ export function useThreadComposerState(input: {
       return null;
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
-    const modelSelection =
-      (botChat ? undefined : draft.modelSelection) ??
-      resolveThreadModelSelection(serverConfig, thread);
+    const draftModel = botChat ? undefined : draft.modelSelection;
+    const requested = draftModel ?? resolveThreadModelSelection(serverConfig, thread);
+    const pool =
+      botChat || (draftModel && draft.explicitAccount)
+        ? null
+        : composerModelPool(serverConfig, requested, thread.projectId);
+    const modelSelection = pool?.modelSelection ?? requested;
     const modelUnavailable =
       selectedEnvironmentRuntime?.connectionState === "connected" &&
       isModelSelectionUnavailable(serverConfig, modelSelection, thread.projectId);
@@ -946,10 +951,12 @@ export function useThreadComposerState(input: {
       appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] !== true &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
-    const picksAccount = picksThreadAccount(draftModel, thread, serverConfig?.providers);
-    const explicitAccount = botChat
-      ? undefined
-      : (draft.explicitAccount ?? (picksAccount ? true : undefined));
+    const explicitAccount = pool
+      ? false
+      : draftModel
+        ? (draft.explicitAccount ??
+          (picksThreadAccount(draftModel, thread, serverConfig?.providers) ? true : undefined))
+        : undefined;
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({

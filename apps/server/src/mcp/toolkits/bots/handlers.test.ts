@@ -1,4 +1,3 @@
-import * as NodeHttp from "node:http";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -20,8 +19,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
+import * as BotServices from "../../../testUtils/botServices.ts";
 import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as BotMemory from "../../../bots/BotMemory.ts";
@@ -29,14 +29,9 @@ import * as BotStore from "../../../bots/BotStore.ts";
 import * as BotTurnContext from "../../../bots/BotTurnContext.ts";
 import * as BotDatabase from "../../../bots/BotDatabase.ts";
 import { capSpentKey, usageDay } from "../../../bots/BotUsage.ts";
-import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as BotsHandlers from "./handlers.ts";
 import { BotsToolkit } from "./tools.ts";
 
@@ -116,7 +111,7 @@ const harness = (
     bots,
     Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
     ServerSettings.layerTest(),
-    Layer.mock(Orchestrator.OrchestratorV2)({
+    BotServices.orchestration({
       dispatch: (command) =>
         Effect.sync(() => {
           if (command.type === "thread.create" && command.managedByBotId !== undefined) {
@@ -135,7 +130,7 @@ const harness = (
         ),
       getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
     }),
-    Layer.mock(ThreadManagementService.ThreadManagementService)({
+    BotServices.threads({
       getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
       getShellSnapshot: (options) =>
         Effect.succeed({ threads: (options?.threadIds ?? []).map(shell) } as never),
@@ -147,7 +142,7 @@ const harness = (
           ],
         } as never),
     }),
-    Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({
+    BotServices.mcp({
       sendToThread: (_scope, input) =>
         Effect.sync(() => {
           world.sends.push(input);
@@ -188,7 +183,7 @@ const harness = (
           ].slice(0, input.limit),
         } as unknown as OrchestratorMcpThreadReadResult),
     }),
-    Layer.mock(ProjectService.ProjectService)({
+    BotServices.projects({
       bootstrap: ({ projectId }) =>
         Effect.succeed({ created: true, project: { id: projectId } as Project }),
     }),
@@ -545,7 +540,7 @@ it.layer(NodeServices.layer)("bot MCP tools", (it) => {
             projectId: "bot-project:bot-desk",
           },
         ];
-        const peerLayer = Layer.mock(PeerForwarding.PeerForwarding)({
+        const peerLayer = BotServices.peers({
           links: (scope) =>
             Effect.succeed({
               environmentId: scope.environmentId,
@@ -774,6 +769,46 @@ it.layer(NodeServices.layer)("bot MCP tools", (it) => {
       ),
   );
 
+  it.effect(
+    "connector list returns catalog actions and does not connect built-ins named at create",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const world = yield* newWorld;
+          const { call } = yield* session(world, { kind: "client", access: "full-access" });
+          expect(
+            yield* call("t3_bot_create", { name: "Wren", connectors: ["stripe", "email"] }),
+          ).toMatchObject({ handle: "wren" });
+          const listed = (yield* call("t3_bot_add_connector", {
+            bot: "wren",
+            name: "Field Notes",
+            description: "Pages this bot can read.",
+            connected: true,
+          })) as {
+            connectors?: ReadonlyArray<{
+              id: string;
+              kind: string;
+              connected: boolean;
+              category?: string;
+              actions?: ReadonlyArray<{ id: string; approval: boolean }>;
+            }>;
+          };
+          const stripe = listed.connectors?.find((row) => row.id === "stripe");
+          expect(stripe).toMatchObject({ connected: false, category: "finance" });
+          expect(stripe?.actions).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: "stripe_refund", approval: true }),
+            ]),
+          );
+          const notes = listed.connectors?.find((row) => row.id === "field-notes");
+          expect(notes).toMatchObject({ kind: "custom", connected: true });
+          expect(notes?.actions ?? []).not.toEqual(
+            expect.arrayContaining([expect.objectContaining({ id: "email_send" })]),
+          );
+        }),
+      ),
+  );
+
   it.effect("email_connect starts Google sign-in and does not take a mailbox", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -801,18 +836,11 @@ it.layer(NodeServices.layer)("bot MCP tools", (it) => {
         const url = new URL(String(started.authorizationUrl));
         const redirect = url.searchParams.get("redirect_uri") ?? "";
         const state = url.searchParams.get("state") ?? "";
-        const status = yield* Effect.promise(
-          () =>
-            new Promise<number>((resolve, reject) => {
-              const request = NodeHttp.get(
-                `${redirect}?state=${encodeURIComponent(state)}&code=4/fake`,
-                (response) => {
-                  response.resume();
-                  resolve(response.statusCode ?? 0);
-                },
-              );
-              request.on("error", reject);
-            }),
+        const status = yield* HttpClient.get(
+          `${redirect}?state=${encodeURIComponent(state)}&code=4/fake`,
+        ).pipe(
+          Effect.map((response) => response.status),
+          Effect.provide(FetchHttpClient.layer),
         );
         expect(status).toBeGreaterThanOrEqual(400);
       }),

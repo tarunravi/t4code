@@ -9,6 +9,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
 } from "@t3tools/contracts";
+import { createBotDeliveryQuery } from "@t3tools/client-runtime/state/bot-deliveries";
 import { botModelDefaultsKey } from "@t3tools/client-runtime/state/models";
 import { executeConnectedEnvironmentHttpRequest } from "@t3tools/client-runtime/state/environmentHttpAuth";
 import {
@@ -22,6 +23,8 @@ import { useMemo } from "react";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { useEnvironmentsWithScope } from "./session";
 import { serverEnvironment } from "./server";
+
+export const botDeliveries = createBotDeliveryQuery(connectionAtomRuntime);
 
 const botsList = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
   label: "mobile:bots:list",
@@ -164,6 +167,8 @@ export function botConnectorsAtom(environmentId: EnvironmentId, handle: string) 
 
 const botActionsQuery = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
   label: "mobile:bots:actions",
+  staleTimeMs: 0,
+  refreshIntervalMs: 3_000,
   execute: ({ handle, threadId }: { readonly handle: string; readonly threadId: string }) =>
     executeConnectedEnvironmentHttpRequest({
       group: "bots",

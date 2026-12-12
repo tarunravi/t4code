@@ -2,6 +2,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import { assert, it, vi } from "@effect/vitest";
 import {
+  BotId,
   EnvironmentId,
   EventId,
   CommandId,
@@ -12,6 +13,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -49,6 +51,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { diffThreadShell } from "./ShellStream.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
   buildBoundedThreadProjection,
@@ -16138,6 +16141,7 @@ it.effect("bot thread shells carry the latest visible message, clipped; others s
       role: "user" | "assistant",
       text: string,
       at: DateTime.Utc,
+      extra: Partial<OrchestrationV2ConversationMessage> = {},
     ) =>
       store.apply({
         id: EventId.make(`event:bot-shell:${id}`),
@@ -16157,32 +16161,117 @@ it.effect("bot thread shells carry the latest visible message, clipped; others s
           streaming: false,
           createdAt: at,
           updatedAt: at,
+          ...extra,
         },
       });
     const bot = ThreadId.make("bot-main:bot-shell");
     const plain = ThreadId.make("thread:bot-shell:plain");
-    for (const threadId of [bot, plain]) {
+    const managed = ThreadId.make("thread:bot-shell:managed");
+    for (const threadId of [bot, plain, managed]) {
       yield* store.apply({
         id: EventId.make(`event:bot-shell:${threadId}:created`),
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: threadFor(threadId),
+        payload: {
+          ...threadFor(threadId),
+          ...(threadId === managed ? { managedByBotId: BotId.make("bot-shell") } : {}),
+        },
       });
       yield* message(threadId, `${threadId}:ask`, "user", "Say hi.", now);
       yield* message(threadId, `${threadId}:reply`, "assistant", `Hi! ${"x".repeat(500)}`, later);
     }
-    const botShells = [
-      yield* store.getThreadShell(bot),
-      (yield* store.getShellSnapshot()).threads.find((row) => row.id === bot),
-      ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(bot)),
-    ];
-    for (const shell of botShells) {
-      assert.equal(shell?.latestVisibleMessage?.role, "assistant");
-      assert.equal(shell?.latestVisibleMessage?.id, MessageId.make(`${bot}:reply`));
-      assert.equal(shell?.latestVisibleMessage?.text.length, 280);
-      assert.isTrue(shell?.latestVisibleMessage?.text.startsWith("Hi! ") ?? false);
-    }
-    assert.isNull((yield* store.getThreadShell(plain))?.latestVisibleMessage ?? null);
+    const read = Effect.gen(function* () {
+      const shell = yield* store.getThreadShell(bot);
+      assert.isNotNull(shell);
+      const listed = (yield* store.getShellSnapshot()).threads.find((row) => row.id === bot);
+      const full = ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(bot));
+      for (const other of [listed, full]) {
+        assert.deepEqual(other?.latestVisibleMessage, shell.latestVisibleMessage);
+        assert.deepEqual(other?.latestBotReplyAt, shell.latestBotReplyAt);
+      }
+      return shell;
+    });
+    const first = yield* read;
+    assert.deepEqual(first.latestBotReplyAt, later);
+
+    assert.equal(first.latestVisibleMessage?.role, "assistant");
+    assert.equal(first.latestVisibleMessage?.id, MessageId.make(`${bot}:reply`));
+    assert.equal(first.latestVisibleMessage?.text.length, 280);
+    assert.isTrue(first.latestVisibleMessage?.text.startsWith("Hi! ") ?? false);
+    const ordinary = yield* store.getThreadShell(plain);
+    assert.isNull(ordinary?.latestVisibleMessage);
+    assert.notProperty(ordinary, "latestBotReplyAt");
+    const tagged = yield* store.getThreadShell(managed);
+    assert.deepEqual(tagged?.latestBotReplyAt, later);
+    assert.isNull(tagged?.latestVisibleMessage);
+
+    const at = (seconds: number) => DateTime.add(now, { seconds });
+    yield* message(bot, "bot-message:ask", "user", "Bot request", at(2), {
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: managed,
+    });
+    assert.deepEqual((yield* read).latestBotReplyAt, later);
+    yield* message(bot, "question", "user", "One more thing", at(3));
+    const seed = yield* store.getThreadProjection(
+      yield* addRolledBackRecoveryCandidate("bot-shell"),
+    );
+    const runId = RunId.make("run:bot-shell:silent");
+    const run = {
+      ...seed.runs[0]!,
+      id: runId,
+      threadId: bot,
+      status: "completed" as const,
+      userMessageId: MessageId.make("question"),
+      completedAt: at(4),
+    };
+    yield* store.apply({
+      id: EventId.make("event:silent"),
+      threadId: bot,
+      runId,
+      type: "run.created",
+      occurredAt: at(4),
+      payload: run,
+    });
+    yield* message(bot, "empty", "assistant", " \n\t", at(5));
+    yield* message(bot, "internal", "assistant", "Internal", at(6), { createdBy: "system" });
+    const waiting = yield* read;
+    assert.equal(waiting.latestVisibleMessage?.id, "question");
+    assert.deepEqual(waiting.latestRunCompletedAt, at(4));
+    assert.deepEqual(waiting.latestBotReplyAt, later);
+    assert.notProperty(diffThreadShell(first, waiting), "latestBotReplyAt");
+
+    yield* message(bot, "photo", "assistant", "", at(7), {
+      runId,
+      attachments: [
+        { type: "image", id: "pic", name: "pic.png", mimeType: "image/png", sizeBytes: 32 },
+      ],
+    });
+    const photo = yield* read;
+    assert.deepEqual(diffThreadShell(waiting, photo)?.latestBotReplyAt, at(7));
+    yield* store.apply({
+      id: EventId.make("event:rollback"),
+      threadId: bot,
+      runId,
+      type: "run.updated",
+      occurredAt: at(8),
+      payload: { ...run, status: "rolled_back" },
+    });
+    const rolledBack = yield* read;
+    assert.deepEqual(rolledBack.latestBotReplyAt, later);
+    yield* message(bot, `${bot}:reply`, "assistant", "", at(9));
+    const cleared = yield* read;
+    assert.isNull(cleared.latestBotReplyAt);
+    assert.isNull(diffThreadShell(rolledBack, cleared)?.latestBotReplyAt);
+
+    const { statements, tracer } = traceSqlStatements();
+    yield* store.getShellSnapshot().pipe(Effect.withTracer(tracer));
+    const reads = statements.filter((query) => query.includes("AS reply_at"));
+    assert.lengthOf(reads, 1);
+    const plan = (yield* queryPlan(reads[0])).join("\n");
+    assert.include(plan, "messages_latest_assistant_idx");
+    assert.include(plan, "messages_latest_user_idx");
+    assert.notInclude(plan, "TEMP B-TREE");
   }).pipe(Effect.provide(layerTest)),
 );

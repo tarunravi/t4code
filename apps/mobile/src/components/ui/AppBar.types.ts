@@ -85,6 +85,8 @@ export interface AppBarProps {
   /** Draws the subtitle in the accent color. */
   readonly subtitleAccent?: boolean;
   readonly actions?: ReadonlyArray<AppBarAction>;
+  /** iOS: keep the first action beside More on narrow bars, or just More at large text sizes. */
+  readonly collapseSecondaryActions?: boolean;
   /**
    * Pull-to-refresh is the gesture on both platforms. Android also lists this in the overflow
    * menu, or shows it as a button in a bottom sheet, where the sheet owns the pull.

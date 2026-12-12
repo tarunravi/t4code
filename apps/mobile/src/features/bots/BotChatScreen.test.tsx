@@ -1,138 +1,95 @@
-import type { ReactNode } from "react";
-import { act } from "react";
+import { approveEmail, emailList, native, TestVoiceSession } from "../../../test/botChatHost";
+import { RegistryContext } from "@effect/atom-react";
+import type { ConnectorActionView } from "@t3tools/bots/connectorActions";
+import * as Effect from "effect/Effect";
+import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import { act, useState } from "react";
+import { EnvironmentId } from "@t3tools/contracts";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-vi.mock("react-native", () => ({
-  AccessibilityInfo: { sendAccessibilityEvent: () => undefined },
-  ActivityIndicator: () => null,
-  KeyboardAvoidingView: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
-  Linking: { openSettings: () => Promise.resolve() },
-  Platform: { OS: "ios" },
-  Text: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
-  ScrollView: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
-  TextInput: ({
-    placeholder,
-    accessibilityLabel,
-  }: {
-    readonly placeholder?: string;
-    readonly accessibilityLabel?: string;
-  }) => <input aria-label={accessibilityLabel} placeholder={placeholder} />,
-  Pressable: ({
-    children,
-    onPress,
-    accessibilityLabel,
-  }: {
-    readonly children?: ReactNode;
-    readonly onPress?: () => void;
-    readonly accessibilityLabel?: string;
-  }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress} type="button">
-      {children}
-    </button>
-  ),
-  View: ({
-    children,
-    style,
-    testID,
-  }: {
-    readonly children?: ReactNode;
-    readonly style?:
-      | { readonly backgroundColor?: string }
-      | readonly { readonly backgroundColor?: string }[];
-    readonly testID?: string;
-  }) => {
-    const entries = Array.isArray(style) ? style : style === undefined ? [] : [style];
-    const background = entries.find(
-      (entry) => entry.backgroundColor !== undefined,
-    )?.backgroundColor;
-    return (
-      <div data-bg={background} data-testid={testID}>
-        {children}
-      </div>
-    );
-  },
-  StyleSheet: { absoluteFill: {}, absoluteFillObject: {} },
-}));
-
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
-
-vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
-}));
-
-vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({ name }: { readonly name: string }) => <i data-symbol={name} />,
-}));
-
-vi.mock("expo-blur", () => ({
-  BlurView: () => null,
-}));
-
-vi.mock("react-native-svg", () => ({
-  default: () => null,
-  Defs: () => null,
-  LinearGradient: () => null,
-  Rect: () => null,
-  Stop: () => null,
-}));
-
-vi.mock("react-native-reanimated", () => ({
-  default: {
-    View: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
-  },
-  Easing: {
-    cubic: (value: number) => value,
-    inOut: (easing: unknown) => easing,
-    out: (easing: unknown) => easing,
-    quad: (value: number) => value,
-  },
-  ReduceMotion: { System: "system" },
-  useAnimatedStyle: (updater: () => unknown) => updater(),
-  useDerivedValue: (updater: () => unknown) => ({ value: updater() }),
-  useReducedMotion: () => false,
-  withTiming: (value: unknown) => value,
-}));
-
-vi.mock("react-native-worklets", () => ({
-  scheduleOnRN: (fn: () => void) => fn(),
-}));
-
-vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({
-    themeAppearance: "light",
-    themeVariables: {
-      "--color-screen": "#fcfcfc",
-      "--color-foreground": "#27272a",
-      "--color-foreground-muted": "#6f6f79",
-    },
-  }),
-}));
-
-vi.mock("./BotMascot", () => ({
-  BotMascot: () => <span data-mascot="" />,
-}));
-
-vi.mock("../../native/SelectableMarkdownText", () => ({
-  SelectableMarkdownText: ({ markdown }: { readonly markdown: string }) => (
-    <div data-markdown={markdown}>{markdown}</div>
-  ),
-}));
-
-vi.mock("./BotMarkdown", () => ({
-  BotMarkdown: ({ text }: { readonly text: string }) => <div data-markdown={text}>{text}</div>,
-}));
-
-vi.mock("./BotChatRows", () => ({
-  CompactBubbleMenu: ({ children }: { readonly children: unknown }) => children,
-}));
-
+import { createVoiceInputTarget, VoiceInputSession } from "../voice-input/voiceInputSession";
+import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { BotChatScreen } from "./BotChatScreen";
-import { BOT_CHAT_BOT_BUBBLE_LIGHT, botUserBubble } from "./botChatBubbles";
+import { useBotEmailCards } from "./EmailActionCards";
+import { BOT_CHAT_BOT_BUBBLE_LIGHT, botUserBubble, bubblesFromEntries } from "./botChatBubbles";
 
 const look = { handle: "wren", shape: "squircle" as const, color: "black" };
+
+it("shows the current bot working without exposing tool labels or moving focus or scroll", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const render = (text: string, working: boolean, activity: string | null = null, bot = look) =>
+    act(() =>
+      root.render(
+        <BotChatScreen
+          bubbles={text ? [{ id: "reply", side: "bot", text }] : []}
+          draft="Next question"
+          look={bot}
+          name={bot.handle}
+          onBack={() => undefined}
+          onChangeDraft={() => undefined}
+          onOpenMessaged={() => undefined}
+          onOpenProfile={() => undefined}
+          onSend={() => undefined}
+          sendFill="#2A92FE"
+          sendIcon="#FFFFFF"
+          sending={false}
+          working={working}
+          activity={activity}
+        />,
+      ),
+    );
+  await render("", true);
+  const input = container.querySelector("input")!;
+  const progress = () => container.querySelector('[role="progressbar"]');
+  const mascot = () => progress()?.querySelector<HTMLElement>("[data-mascot]")?.dataset;
+  input.focus();
+  expect(progress()?.ariaBusy).toBe("true");
+  expect(progress()?.textContent).toBe("Working…");
+  expect(mascot()?.mascot).toBe("wren");
+  expect(mascot()?.bouncing).toBe("true");
+  expect(progress()?.hasAttribute("aria-valuenow")).toBe(false);
+  expect(container.querySelector("[data-spinner]")).toBeNull();
+  expect(container.textContent).not.toContain("Say hi");
+  expect(container.querySelector('section [role="progressbar"]')).toBeNull();
+  native.scrollToEnd.mockClear();
+  native.scroll(100);
+  render("Checking", true, "Read file");
+  act(() => native.reduceMotion(true));
+  native.resize();
+  expect(native.scrollToEnd).not.toHaveBeenCalled();
+  expect(progress()?.ariaLabel).toBe("Working…");
+  expect(container.textContent).not.toContain("Read file");
+  expect(mascot()?.bouncing).toBe("false");
+  act(() => native.reduceMotion(false));
+  native.scroll(500);
+  render("Checking results", true, "Working · Used 1 tool");
+  native.resize();
+  expect(native.scrollToEnd).toHaveBeenCalledOnce();
+  expect(progress()?.textContent).toBe("Working…");
+  expect(mascot()?.bouncing).toBe("true");
+  expect(container.querySelector("section")?.textContent).toBe("Checking results");
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Next question");
+  render("Checking results", false, "Needs you");
+  expect(progress()).toBeNull();
+  expect(container.textContent).toContain("Needs you");
+  expect(container.querySelector('[data-bouncing="true"]')).toBeNull();
+  render("Checking results", true, "Read file", { ...look, handle: "atlas", color: "white" });
+  expect(mascot()?.mascot).toBe("atlas");
+  expect(progress()?.textContent).toBe("Working…");
+  render("Checking results", false, "Failed");
+  expect(progress()).toBeNull();
+  expect(container.textContent).toContain("Failed");
+  render("Done", false);
+  expect(progress()).toBeNull();
+  expect(container.textContent).not.toContain("Failed");
+  act(() => root.unmount());
+  container.remove();
+});
 
 it.each([false, true])("renders a pending question with composer enabled = %s", (canCompose) => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -154,11 +111,13 @@ it.each([false, true])("renders a pending question with composer enabled = %s", 
         sendFill="#2A92FE"
         sendIcon="#FFFFFF"
         sending={false}
-        working={false}
+        working
       />,
     ),
   );
   expect(container.textContent).toContain("Which files should I use?");
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(container.textContent).not.toContain("Working");
   expect(container.querySelector("input") !== null).toBe(canCompose);
   act(() => root.unmount());
 });
@@ -213,6 +172,11 @@ it("renders a bot chat with a gray bubble, a centered name, and the capsule comp
   expect(userBubble?.getAttribute("data-bg")).toBe(botUserBubble(look).fill);
   expect(container.querySelector("[data-symbol='gearshape']")).toBeNull();
   expect(container.querySelector("[aria-label='More']")).toBeNull();
+  expect(container.querySelector("[data-symbol='ellipsis']")).not.toBeNull();
+  expect(container.querySelector("[aria-label='Wren actions']")).not.toBeNull();
+  const name = [...container.querySelectorAll("span")].find((node) => node.textContent === "Wren");
+  expect(name?.getAttribute("data-lines")).toBe("1");
+  expect(name?.getAttribute("data-align")).toBe("center");
   const input = container.querySelector("input");
   expect(input?.getAttribute("placeholder")).toBe("Ask Wren");
   expect(container.querySelector("[data-symbol='plus']")).not.toBeNull();
@@ -254,6 +218,7 @@ it("greets a brand new bot with the mascot", () => {
   );
   expect(container.textContent).toContain("Say hi to Wren");
   expect(container.querySelectorAll("[data-mascot]").length).toBeGreaterThan(1);
+  expect(container.querySelector('[data-bouncing="true"]')).toBeNull();
   act(() => root.unmount());
 });
 
@@ -300,44 +265,10 @@ it("paints the person's bubble in the bot colour and keeps the reply's markdown"
   act(() => root.unmount());
 });
 
-it("lists another bot in the chat and opens that bot's message line here", () => {
+it("opens an incoming bot conversation and a message this bot sent", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  const container = document.createElement("div");
-  const root = createRoot(container);
   const open = vi.fn();
   const from = vi.fn();
-  const choose = vi.fn();
-  act(() =>
-    root.render(
-      <BotChatScreen
-        botChoices={[{ id: "desk", name: "Desk Helper" }]}
-        bubbles={[{ id: "m1", side: "messaged", name: "Desk Helper" }]}
-        draft=""
-        look={look}
-        name="Wren"
-        onBack={() => undefined}
-        onCancelBotChoice={() => undefined}
-        onChangeDraft={() => undefined}
-        onChooseBot={choose}
-        onOpenMessaged={open}
-        onOpenProfile={() => undefined}
-        onSend={() => undefined}
-        sendFill="#2A92FE"
-        sendIcon="#FFFFFF"
-        sending={false}
-        working={false}
-      />,
-    ),
-  );
-  expect(container.textContent).toContain("Desk Helper");
-  expect(container.textContent).toContain("This stays in the chat.");
-  expect(container.textContent).not.toContain("Thread");
-  act(() => {
-    container.querySelector<HTMLButtonElement>("[aria-label='Desk Helper']")?.click();
-  });
-  expect(choose).toHaveBeenCalledWith("desk");
-  act(() => root.unmount());
-
   const chat = document.createElement("div");
   const chatRoot = createRoot(chat);
   act(() =>
@@ -363,30 +294,318 @@ it("lists another bot in the chat and opens that bot's message line here", () =>
       />,
     ),
   );
-  expect(chat.textContent).toContain("Message to");
-  expect(chat.textContent).toContain("Message from");
-  expect(chat.textContent).toContain("Hello from the desk");
+  expect(chat.textContent).toContain("Messaged Desk Helper");
+  expect(chat.textContent).toContain("Desk Helper messaged you");
+  expect(chat.textContent).not.toContain("Hello from the desk");
+  expect(chat.textContent).not.toContain("Message a bot");
+  expect(chat.querySelector("[aria-label='Message a bot']")).toBeNull();
   act(() => {
-    chat.querySelector<HTMLButtonElement>("[aria-label='Message to Desk Helper']")?.click();
-    chat.querySelector<HTMLButtonElement>("[aria-label='Message from Desk Helper']")?.click();
+    chat.querySelector<HTMLButtonElement>("[aria-label='Messaged Desk Helper']")?.click();
+    chat.querySelector<HTMLButtonElement>("[aria-label='Desk Helper messaged you']")?.click();
   });
   expect(open).toHaveBeenCalledWith("m1");
-  expect(from).toHaveBeenCalledWith("Desk Helper");
+  expect(from).toHaveBeenCalledWith("f1");
   act(() => chatRoot.unmount());
 });
 
-it("starts dictation when the microphone is pressed, even if voice is unavailable", () => {
+const chat = {
+  name: "Wren",
+  look,
+  bubbles: [],
+  sending: false,
+  working: false,
+  sendFill: "#2A92FE",
+  sendIcon: "#FFFFFF",
+  onBack: vi.fn(),
+  onOpenMessaged: vi.fn(),
+  onOpenProfile: vi.fn(),
+};
+
+it("keeps sent mail in scroll history across stale lists, later messages and reopening", async () => {
+  const registry = AtomRegistry.make();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const environmentId = EnvironmentId.make("env");
+  const list = emailList(environmentId, "wren", "thread");
+  const draft: ConnectorActionView = {
+    id: "reply",
+    status: "pending",
+    connector: "email",
+    action: "send",
+    to: ["reader@example.test"],
+    cc: [],
+    subject: "New subject",
+    body: "New body",
+    error: null,
+    from: null,
+    sentAt: null,
+    createdAt: "2026-12-01T10:05:00Z",
+    reply: null,
+  };
+  const receipt = { ...draft, status: "sent" as const, sentAt: "2026-12-01T10:06:00Z" };
+  const older = { ...receipt, id: "older", subject: "Older", createdAt: "2026-12-01T09:00:00Z" };
+  const refresh = (...actions: ConnectorActionView[]) =>
+    act(() => registry.set(list, AsyncResult.success({ actions })));
+  const initial = [{ id: "a", side: "bot" as const, text: "First message" }];
+  function Chat({ handle, later }: { handle: string; later: boolean | "optimistic" }) {
+    const bubbles = later
+      ? [...initial, { id: "b", side: "user" as const, text: "Later message" }]
+      : initial;
+    const email = useBotEmailCards({
+      environmentId,
+      handle,
+      threadId: "thread",
+      canSend: true,
+      bubbles,
+      markAt: new Map([
+        ["a", Date.parse("2026-12-01T10:00:00Z")],
+        [later === "optimistic" ? "unrelated" : "b", Date.parse("2026-12-01T10:10:00Z")],
+      ]),
+    });
+    return (
+      <BotChatScreen
+        {...chat}
+        {...email}
+        bubbles={bubbles}
+        draft=""
+        onChangeDraft={vi.fn()}
+        onSend={vi.fn()}
+      />
+    );
+  }
+  const show = (handle: string, later: boolean | "optimistic") =>
+    act(() =>
+      root.render(
+        <RegistryContext value={registry}>
+          <Chat key={handle} handle={handle} later={later} />
+        </RegistryContext>,
+      ),
+    );
+  const history = () => container.querySelector("section")!.textContent;
+  const send = () => container.querySelector<HTMLButtonElement>('[aria-label="Send email"]');
+  show("wren", false);
+  refresh(draft, older);
+  expect(send()?.disabled).toBe(false);
+  approveEmail.mockReturnValueOnce(Effect.succeed({ action: receipt }));
+  await act(async () => send()!.click());
+  // The next list was read before the approval completed.
+  refresh(draft, older);
+  expect(send()).toBeNull();
+  expect(history()).toMatch(/Older.*First message.*New subject/);
+  native.scroll(40);
+  native.scrollToEnd.mockClear();
+  show("wren", "optimistic");
+  expect(history()).toMatch(/Older.*First message.*New subject.*Later message/);
+  show("wren", true);
+  refresh(draft, older);
+  native.resize();
+  expect(native.scrollToEnd).not.toHaveBeenCalled();
+  expect(send()).toBeNull();
+  expect(history()).toMatch(/Older.*First message.*New subject.*Later message/);
+  show("other", true);
+  expect(container.textContent).not.toContain("New subject");
+  expect(container.textContent).not.toContain("Older");
+  show("wren", true);
+  refresh(draft, older);
+  expect(send()).toBeNull();
+  refresh(receipt, older, draft);
+  expect(send()).toBeNull();
+  expect(history().match(/New subject/g)).toHaveLength(1);
+  const retry = { ...draft, id: "retry", error: "Delivery failed" };
+  refresh(retry, receipt, older);
+  expect(history()).toMatch(/Later message.*Delivery failed.*Send email/);
+  expect(send()?.disabled).toBe(false);
+  refresh({ ...retry, status: "sending", error: null }, receipt, older);
+  expect(send()).toBeNull();
+  refresh(retry, receipt, older);
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>(`[aria-label="Don't send"]`)!.click(),
+  );
+  refresh(retry, receipt, older);
+  expect(send()).toBeNull();
+  expect(history()).not.toContain("Delivery failed");
+  expect(approveEmail).toHaveBeenCalledOnce();
+  act(() => root.unmount());
+  registry.dispose();
+});
+
+it("lets UIKit paste text once, blocks partial sends and reopens an image-only message", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
-  const onStart = vi.fn();
+  const prepared = Promise.withResolvers<boolean>();
+  const onPasteImages = vi.fn(() => prepared.promise);
+  const onSend = vi.fn();
+  const onChangeDraft = vi.fn();
+  const image = {
+    id: "photo",
+    type: "image" as const,
+    name: "pasted-image.png",
+    mimeType: "image/png",
+    sizeBytes: 4,
+  };
+  const render = (draft: string, attached = false) =>
+    root.render(
+      <BotChatScreen
+        {...chat}
+        environmentId={EnvironmentId.make("env")}
+        bubbles={bubblesFromEntries([
+          {
+            kind: "user",
+            id: "sent",
+            text: ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+            attachments: [image],
+            context: undefined,
+            runId: null,
+          },
+        ])}
+        draft={draft}
+        attachments={attached ? [{ ...image, previewUri: "file:///paste.png" }] : []}
+        onPasteImages={onPasteImages}
+        onChangeDraft={onChangeDraft}
+        onSend={onSend}
+      />,
+    );
+  act(() => render("ac"));
+  expect(container.querySelector('[data-image="photo"]')).not.toBeNull();
+  expect(container.textContent).not.toContain(ATTACHMENT_ONLY_BOOTSTRAP_PROMPT);
+  const input = container.querySelector("input")!;
+  const send = container.querySelector<HTMLButtonElement>('[aria-label="Send"]')!;
+  act(() => {
+    input.value = "abc";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    native.paste({ type: "text", value: "b" });
+    native.paste({ type: "images", uris: ["file:///paste.png", "file:///paste.png"] });
+  });
+  expect(onChangeDraft.mock.calls).toEqual([["abc"]]);
+  expect(onPasteImages.mock.calls).toEqual([[["file:///paste.png"]]]);
+  expect(send.disabled).toBe(true);
+  await act(async () => prepared.resolve(false));
+  expect(onSend).not.toHaveBeenCalled();
+  expect(send.disabled).toBe(false);
+  act(() => native.paste({ type: "unsupported" }));
+  expect(native.alert).toHaveBeenCalledWith("Could not paste images");
+  act(() => render("", true));
+  act(() => send.click());
+  expect(onSend).toHaveBeenCalledOnce();
+  act(() => render(""));
+  expect(send.disabled).toBe(true);
+  act(() => root.unmount());
+});
+
+it("records, cancels and replaces the selection once without sending; offers error recovery", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onSend = vi.fn();
+  const onVoiceSettings = vi.fn();
+  const record = vi.fn();
+  const changed = vi.fn();
+  const transcriber = {
+    prepare: async () => ({ locale: "en-US", transcribe: async () => "green" }),
+  };
+  const getTranscriber = vi.fn((): typeof transcriber | null => transcriber);
+  const requestPermission = vi.fn(async () => ({ granted: true, canAskAgain: true }));
+  const session = new VoiceInputSession({
+    recorder: {
+      uri: "file:///voice.m4a",
+      prepareToRecordAsync: async () => {},
+      record,
+      stop: async () => {},
+    },
+    getTranscriber,
+    requestPermission,
+    configureRecording: async () => {},
+    releaseRecording: async () => {},
+    sampleRecording: () => null,
+    publishAudioLevels: vi.fn(),
+    deleteRecording: vi.fn(),
+    keepAwake: () => vi.fn(),
+  });
+  function Composer() {
+    const [draft, setDraft] = useState("a red apple");
+    const [selection, setSelection] = useState({ start: 2, end: 5 });
+    const voice = useVoiceInputController({
+      ownerKey: "env:bot-chat:wren",
+      label: chat.name,
+      readDraftMessage: () => draft,
+      selection,
+      onChangeDraftMessage: (text) => {
+        changed(text);
+        setDraft(text);
+      },
+      onChangeSelection: setSelection,
+    });
+    return (
+      <BotChatScreen
+        {...chat}
+        draft={draft}
+        onChangeDraft={setDraft}
+        onSend={onSend}
+        onVoiceSettings={onVoiceSettings}
+        voice={{
+          ...voice,
+          selection,
+          onStart: voice.start,
+          onStop: voice.stop,
+          onCancel: voice.cancel,
+          onChangeSelection: setSelection,
+        }}
+      />
+    );
+  }
+  const tap = (label: string) =>
+    act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  act(() =>
+    root.render(
+      <TestVoiceSession value={session}>
+        <Composer />
+      </TestVoiceSession>,
+    ),
+  );
+  await tap("Start dictation");
+  expect(record).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("0:00");
+  await tap("Cancel dictation");
+  expect(container.querySelector("input")?.value).toBe("a red apple");
+  await tap("Start dictation");
+  await tap("Finish dictation");
+  expect(changed.mock.calls).toEqual([["a green apple"]]);
+  expect(container.querySelector("input")?.value).toBe("a green apple");
+  requestPermission.mockResolvedValueOnce({ granted: false, canAskAgain: false });
+  await tap("Start dictation");
+  expect(container.textContent).toContain("Microphone access is required");
+  await tap("Open microphone settings");
+  expect(native.settings).toHaveBeenCalledOnce();
+  getTranscriber.mockReturnValueOnce(null);
+  await tap("Start dictation");
+  expect(container.textContent).toContain("Voice transcription is not available");
+  await tap("Voice");
+  expect(onVoiceSettings).toHaveBeenCalledOnce();
+  await act(() =>
+    session.start(createVoiceInputTarget("other", () => "", vi.fn(), { start: 0, end: 0 })),
+  );
+  await tap("Start dictation");
+  expect(native.alert).toHaveBeenCalledWith("Another voice recording is already active.");
+  expect(session.ownerKey).toBe("other");
+  await act(async () => session.controller.cancel());
+  expect(onSend).not.toHaveBeenCalled();
+  act(() => root.unmount());
+  session.dispose();
+});
+
+it("centers a long name on one line between the back and actions controls", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const longName = "North Side Apartment Search Assistant";
   act(() =>
     root.render(
       <BotChatScreen
         bubbles={[]}
         draft=""
         look={look}
-        name="Wren"
+        name={longName}
         onBack={() => undefined}
         onChangeDraft={() => undefined}
         onOpenMessaged={() => undefined}
@@ -395,26 +614,20 @@ it("starts dictation when the microphone is pressed, even if voice is unavailabl
         sendFill="#2A92FE"
         sendIcon="#FFFFFF"
         sending={false}
-        voice={{
-          state: { phase: "idle", error: null, errorAction: null },
-          isAvailable: false,
-          elapsedSeconds: 0,
-          audioLevels: { value: [] } as never,
-          selection: { start: 0, end: 0 },
-          onStart,
-          onStop: () => undefined,
-          onCancel: () => undefined,
-          onChangeSelection: () => undefined,
-        }}
         working={false}
       />,
     ),
   );
-  expect(container.querySelector("[data-symbol='mic']")).not.toBeNull();
-  expect(container.querySelector("[data-symbol='waveform']")).toBeNull();
-  act(() => {
-    container.querySelector<HTMLButtonElement>("[aria-label='Start dictation']")?.click();
-  });
-  expect(onStart).toHaveBeenCalledTimes(1);
+  const labels = [...container.querySelectorAll("button")].map((node) =>
+    node.getAttribute("aria-label"),
+  );
+  const back = labels.indexOf("Back");
+  expect(labels[back + 1]).toBe(`${longName} profile`);
+  expect(labels[back + 2]).toBe(`${longName} actions`);
+  const title = [...container.querySelectorAll("span")].find(
+    (node) => node.textContent === longName,
+  );
+  expect(title?.getAttribute("data-lines")).toBe("1");
+  expect(title?.getAttribute("data-align")).toBe("center");
   act(() => root.unmount());
 });

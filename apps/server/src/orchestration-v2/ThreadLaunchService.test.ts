@@ -24,6 +24,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  OrchestrationV2ThreadLaunchError,
   OrchestrationV2ThreadProjectionJson,
   ScheduledTaskId,
   type ServerProvider,
@@ -79,6 +80,7 @@ import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -168,7 +170,22 @@ function makeHarness(options: HarnessOptions = {}) {
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
     layerRegistry,
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      settings: options.serverSettings,
+      providerInstances: {
+        listInstances: Effect.succeed(
+          (options.providers ?? []).map(
+            (provider) =>
+              ({
+                instanceId: provider.instanceId,
+                snapshot: { getSnapshot: Effect.succeed(provider) },
+              }) as ProviderInstance,
+          ),
+        ),
+      },
+    },
   );
   const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
@@ -388,6 +405,72 @@ function launchInput(input: {
     creationSource: "web" as const,
   };
 }
+
+it.effect.each([false, true])(
+  "launches a logical Codex chat only with a verified workspace (verified = %s)",
+  (verified) => {
+    const providers = [modelSelection.instanceId, ProviderInstanceId.make("codex_other")].map(
+      (instanceId, index): ServerProvider => ({
+        instanceId,
+        driver: adapter.driver,
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: {
+          status: "authenticated",
+          type: "chatgpt",
+          email: `test-${index}@example.com`,
+          ...(verified && index === 0 ? { workspaceId: "workspace-a" } : {}),
+        },
+        checkedAt: project.createdAt,
+        models: [
+          { slug: modelSelection.model, name: "Codex", isCustom: false, capabilities: null },
+        ],
+        slashCommands: [],
+        skills: [],
+      }),
+    );
+    const harness = makeHarness({
+      providers,
+      serverSettings: {
+        accountPools: { [adapter.driver]: true },
+        providerInstances: Object.fromEntries(
+          providers.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
+        ),
+      },
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const input = {
+        ...launchInput({
+          command: "missing-workspace",
+          thread: "thread:unverified",
+          message: "Hello",
+        }),
+        explicitAccount: false,
+      };
+      if (verified) {
+        const result = yield* launches.launch(input);
+        assert.equal(result.projection.runs[0]?.providerInstanceId, modelSelection.instanceId);
+        return;
+      }
+      const error = yield* launches.launch(input).pipe(Effect.flip);
+      assert.ok(error._tag === "ThreadLaunchError");
+      const codec = Schema.toCodecJson(OrchestrationV2ThreadLaunchError);
+      const wire = yield* Schema.encodeEffect(codec)(ThreadMessageIntake.launchErrorForWire(error));
+      const decoded = yield* Schema.decodeEffect(codec)(wire);
+      assert.equal(
+        decoded.message,
+        "No verified account is available for this model. Check Settings → Providers or choose another model.",
+      );
+      assert.isUndefined(decoded.cause);
+      assert.isUndefined(decoded.threadIdTaken);
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      assert.isNull(yield* threads.getThreadShell(input.threadId));
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
 
 const forkSideChat = (
   threads: ThreadManagement.ThreadManagementService["Service"],
@@ -2358,6 +2441,7 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
     assert.ok(duplicate.failure._tag === "ThreadLaunchError");
     assert.equal(duplicate.failure.operation, "create-thread");
     assert.propertyVal(duplicate.failure.cause, "_tag", "OrchestratorThreadAlreadyExistsError");
+    assert.isTrue(ThreadMessageIntake.launchErrorForWire(duplicate.failure).threadIdTaken);
     assert.equal((yield* claimedFiles).length, 1);
     assert.deepEqual(yield* fs.readFile(storedPath), new Uint8Array([1, 2, 3, 4]));
     assert.deepEqual(yield* fs.readFile(pendingPath), new Uint8Array([1, 2, 3, 4]));
@@ -2367,7 +2451,11 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
       commandId: CommandId.make("intake-no-project"),
       projectId: ProjectId.make("missing-project"),
     }).pipe(Effect.flip);
-    assert.equal(missingProject._tag, "ThreadLaunchError");
+    assert.ok(missingProject._tag === "ThreadLaunchError");
+    assert.equal(
+      ThreadMessageIntake.launchErrorForWire(missingProject).message,
+      "Failed to launch thread",
+    );
     assert.equal((yield* claimedFiles).length, 1);
     const missingThread = yield* dispatchIntakeCommand({
       type: "message.dispatch",

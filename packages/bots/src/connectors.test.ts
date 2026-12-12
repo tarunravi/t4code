@@ -1,11 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 
 import { parseBotHttpPath } from "./httpPath.ts";
 import { parseNewBotInput } from "./settings.ts";
 import {
   EMAIL_OAUTH_CLIENT_SECRETS,
   EMAIL_SWITCH_ERROR,
+  BotConnector,
+  browseConnectors,
   builtinConnectorRow,
+  connectorActionsFor,
+  connectorFilterIds,
+  connectorSurface,
   emailCallbackCode,
   emailOAuthClient,
   emailProviderOf,
@@ -21,8 +28,9 @@ import {
   readEmailCallback,
   readEmailTokenResponse,
   startEmailConnect,
-  type BotConnector,
 } from "./connectors.ts";
+
+const decodeConnector = Schema.decodeExit(BotConnector);
 
 describe("bot connectors", () => {
   it("lists the five defaults disconnected until a row says otherwise", () => {
@@ -424,5 +432,104 @@ describe("bot connectors", () => {
     assert.strictEqual(roundTripped.find((c) => c.id === "stripe")?.account, "Acme Corp");
     assert.strictEqual(roundTripped.find((c) => c.id === "revenuecat")?.connected, false);
     assert.strictEqual(roundTripped.find((c) => c.id === "cloudflare")?.connected, true);
+    assert.deepStrictEqual(
+      connectorActionsFor(roundTripped.find((c) => c.id === "stripe")!).map((action) => action.id),
+      ["stripe_balance", "stripe_customers", "stripe_charges", "stripe_refund"],
+    );
+  });
+
+  it("keeps a server connector the catalog does not name, with only that connector's actions", () => {
+    const notes: BotConnector = {
+      id: "notes",
+      name: "Field Notes",
+      description: "Pages this bot can read.",
+      kind: "builtin",
+      connected: true,
+      account: "Field notebook",
+      category: "notes",
+      scopes: ["notes.read"],
+      actions: [{ id: "notes_read", title: "Read a note", approval: false }],
+    };
+    const stored = presentConnectors([notes]);
+    const storedNotes = stored.find((connector) => connector.id === "notes");
+    assert.strictEqual(storedNotes?.connected, false);
+    assert.deepStrictEqual(connectorActionsFor(storedNotes!), [
+      { id: "notes_read", title: "Read a note", approval: false },
+    ]);
+
+    const listed = presentServerConnectors([...presentConnectors([]), notes]);
+    const row = listed.find((connector) => connector.id === "notes");
+    assert.strictEqual(row?.connected, true);
+    assert.strictEqual(row?.account, "Field notebook");
+    assert.deepStrictEqual(connectorActionsFor(row!), [
+      { id: "notes_read", title: "Read a note", approval: false },
+    ]);
+    assert.strictEqual(
+      connectorActionsFor(row!).some(
+        (action) => action.id === "email_send" || action.id === "stripe_refund",
+      ),
+      false,
+    );
+    assert.strictEqual(connectorSurface(row!), "discovered");
+    assert.strictEqual(
+      connectorSurface(listed.find((connector) => connector.id === "email")!),
+      "gmail",
+    );
+    assert.strictEqual(connectorFilterIds(listed).includes("notes"), true);
+
+    const browsed = browseConnectors(listed, "notes_read", "all");
+    assert.deepStrictEqual(
+      browsed.connected.map((connector) => connector.id),
+      ["notes"],
+    );
+    assert.deepStrictEqual(browsed.available, []);
+
+    const custom: BotConnector = {
+      id: "desk-mcp",
+      name: "Desk",
+      description: "This bot's MCP tools.",
+      kind: "custom",
+      connected: true,
+      actions: [{ id: "desk_list", title: "List desk items", approval: false }],
+    };
+    const withCustom = presentServerConnectors([custom]);
+    assert.deepStrictEqual(
+      connectorActionsFor(withCustom.find((connector) => connector.id === "desk-mcp")!).map(
+        (action) => action.id,
+      ),
+      ["desk_list"],
+    );
+  });
+
+  it("decodes catalog fields shared by the web and mobile clients", () => {
+    const decoded = decodeConnector({
+      id: "notes",
+      name: "Field Notes",
+      description: "Pages this bot can read.",
+      kind: "builtin",
+      connected: false,
+      category: "notes",
+      actions: [{ id: "notes_read", title: "Read a note", approval: false }],
+    });
+    assert.isTrue(Exit.isSuccess(decoded));
+    if (!Exit.isSuccess(decoded)) return;
+    assert.strictEqual(decoded.value.category, "notes");
+    assert.deepStrictEqual(decoded.value.actions, [
+      { id: "notes_read", title: "Read a note", approval: false },
+    ]);
+    const stripe = decodeConnector({
+      id: "stripe",
+      name: "Stripe",
+      description: "Payments",
+      kind: "builtin",
+      connected: true,
+      account: "Acme",
+      category: "finance",
+      actions: [{ id: "stripe_balance", title: "Read balance", approval: false }],
+    });
+    assert.isTrue(Exit.isSuccess(stripe));
+    if (!Exit.isSuccess(stripe)) return;
+    assert.strictEqual(stripe.value.connected, true);
+    assert.strictEqual(stripe.value.actions?.[0]?.id, "stripe_balance");
   });
 });

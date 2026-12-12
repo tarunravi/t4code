@@ -93,7 +93,7 @@ export function pendingModelAfterPress(input: {
   if (input.pressedIsApplied) {
     return null;
   }
-  if (input.current?.key === input.pressed.key && !input.current.explicitAccount) {
+  if (input.current?.key === input.pressed.key) {
     return input.current;
   }
   return input.restoreSelection
@@ -112,12 +112,7 @@ export function canCommitPendingModel(
         !model.isUnavailable &&
         !model.isHidden &&
         (model.selection.instanceId === pending.selection.instanceId ||
-          (model.accountOptions ?? [model]).some(
-            (account) =>
-              account.selection.instanceId === pending.selection.instanceId &&
-              !account.isUnavailable &&
-              !account.isHidden,
-          )),
+          model.providerKey === pending.selection.instanceId),
     ),
   );
 }

@@ -13,7 +13,7 @@ import { msg } from "gt-react-native";
 import type { MessageResolver } from "../../i18n/messages";
 
 const PRIMARY_ACCOUNT_LABEL = msg("Primary account");
-const FALLBACK_ACCOUNT_LABEL = msg("Account", { $context: "fallback account name" });
+const FALLBACK_ACCOUNT_LABEL = msg({ context: "fallback account name" })`Account`;
 
 export function emailInitials(email: string): string {
   const [local = "", domain = ""] = email.split("@");

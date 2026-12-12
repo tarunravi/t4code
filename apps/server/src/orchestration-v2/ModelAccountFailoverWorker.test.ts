@@ -8,7 +8,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import * as DateTime from "effect/DateTime";
+import { ACCOUNT_PROMPT_REFUSED, ACCOUNT_SIGN_IN_REQUIRED } from "./modelAccountRouting.ts";
 
 import { modelAccountFailoverCommand } from "./ModelAccountFailoverWorker.ts";
 
@@ -50,26 +50,55 @@ const shell = {
   settledOverride: null,
   pendingRuntimeRequest: null,
   status: "failed" as const,
-  lastErrorClass: "usage_limit" as const,
-  usageLimitResetAt: "2026-11-30T15:00:00.000Z",
-  latestRunCompletedAt: DateTime.makeUnsafe(nowMs - 1_000),
+  lastErrorClass: "provider_error" as const,
+  lastErrorCode: ACCOUNT_PROMPT_REFUSED,
 };
 
+const run = { id: runId, providerInstanceId: accountA };
+
 describe("modelAccountFailoverCommand", () => {
-  it("continues a thread whose account hit its limit, so routing moves it", () => {
-    expect(modelAccountFailoverCommand({ shell, settings, pool, nowMs })).toMatchObject({
+  it("continues only a confirmed pre-prompt refusal, preserving the logical request", () => {
+    expect(modelAccountFailoverCommand({ run, shell, settings, pool, nowMs })).toMatchObject({
       type: "message.dispatch",
       threadId,
       manualContinuationOfRunId: runId,
       modelSelection: { instanceId: accountA, model },
+      explicitAccount: false,
       createdBy: "agent",
       creationSource: "server",
     });
   });
 
+  it("never automatically continues a quota terminal, ambiguous send, explicit target or retry", () => {
+    const input = { run, shell, settings, pool, nowMs };
+    for (const failure of [
+      { lastErrorClass: "usage_limit" as const, lastErrorCode: "QUOTA_EXHAUSTED" },
+      { lastErrorClass: "provider_error" as const, lastErrorCode: null },
+      { lastErrorClass: "provider_error" as const, lastErrorCode: "AUTH_CONFIGURATION" },
+      { lastErrorClass: "transport_error" as const, lastErrorCode: "NETWORK_ERROR" },
+    ]) {
+      expect(modelAccountFailoverCommand({ ...input, shell: { ...shell, ...failure } })).toBeNull();
+    }
+    expect(
+      modelAccountFailoverCommand({ ...input, run: { ...run, explicitAccount: true } }),
+    ).toBeNull();
+    expect(
+      modelAccountFailoverCommand({
+        ...input,
+        run: { ...run, manualContinuationOfRunId: RunId.make("prior") },
+      }),
+    ).toBeNull();
+    expect(
+      modelAccountFailoverCommand({
+        ...input,
+        shell: { ...shell, lastErrorCode: ACCOUNT_SIGN_IN_REQUIRED },
+      }),
+    ).not.toBeNull();
+  });
+
   it("leaves a thread on its account while the driver's pooling is off", () => {
     const unpooled = { ...settings, accountPools: { [antigravity]: false } };
-    expect(modelAccountFailoverCommand({ shell, settings: unpooled, pool, nowMs })).toBeNull();
+    expect(modelAccountFailoverCommand({ run, shell, settings: unpooled, pool, nowMs })).toBeNull();
   });
 
   it("fails over a model pinned to a removed or disabled account", () => {
@@ -86,6 +115,7 @@ describe("modelAccountFailoverCommand", () => {
       const spare = account(ProviderInstanceId.make("antigravity_spare"));
       expect(
         modelAccountFailoverCommand({
+          run,
           shell,
           settings: stale,
           pool: { providers: [account(accountA), spare], cooldowns: new Map() },
@@ -118,6 +148,7 @@ describe("modelAccountFailoverCommand", () => {
     const duplicate = [login(ids[0]!, "me@example.com"), login(ids[1]!, "ME@example.com")];
     expect(
       modelAccountFailoverCommand({
+        run: { ...run, providerInstanceId: ids[0]! },
         shell: cursorShell,
         settings: cursorSettings,
         pool: { providers: duplicate, cooldowns: new Map() },
@@ -126,6 +157,7 @@ describe("modelAccountFailoverCommand", () => {
     ).toBeNull();
     expect(
       modelAccountFailoverCommand({
+        run: { ...run, providerInstanceId: ids[0]! },
         shell: cursorShell,
         settings: cursorSettings,
         pool: {
@@ -155,6 +187,7 @@ describe("modelAccountFailoverCommand", () => {
     });
     expect(
       modelAccountFailoverCommand({
+        run: { ...run, providerInstanceId: ids[0]! },
         shell: {
           ...shell,
           providerInstanceId: ids[0]!,
@@ -172,10 +205,11 @@ describe("modelAccountFailoverCommand", () => {
 
   it("leaves pinned models, other failures, and lone accounts to the normal limit flow", () => {
     const pinned = { ...settings, modelAccounts: { [antigravity]: { [model]: accountA } } };
-    expect(modelAccountFailoverCommand({ shell, settings: pinned, pool, nowMs })).toBeNull();
+    expect(modelAccountFailoverCommand({ run, shell, settings: pinned, pool, nowMs })).toBeNull();
     expect(
       modelAccountFailoverCommand({
-        shell: { ...shell, lastErrorClass: "provider_error" },
+        run,
+        shell: { ...shell, lastErrorClass: "usage_limit" },
         settings,
         pool,
         nowMs,
@@ -183,6 +217,7 @@ describe("modelAccountFailoverCommand", () => {
     ).toBeNull();
     expect(
       modelAccountFailoverCommand({
+        run,
         shell,
         settings,
         pool: { providers: [account(accountA)], cooldowns: new Map() },
@@ -191,6 +226,7 @@ describe("modelAccountFailoverCommand", () => {
     ).toBeNull();
     expect(
       modelAccountFailoverCommand({
+        run,
         shell,
         settings,
         pool: { ...pool, cooldowns: new Map([[accountB, nowMs + 60_000]]) },
@@ -199,6 +235,7 @@ describe("modelAccountFailoverCommand", () => {
     ).toBeNull();
     expect(
       modelAccountFailoverCommand({
+        run,
         shell: { ...shell, settledOverride: "settled" },
         settings,
         pool,

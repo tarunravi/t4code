@@ -17,6 +17,19 @@ export type EmailProviderId = (typeof EMAIL_PROVIDER_IDS)[number];
 export const CUSTOM_CONNECTOR_TRANSPORTS = ["mcp-http", "http-api", "stdio"] as const;
 export type CustomConnectorTransport = (typeof CUSTOM_CONNECTOR_TRANSPORTS)[number];
 
+/** One tool a connector exposes. Titles are display data. This never carries a credential. */
+export const ConnectorActionSummary = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  approval: Schema.Boolean,
+});
+export type ConnectorActionSummary = typeof ConnectorActionSummary.Type;
+
+export const CONNECTOR_CATEGORIES = ["email", "finance", "infra", "custom"] as const;
+export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number];
+
+export type ConnectorSurface = "gmail" | "credential" | "custom" | "discovered";
+
 /**
  * Secret store keys for Gmail OAuth. Nothing here is written to bots.sqlite.
  */
@@ -76,31 +89,60 @@ export const BUILTIN_BOT_CONNECTORS = [
     id: "email",
     name: "Gmail",
     description: "Read, search, and draft emails (human-approved send).",
+    category: "email",
+    actions: [
+      { id: "email_list", title: "List messages", approval: false },
+      { id: "email_search", title: "Search messages", approval: false },
+      { id: "email_read", title: "Read a message", approval: false },
+      { id: "email_send", title: "Draft an email", approval: true },
+    ],
   },
   {
     id: "stripe",
     name: "Stripe",
     description: "Payments, balances, customers, and charges.",
+    category: "finance",
+    actions: [
+      { id: "stripe_balance", title: "Read balance", approval: false },
+      { id: "stripe_customers", title: "List customers", approval: false },
+      { id: "stripe_charges", title: "List charges", approval: false },
+      { id: "stripe_refund", title: "Propose a refund", approval: true },
+    ],
   },
   {
     id: "revenuecat",
     name: "RevenueCat",
     description: "Subscriptions, revenue metrics, and subscribers.",
+    category: "finance",
+    actions: [
+      { id: "revenuecat_overview", title: "Read revenue metrics", approval: false },
+      { id: "revenuecat_subscriber", title: "Read a subscriber", approval: false },
+    ],
   },
   {
     id: "tailscale",
     name: "Tailscale",
     description: "Tailnet devices and private network status.",
+    category: "infra",
+    actions: [{ id: "tailscale_devices", title: "List tailnet devices", approval: false }],
   },
   {
     id: "cloudflare",
     name: "Cloudflare",
     description: "Zones, DNS records, and Workers.",
+    category: "infra",
+    actions: [
+      { id: "cloudflare_zones", title: "List zones", approval: false },
+      { id: "cloudflare_dns_records", title: "List DNS records", approval: false },
+      { id: "cloudflare_workers", title: "List Workers", approval: false },
+    ],
   },
 ] as const satisfies ReadonlyArray<{
   readonly id: BuiltinConnectorId;
   readonly name: string;
   readonly description: string;
+  readonly category: ConnectorCategory;
+  readonly actions: readonly ConnectorActionSummary[];
 }>;
 
 const BUILTIN_BY_ID = Object.fromEntries(
@@ -124,6 +166,8 @@ export const BotConnector = Schema.Struct({
   connected: Schema.Boolean,
   account: Schema.optional(Schema.NullOr(Schema.String)),
   scopes: Schema.optional(Schema.Array(Schema.String)),
+  category: Schema.optional(Schema.String),
+  actions: Schema.optional(Schema.Array(ConnectorActionSummary)),
   transport: Schema.optional(Schema.NullOr(Schema.Literals(CUSTOM_CONNECTOR_TRANSPORTS))),
   endpointUrl: Schema.optional(Schema.NullOr(Schema.String)),
   command: Schema.optional(Schema.NullOr(Schema.String)),
@@ -174,9 +218,26 @@ export function builtinConnectorRow(
     description: builtin.description,
     kind: "builtin",
     connected,
+    category: builtin.category,
+    actions: builtin.actions.map((action) => ({
+      id: action.id,
+      title: action.title,
+      approval: action.approval,
+    })),
     ...(meta?.account !== undefined ? { account: meta.account } : {}),
     ...(meta?.scopes !== undefined && meta.scopes.length > 0 ? { scopes: [...meta.scopes] } : {}),
   };
+}
+
+function copyActions(
+  actions: readonly ConnectorActionSummary[] | undefined,
+): readonly ConnectorActionSummary[] | undefined {
+  if (actions === undefined) return undefined;
+  return actions.map((action) => ({
+    id: action.id,
+    title: action.title,
+    approval: action.approval === true,
+  }));
 }
 
 /**
@@ -214,6 +275,11 @@ export function presentConnectors(
       kind: "custom" as const,
       connected: row.connected,
       ...(row.account !== undefined ? { account: row.account } : {}),
+      ...(row.scopes !== undefined && row.scopes.length > 0 ? { scopes: [...row.scopes] } : {}),
+      ...(row.category !== undefined && row.category.trim().length > 0
+        ? { category: row.category }
+        : {}),
+      ...(row.actions !== undefined ? { actions: copyActions(row.actions) ?? [] } : {}),
       ...(row.transport !== undefined ? { transport: row.transport } : {}),
       ...(row.endpointUrl !== undefined ? { endpointUrl: row.endpointUrl } : {}),
       ...(row.command !== undefined ? { command: row.command } : {}),
@@ -221,10 +287,53 @@ export function presentConnectors(
       ...(row.hasSecret !== undefined ? { hasSecret: row.hasSecret } : {}),
     }))
     .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
-  return [...builtins, ...custom];
+  // A stored boolean never connects an id this catalog does not verify.
+  const discovered = rows
+    .filter((row) => row.kind !== "custom" && !isBuiltinConnectorId(row.id))
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      kind: row.kind,
+      connected: false,
+      ...(row.account !== undefined ? { account: row.account } : {}),
+      ...(row.scopes !== undefined && row.scopes.length > 0 ? { scopes: [...row.scopes] } : {}),
+      ...(row.category !== undefined && row.category.trim().length > 0
+        ? { category: row.category }
+        : {}),
+      ...(row.actions !== undefined ? { actions: copyActions(row.actions) ?? [] } : {}),
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  return [...builtins, ...discovered, ...custom];
 }
 
-/** A list the server already presented keeps the server's verified state for every built-in. */
+function presentedExtra(row: BotConnector): BotConnector {
+  const actions = copyActions(row.actions);
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    kind: row.kind,
+    connected: row.connected,
+    ...(row.account !== undefined ? { account: row.account } : {}),
+    ...(row.scopes !== undefined && row.scopes.length > 0 ? { scopes: [...row.scopes] } : {}),
+    ...(row.category !== undefined && row.category.trim().length > 0
+      ? { category: row.category }
+      : {}),
+    ...(actions !== undefined ? { actions } : {}),
+    ...(row.transport !== undefined ? { transport: row.transport } : {}),
+    ...(row.endpointUrl !== undefined ? { endpointUrl: row.endpointUrl } : {}),
+    ...(row.command !== undefined ? { command: row.command } : {}),
+    ...(row.headerName !== undefined ? { headerName: row.headerName } : {}),
+    ...(row.hasSecret !== undefined ? { hasSecret: row.hasSecret } : {}),
+  };
+}
+
+/**
+ * A list the server already presented keeps verified built-in state, and keeps any connector the
+ * server added that this client does not have in its catalog. A stored boolean still cannot invent
+ * a built-in connection: that path is `presentConnectors`, which drops unknown built-ins.
+ */
 export function presentServerConnectors(rows: readonly BotConnector[]): readonly BotConnector[] {
   const statusMap: Partial<Record<BuiltinConnectorId, BuiltinConnectorStatus>> = {};
   for (const row of rows) {
@@ -236,7 +345,96 @@ export function presentServerConnectors(rows: readonly BotConnector[]): readonly
       };
     }
   }
-  return presentConnectors(rows, statusMap);
+  const presented = presentConnectors(rows, statusMap);
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const seen = new Set(presented.map((row) => row.id));
+  // Built-ins keep secret-store status. Any other row keeps the connected flag the server sent.
+  const merged = presented.map((row) => {
+    if (isBuiltinConnectorId(row.id)) return row;
+    const source = byId.get(row.id);
+    return source === undefined ? row : presentedExtra(source);
+  });
+  const extras = rows
+    .filter((row) => !seen.has(row.id) && !isBuiltinConnectorId(row.id))
+    .map(presentedExtra)
+    .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  return [...merged, ...extras];
+}
+
+/** Gmail and credential setup stay on the known services. Anything else is display-only. */
+export function connectorSurface(row: BotConnector): ConnectorSurface {
+  if (row.kind === "custom") return "custom";
+  if (!isBuiltinConnectorId(row.id)) return "discovered";
+  return row.id === "email" ? "gmail" : "credential";
+}
+
+/** Actions for this row only. A missing list on a known service uses the catalog, never another id. */
+export function connectorActionsFor(row: BotConnector): readonly ConnectorActionSummary[] {
+  if (row.actions !== undefined) return row.actions;
+  if (isBuiltinConnectorId(row.id)) {
+    return BUILTIN_BY_ID[row.id].actions.map((action) => ({
+      id: action.id,
+      title: action.title,
+      approval: action.approval,
+    }));
+  }
+  return [];
+}
+
+export function connectorCategory(row: BotConnector): string {
+  const named = row.category?.trim();
+  if (named !== undefined && named.length > 0) return named;
+  if (isBuiltinConnectorId(row.id)) return BUILTIN_BY_ID[row.id].category;
+  return "custom";
+}
+
+/** Known groups, then any category the rows themselves name. */
+export function connectorFilterIds(rows: readonly BotConnector[]): readonly string[] {
+  const extras = new Set<string>();
+  for (const row of rows) {
+    const category = connectorCategory(row);
+    if (!(CONNECTOR_CATEGORIES as readonly string[]).includes(category)) extras.add(category);
+  }
+  return [...CONNECTOR_CATEGORIES, ...[...extras].sort((left, right) => left.localeCompare(right))];
+}
+
+export function connectorMatchesQuery(row: BotConnector, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) return true;
+  const haystack = [
+    row.name,
+    row.description,
+    row.account ?? "",
+    row.id,
+    ...connectorActionsFor(row).flatMap((action) => [action.id, action.title]),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(needle);
+}
+
+export interface ConnectorBrowse {
+  readonly connected: readonly BotConnector[];
+  readonly available: readonly BotConnector[];
+}
+
+/** Connected accounts first, then connectors that still need setup. Search and category apply to both. */
+export function browseConnectors(
+  rows: readonly BotConnector[],
+  query: string,
+  category: string,
+): ConnectorBrowse {
+  const matched = rows.filter((row) => {
+    if (category === "connected" && !row.connected) return false;
+    if (category !== "all" && category !== "connected" && connectorCategory(row) !== category) {
+      return false;
+    }
+    return connectorMatchesQuery(row, query);
+  });
+  return {
+    connected: matched.filter((row) => row.connected),
+    available: matched.filter((row) => !row.connected),
+  };
 }
 
 export type ConnectorWriteResult =

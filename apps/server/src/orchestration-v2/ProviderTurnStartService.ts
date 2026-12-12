@@ -50,6 +50,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { accountPoolDescriptor } from "@t3tools/shared/accountPooling";
+import { ACCOUNT_SIGN_IN_REQUIRED } from "./modelAccountRouting.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
@@ -1331,6 +1333,9 @@ export const layer: Layer.Layer<
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
           error: failure,
+          ...(requiresSignIn && accountPoolDescriptor(providerThread.driver)?.automaticFailover
+            ? { code: ACCOUNT_SIGN_IN_REQUIRED }
+            : {}),
           ...(workspaceMissing
             ? { code: WORKSPACE_MISSING_ERROR_CODE, message: failure.message }
             : {}),

@@ -1,3 +1,4 @@
+import { composerModelPool } from "@t3tools/client-runtime/state/composer-dispatch";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
@@ -124,8 +125,8 @@ function computeModelOptions(
     provider.auth.status !== "unauthenticated" &&
     !(provider.driver === "antigravity" && provider.availability === "unavailable");
 
-  for (const provider of config?.providers ?? []) {
-    if (!usable(provider)) continue;
+  const providers = (config?.providers ?? []).filter(usable);
+  for (const provider of providers) {
     const providerLabel = resolveProviderInstanceDisplayName({
       instanceId: provider.instanceId,
       driver: provider.driver,
@@ -165,13 +166,13 @@ function computeModelOptions(
       });
     }
   }
-  return collapsePooledAccounts([...options.values()], config);
+  return collapsePooledAccounts([...options.values()], providers);
 }
 
 /** One row per model for a multi-account driver. The stored id is the logical provider. */
 function collapsePooledAccounts(
   options: ReadonlyArray<ModelOption>,
-  config: ServerConfig | null,
+  providers: ReadonlyArray<Provider>,
 ): ModelOption[] {
   const result: ModelOption[] = [];
   const seen = new Set<string>();
@@ -186,7 +187,7 @@ function collapsePooledAccounts(
     seen.add(key);
     const pooled = pooledModelChoice({
       driver: option.driver,
-      accounts: (config?.providers ?? []).filter((provider) => provider.driver === option.driver),
+      accounts: providers.filter((provider) => provider.driver === option.driver),
       model: option.selection.model,
       nowMs: Date.now(),
     });
@@ -253,6 +254,8 @@ export function isModelSelectionUnavailable(
   projectId: ProjectId | null,
 ): boolean {
   if (!config || !selection) return false;
+  const pool = composerModelPool(config, selection, projectId);
+  if (pool) return !isManagedDriverAllowed(config.managedPolicy, pool.driver) || !pool.selectable;
   const provider = config.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );

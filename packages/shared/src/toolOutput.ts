@@ -51,6 +51,7 @@ interface CompactToolOutput {
   isError?: true;
   threadId?: string;
   messageId?: string;
+  runId?: string;
   taskId?: string;
   scheduledTaskId?: string;
   status?: "rolled_back";
@@ -215,7 +216,7 @@ export function compactDynamicToolOutput(
   toolName?: string | null,
 ): CompactToolOutput | undefined {
   const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
-  const messagesBot = isT3McpTool(toolName, "message_bot");
+  const messagesBot = toolName === "message_bot" || isT3McpTool(toolName, "message_bot");
   const budget: ResultReadBudget = {
     // Thread-read pages and bot replies can exceed the generic envelope budget before JSON escaping.
     remainingBytes: readsThread || messagesBot ? 128 * 1024 : MAX_PARSED_BYTES,
@@ -225,6 +226,12 @@ export function compactDynamicToolOutput(
   const result = readResult(value, budget);
   const output: CompactToolOutput = result.failed ? { isError: true } : {};
   const data = budget.exceeded ? undefined : result.data;
+  if (messagesBot || toolName === "t3_bot_send" || isT3McpTool(toolName, "t3_bot_send")) {
+    const handoffId = boundedId(data?.handoffId);
+    if (handoffId !== undefined) output.messageId = `bot-message:${handoffId}`;
+    const runId = boundedId(data?.runId);
+    if (runId !== undefined) output.runId = runId;
+  }
   if (messagesBot) {
     const botMessage = readBotMessage(data, result.failed);
     if (botMessage !== undefined) output.botMessage = botMessage;

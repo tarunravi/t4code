@@ -13,6 +13,7 @@ import Animated, {
   withSequence,
   withTiming,
 } from "react-native-reanimated";
+import { themeColorWithContrast } from "../../lib/mobileTheme";
 
 const silhouettes: Record<BotShape, ViewStyle> = {
   hex: { width: 31, height: 31, borderRadius: 10, transform: [{ rotate: "30deg" }] },
@@ -116,15 +117,18 @@ export type BotMascotLook = Pick<EnvironmentBotSummary, "shape" | "color" | "han
 /** A bot's shape and color as a small face; it bobs gently only while that bot works. */
 export function BotMascot({
   bot,
+  canvasColor,
   working = false,
   size = BASE_SIZE,
 }: {
   readonly bot: BotMascotLook;
+  readonly canvasColor?: string;
   readonly working?: boolean;
   readonly size?: number;
 }) {
   const shape = normalizeShape(bot.shape, bot.handle);
   const { fill, eye } = normalizeColor(bot.color, bot.handle);
+  const edge = canvasColor ? themeColorWithContrast(fill, canvasColor, 3) : fill;
   const bobStyle = useWorkingBobStyle(working);
   const scale = size / BASE_SIZE;
   const eyeStyle = {
@@ -141,7 +145,10 @@ export function BotMascot({
     >
       <View
         className="absolute"
-        style={[scaledSilhouette(shape, scale), { backgroundColor: fill }]}
+        style={[
+          scaledSilhouette(shape, scale),
+          { backgroundColor: fill, borderColor: edge, borderWidth: edge === fill ? 0 : 1 },
+        ]}
       />
       <View className="flex-row" style={{ gap: 4 * scale }}>
         <View style={eyeStyle} />

@@ -82,7 +82,7 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
-import { routeCommandModelAccount } from "./modelAccountRouting.ts";
+import { isAccountFailover, routeCommandModelAccount } from "./modelAccountRouting.ts";
 import { ModelAccountPool } from "./ModelAccountPool.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -902,9 +902,16 @@ const make = Effect.gen(function* () {
 
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
-      Effect.andThen(routeDispatchModelAccount(command)),
+      // Creates have no existing target to validate. Preserve logical provenance until placement.
+      Effect.andThen(
+        command.type === "thread.create"
+          ? Effect.succeed(command)
+          : routeDispatchModelAccount(command),
+      ),
       Effect.tap(assertDispatchTargetEnabled),
-      Effect.flatMap(orchestrator.dispatch),
+      Effect.flatMap((checked) =>
+        orchestrator.dispatch(isAccountFailover(command) ? command : checked),
+      ),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (

@@ -6,9 +6,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as BotServices from "../testUtils/botServices.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import { readBotExchanges } from "./BotExchanges.ts";
 
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as BotDatabase from "./BotDatabase.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { messageBot, resolveBot } from "./BotMessaging.ts";
@@ -44,7 +46,7 @@ const makeWorld = (): World => ({ threads: new Map(), sent: [], reply: "timeout"
 
 const fakeOrchestration = (world: World) =>
   Layer.mergeAll(
-    Layer.mock(Orchestrator.OrchestratorV2)({
+    BotServices.orchestration({
       getThreadShell: (threadId) =>
         Effect.succeed(
           world.threads.has(threadId)
@@ -66,7 +68,7 @@ const fakeOrchestration = (world: World) =>
               ),
         ),
     }),
-    Layer.mock(ThreadManagementService.ThreadManagementService)({
+    BotServices.threads({
       sendToThread: (input) =>
         Effect.sync(() => {
           world.sent.push({
@@ -367,3 +369,123 @@ describe("message_bot", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });
+
+it.effect(
+  "rebuilds only attributable bot exchanges from persisted messages and delegated lineage",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* BotStore.BotStore;
+      const { lumi, kai, nova } = yield* seed(makeWorld());
+      const from = "bot-main:bots";
+      const to = "bot-main:kai";
+      const child = "thread:delegated-task:command:mcp:ask-four";
+      yield* store.update(lumi.id, { mainThreadId: from });
+      yield* store.update(kai.id, { mainThreadId: to });
+      const thread = (id: string, metadata: object) => sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+      VALUES (${id}, 'project', 'chat', 'replay', 'auto', 'default', '2026', '2026', ${JSON.stringify(metadata)})
+    `;
+      yield* thread(from, { managedByBotId: lumi.id });
+      yield* thread(to, { managedByBotId: kai.id });
+      yield* thread("plain", {});
+      yield* thread("more-kai", { managedByBotId: kai.id });
+      yield* thread("second-chat", { managedByBotId: lumi.id });
+      yield* thread(child, { lineage: { relationshipToParent: "subagent", parentThreadId: from } });
+      yield* thread("nested", {
+        lineage: { relationshipToParent: "subagent", parentThreadId: child },
+      });
+      yield* thread("fork", { lineage: { relationshipToParent: "fork", parentThreadId: from } });
+      const prompt = (id: string, sender: string, run = id, extra = {}, target = to) =>
+        Effect.gen(function* () {
+          const data = {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: sender,
+            text: "Request " + id,
+            ...extra,
+          };
+          yield* sql`INSERT OR IGNORE INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES (${run}, ${target}, (SELECT count(*)+1 FROM orchestration_v2_projection_runs),
+          'replay', 'completed', '2026', ${JSON.stringify({ userMessageId: run })})`;
+          yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${id}, ${target}, ${run}, 'user', 0, '2026-12-11T23:00:00Z', '2026', ${JSON.stringify(data)})`;
+        });
+      const answer = (run: string, ordinal: number, text: string, extra = {}) => sql`
+      INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+      VALUES (${run + ordinal}, ${to}, ${run}, ${ordinal}, 'assistant_message', 'completed', '2026',
+        ${JSON.stringify({ streaming: false, phase: "final_answer", text, ...extra })})`;
+      yield* prompt("direct", from);
+      const handoff = yield* store.handoff({
+        fromBotId: lumi.id,
+        toBotId: kai.id,
+        sourceThreadId: from,
+        targetThreadId: to,
+        prompt: "Request via handoff",
+        depth: 1,
+      });
+      const canonical = `bot-message:${handoff.id}`;
+      yield* prompt(canonical, from, canonical, { text: "Request via handoff" });
+      yield* store.updateHandoff(handoff.id, {
+        status: "replied",
+        runId: canonical,
+        reply: "Answer from a continuation",
+      });
+      assert.deepInclude((yield* readBotExchanges(kai, to, canonical))[0], {
+        message: "Request via handoff",
+        reply: "Answer from a continuation",
+        state: "done",
+      });
+      yield* prompt("helper", child);
+      yield* answer("helper", 1, "Real reply");
+      yield* answer("helper", 2, "Commentary", { phase: "commentary" });
+      yield* answer("helper", 3, "Status", { delivery: "async" });
+      yield* prompt("human", from, "human", { createdBy: "user" });
+      yield* prompt("steer", child, "human");
+      yield* answer("human", 4, "Unrelated human answer");
+      yield* prompt("mixed", "nested");
+      yield* prompt("other", "plain", "mixed");
+      yield* answer("mixed", 5, "Mixed answer");
+      yield* prompt("self", to);
+      yield* prompt("unowned", "plain");
+      yield* prompt("unknown", "thread:delegated-task:missing");
+      yield* prompt("forked", "fork");
+      yield* prompt("status", child, "status", { delegatedCompletion: {} });
+      yield* prompt("notice", child, "notice", { notification: {} });
+      yield* prompt("linked", child, "linked", { linkedSender: {} });
+      yield* prompt("second", "second-chat");
+      yield* prompt("other-chat", child, "other-chat", {}, "more-kai");
+      assert.deepStrictEqual(yield* readBotExchanges(kai, to, "other-chat"), []);
+      assert.deepInclude((yield* readBotExchanges(kai, "more-kai", "other-chat"))[0], {
+        message: "Request other-chat",
+      });
+      const list = yield* readBotExchanges(lumi, from, "");
+      assert.deepStrictEqual(
+        list.map((row) => row.messageId),
+        [canonical, "direct", "helper", "mixed", "other-chat", "steer"],
+      );
+      assert.isTrue(list.every((row) => row.message === null && row.reply === null));
+      const read = () => readBotExchanges(kai, to, "helper");
+      const detail = yield* read();
+      assert.deepStrictEqual(detail, yield* readBotExchanges(lumi, from, "helper"));
+      assert.deepStrictEqual(detail, yield* read());
+      assert.deepInclude(detail[0], {
+        fromBotId: lumi.id,
+        toBotId: kai.id,
+        message: "Request helper",
+        reply: "Real reply",
+      });
+      assert.deepStrictEqual(yield* readBotExchanges(nova, from, "helper"), []);
+      assert.deepStrictEqual(yield* readBotExchanges(lumi, "second-chat", "helper"), []);
+      for (const id of ["steer", "mixed"]) {
+        assert.deepInclude((yield* readBotExchanges(kai, to, id))[0], {
+          message: "Request " + id,
+          reply: null,
+        });
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(Sqlite.layerMemory, botLayers(":memory:")))),
+);

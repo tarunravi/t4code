@@ -16,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-selection";
 import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
+import { homeBrandLabel } from "../../components/CompactBrandTitle";
 import { useProjects } from "../../state/entities";
 import {
   searchThreadShellsAtom,
@@ -197,7 +198,7 @@ export function HomeRouteScreen() {
   return (
     <>
       <WorkspaceListHeader
-        accessibilityLabel={gt`T3 Code, Threads`}
+        accessibilityLabel={homeBrandLabel(gt)}
         onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
         search={{
           value: searchQuery,

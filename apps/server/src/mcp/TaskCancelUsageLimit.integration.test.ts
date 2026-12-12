@@ -46,6 +46,19 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as Deferred from "effect/Deferred";
+import * as Ref from "effect/Ref";
+import * as BotDatabase from "../bots/BotDatabase.ts";
+import { readBotExchanges } from "../bots/BotExchanges.ts";
+import * as BotStore from "../bots/BotStore.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../orchestration-v2/testkit/CapturingCodexAdapter.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 
 const driver = ProviderDriverKind.make("claudeAgent");
 const instanceId = ProviderInstanceId.make("claudeAgent");
@@ -178,7 +191,7 @@ const makeLayer = (
     layerRecovery,
   ).pipe(
     Layer.provideMerge(layerOrchestration),
-    Layer.provide(
+    Layer.provideMerge(
       Layer.mergeAll(
         layerAdapters,
         Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -703,4 +716,191 @@ it.effect("task_status from another thread names the thread that owns the task",
       assert.include(failure.message, parentThreadId);
     }),
   ),
+);
+
+// Exercise the other direction too. A child uses the real MCP handler to contact a third thread.
+it.effect.each(["started", "steered"] as const)(
+  "attributes a real local delegated t3_thread_send (%s) to its parent bot",
+  (delivery) =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("bot-exchange");
+      const turns = yield* Ref.make<readonly CapturedTurn[]>([]);
+      const release = yield* Deferred.make<void>();
+      const response =
+        delivery === "started" ? "An answer for Bots" : "Private answer for the human";
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
+      const adapter = makeCapturingCodexAdapter(turns, {
+        modelSelection,
+        holdTurn: Deferred.await(release),
+        response,
+      });
+      const layer = Layer.mergeAll(
+        BotStore.layer.pipe(Layer.provide(BotDatabase.layerAt(":memory:"))),
+        SqlitePersistence.layerMemory,
+      ).pipe(Layer.provideMerge(makeLayer(adapter, new Map())));
+      yield* Effect.gen(function* () {
+        const store = yield* BotStore.BotStore;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const watch = (test: (event: OrchestrationV2DomainEvent) => boolean) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(test),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+        const running = () =>
+          watch(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          );
+        const create = (name: string) =>
+          Effect.gen(function* () {
+            const bot = yield* store.create({
+              name,
+              handle: name.toLowerCase(),
+              rolePrompt: name,
+              main: name === "Bots",
+              character: "custom",
+              memoryRoot: cwd,
+            });
+            const threadId = ThreadId.make(`bot-main:${bot.id}`);
+            yield* store.update(bot.id, { mainThreadId: threadId });
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(name),
+              threadId,
+              projectId: ProjectId.make(`bot-project:${bot.id}`),
+              managedByBotId: bot.id,
+              title: name,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: cwd,
+              createdBy: "user",
+              creationSource: "web",
+            });
+            return { bot, threadId };
+          });
+        const human = (threadId: ThreadId, text: string) =>
+          Effect.gen(function* () {
+            const started = yield* running();
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(threadId),
+              threadId,
+              messageId: MessageId.make(threadId),
+              text,
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* worker.drain();
+            yield* Fiber.join(started);
+          });
+        const source = yield* create("Bots");
+        const target = yield* create("Kai");
+        yield* human(source.threadId, "Delegate a question");
+        const parent = (yield* orchestrator.getThreadProjection(source.threadId)).runs[0]!;
+        const startedChild = yield* running();
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("command:mcp:delegate"),
+          parentThreadId: source.threadId,
+          parentRunId: parent.id,
+          parentNodeId: parent.rootNodeId!,
+          task: "Ask Kai",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* worker.drain();
+        yield* Fiber.join(startedChild);
+        const child = (yield* orchestrator.getThreadProjection(source.threadId)).subagents[0]!
+          .childThreadId!;
+        assert.match(child, /^thread:delegated-task:/);
+        if (delivery === "steered") yield* human(target.threadId, "Unrelated human request");
+        const scope = Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("environment:synthetic"),
+          requestNamespace: `provider-session:${child}`,
+          thread: {
+            threadId: child,
+            providerSessionId: `provider-session:${child}`,
+            providerInstanceId: modelSelection.instanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration" as const]),
+          issuedAt: 1,
+        });
+        const handle = Effect.gen(function* () {
+          const toolkit = yield* OrchestratorToolkit;
+          const parts = yield* toolkit
+            .handle("t3_thread_send", {
+              threadId: target.threadId,
+              message: "Question from Bots",
+              mode: "auto",
+              clientRequestId: "delivery",
+            })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          return parts.at(-1)!.result;
+        }).pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+              Layer.provideMerge(scope),
+            ),
+          ),
+        );
+        const startedTarget = delivery === "started" ? yield* running() : null;
+        const sent = yield* handle;
+        if (!("delivery" in sent)) return assert.fail("Local send failed");
+        assert.equal(sent.delivery, delivery);
+        yield* worker.drain();
+        if (startedTarget) yield* Fiber.join(startedTarget);
+        const repeated = yield* handle;
+        if (!("messageId" in repeated)) return assert.fail("Local retry failed");
+        assert.strictEqual(repeated.messageId, sent.messageId);
+        const markers = yield* readBotExchanges(target.bot, target.threadId, "");
+        assert.lengthOf(markers, 1);
+        assert.deepInclude(markers[0], {
+          messageId: sent.messageId,
+          senderThreadId: child,
+          sourceThreadId: source.threadId,
+          fromBotId: source.bot.id,
+          toBotId: target.bot.id,
+        });
+        const done = yield* watch(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === sent.runId &&
+            event.payload.status === "completed",
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(done);
+        yield* worker.drain();
+        const recipient = yield* orchestrator.getThreadProjection(target.threadId);
+        assert.isTrue(
+          recipient.turnItems.some(
+            (item) => item.type === "assistant_message" && item.text === response,
+          ),
+        );
+        const details = yield* readBotExchanges(target.bot, target.threadId, sent.messageId);
+        assert.deepStrictEqual(
+          details,
+          yield* readBotExchanges(source.bot, source.threadId, sent.messageId),
+        );
+        assert.deepInclude(details[0], {
+          message: "Question from Bots",
+          reply: delivery === "started" ? response : null,
+          state: delivery === "started" ? "done" : "shared",
+        });
+        assert.lengthOf(
+          recipient.messages.filter((item) => item.id === sent.messageId),
+          1,
+        );
+      }).pipe(Effect.provide(layer));
+    }),
 );

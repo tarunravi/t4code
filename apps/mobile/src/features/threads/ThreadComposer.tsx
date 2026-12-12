@@ -114,6 +114,7 @@ import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/compo
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   ComposerDictationButton,
+  ComposerDictationCancelAction,
   ComposerDictationError,
   ComposerDictationLevelPill,
   VoiceWaveform,
@@ -870,6 +871,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           <ComposerDictationError
             error={voiceInput.state.phase === "error" ? voiceInput.state.error : null}
             onDismiss={voiceInput.cancel}
+            openMicrophoneSettings={voiceInput.state.errorAction === "settings"}
+            onVoiceSettings={
+              botChat ? () => navigation.dispatch(StackActions.push("SettingsVoice")) : undefined
+            }
           />
           {isExpanded ? editingAttachments : null}
           {attachmentBlockReason !== null ? (
@@ -1141,11 +1146,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {compactControl}
                   {modelControl}
                 </Animated.View>
+                {botChat ? (
+                  <ComposerDictationCancelAction
+                    presentation={voicePresentation}
+                    onCancel={voiceInput.cancel}
+                  />
+                ) : null}
                 <ComposerDictationButton
                   size={usesLargeControls ? "large" : "regular"}
                   state={voiceInput.state}
                   statusLabel={voicePresentation.statusLabel}
-                  isAvailable={voiceInput.isAvailable}
+                  isAvailable={botChat || voiceInput.isAvailable}
                   disabled={isSubmissionLocked}
                   onStart={voiceInput.start}
                   onStop={voiceInput.stop}

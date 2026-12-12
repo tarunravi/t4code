@@ -41,7 +41,7 @@ const state = vi.hoisted(() => ({
   serverConfig: null as ServerConfig | null,
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
-  enqueue: vi.fn(async () => undefined),
+  enqueue: vi.fn(async (_message: unknown) => undefined),
   editQueued: vi.fn(async (_input: { readonly input: Record<string, unknown> }) => ({
     _tag: "Success" as const,
   })),
@@ -303,9 +303,20 @@ beforeEach(() => {
   state.compactModel = null;
   state.compactDueAt = "";
   state.thread.latestRun = null;
+  state.thread.source = {};
+  state.thread.modelSelection = { instanceId: "codex", model: "gpt-5.4" };
   state.projection = null;
   state.serverConfig = {
-    providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "gpt-5.4", name: "Test", capabilities: null }],
+      },
+    ],
     environment: { capabilities: {} },
   } as unknown as ServerConfig;
   state.pendingRequests = {
@@ -358,6 +369,88 @@ describe("mobile task permissions", () => {
     composer.onChangeDraftMessage("Edited locally");
     expect(state.draft.text).toBe("Edited locally");
   });
+
+  it.each([
+    { text: "Hello", image: false },
+    { text: "", image: true },
+    { text: "Describe this", image: true },
+  ])(
+    "queues ordinary and managed sends with text '$text' and image $image",
+    async ({ text, image }) => {
+      state.grantedEnvironments.add("secondary");
+      const attachments = image
+        ? [{ id: "shot", type: "image", name: "shot.png" } as DraftComposerImageAttachment]
+        : [];
+      state.draft = { ...state.draft, text, attachments };
+      const expected = { text, attachments, modelSelection: state.thread.modelSelection };
+      expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(expected));
+      expect(state.enqueue.mock.calls[0]?.[0]).not.toHaveProperty("explicitAccount");
+
+      state.thread.source = { managedByBotId: "bot" };
+      state.draft.modelSelection = {
+        instanceId: ProviderInstanceId.make("codex_work"),
+        model: "other",
+      };
+      state.draft.explicitAccount = true;
+      expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+      expect(state.enqueue).toHaveBeenCalledTimes(2);
+      expect(state.enqueue).toHaveBeenLastCalledWith(expect.objectContaining(expected));
+      expect(state.enqueue.mock.calls[1]?.[0]).not.toHaveProperty("explicitAccount");
+    },
+  );
+
+  it("sends a concrete thread default through its pool without a draft account choice", async () => {
+    state.grantedEnvironments.add("secondary");
+    const base = state.serverConfig!.providers[0]!;
+    const member = ProviderInstanceId.make("codex_work");
+    state.serverConfig = {
+      ...state.serverConfig!,
+      providers: [
+        { ...base, enabled: false },
+        { ...base, instanceId: member },
+      ],
+    };
+    state.thread.modelSelection = { instanceId: member, model: "gpt-5.4" };
+    state.draft.explicitAccount = true; // A stale flag without a draft selection is not a pin.
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+    expect(state.enqueue.mock.calls[0]?.[0]).toMatchObject({
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+      explicitAccount: false,
+    });
+  });
+
+  it.each([undefined, false, true])(
+    "preserves only intentional pins on a cached pool member (%s)",
+    async (explicitAccount) => {
+      state.grantedEnvironments.add("secondary");
+      const cached = {
+        instanceId: ProviderInstanceId.make("codex_work"),
+        model: "only",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const base = state.serverConfig!.providers[0]!;
+      state.serverConfig = {
+        ...state.serverConfig!,
+        providers: [
+          { ...base, enabled: false },
+          {
+            ...base,
+            instanceId: cached.instanceId,
+            models: [{ ...base.models[0]!, slug: cached.model }],
+          },
+        ],
+      };
+      state.draft = { ...state.draft, modelSelection: cached, explicitAccount };
+      expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+      expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          modelSelection: explicitAccount ? cached : { ...cached, instanceId: "codex" },
+          explicitAccount: explicitAccount === true,
+        }),
+      );
+    },
+  );
 
   it.each([true, false])(
     "restores the pre-send account provenance when outbox enqueue fails (%s)",
@@ -619,7 +712,7 @@ describe("mobile task permissions", () => {
     vi.clearAllMocks();
     state.serverConfig = {
       ...state.serverConfig,
-      providers: [{ instanceId: "codex", driver: "codex", enabled: false }],
+      providers: [{ ...state.serverConfig?.providers[0], enabled: false }],
     } as unknown as ServerConfig;
     state.draft = { ...state.draft, attachments: [] };
     expect(await useThreadComposerState({ startSideChat }).onSendMessage()).toBeNull();

@@ -2,11 +2,10 @@ import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { BlurView } from "expo-blur";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { useGT, useMessages } from "gt-react-native";
-import { Fragment, useRef, type ReactNode } from "react";
+import { TextInputWrapper, type PasteEventPayload } from "expo-paste-input";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import {
-  KeyboardAvoidingView,
   Linking,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,16 +13,25 @@ import {
   View,
   type ScrollViewInstance,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import type { SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
+import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
+import { COMPOSER_BOTTOM_GUTTER } from "../../components/ComposerSurface";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
+import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import type { DraftComposerAttachment } from "../../lib/composerImages";
+import { remoteAttachmentImageSource } from "../../lib/filePreviewGallery";
 import type { NativeMarkdownTextStyle } from "../../native/SelectableMarkdownText.types";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { ThreadMarkdownImage } from "../threads/ThreadMarkdownImage";
 import {
   ComposerDictationCancelAction,
   ComposerDictationError,
@@ -40,15 +48,13 @@ import { botBubbleColor, botUserBubble, type BotChatBubble } from "./botChatBubb
 
 /**
  * The bot's own chat. No thread bar, no project, and no branch row.
- * The header is a back button and the bot's face beside its name.
+ * The header keeps a round back button and a round ellipsis, with the bot's
+ * face centered between them and its name centered on the line below.
+ * The ellipsis opens the profile. It does not offer a manual message-a-bot action.
  */
-export interface BotChatChoice {
-  readonly id: string;
-  readonly name: string;
-}
-
 const BUBBLE_TEXT = 16.5;
 const BUBBLE_LINE = 23;
+const CHAT_EDGE_FADE = 16;
 
 /** The route owns the voice session. This screen only renders it into the capsule. */
 export type BotChatVoice = {
@@ -70,7 +76,7 @@ export function BotChatScreen(props: {
   readonly draft: string;
   readonly sending: boolean;
   readonly working: boolean;
-  /** The one line beside the face while a step is still running. */
+  /** Current work or a paused status above the composer. */
   readonly activity?: string | null;
   readonly pendingUserInput?: { readonly panel: ReactNode; readonly canCompose: boolean };
   readonly sendFill: string;
@@ -78,6 +84,11 @@ export function BotChatScreen(props: {
   readonly unreadCount?: number;
   readonly faces?: Readonly<Record<string, BotMascotLook>>;
   readonly onChangeDraft: (text: string) => void;
+  readonly attachments?: readonly DraftComposerAttachment[];
+  readonly onPasteImages?: (uris: readonly string[]) => Promise<boolean>;
+  readonly onPickImages?: () => Promise<void>;
+  readonly onRemoveImage?: (id: string) => void;
+  readonly onVoiceSettings?: () => void;
   /** Present when this chat can dictate. The idle mic stays up even when voice is unavailable. */
   readonly voice?: BotChatVoice;
   readonly onSend: () => void;
@@ -94,11 +105,7 @@ export function BotChatScreen(props: {
   /** The centered face. Opens the bot profile, not the thread settings. */
   readonly onOpenProfile: () => void;
   readonly onOpenMessaged: (id: string) => void;
-  readonly onOpenFrom?: (name: string) => void;
-  /** Set while the person is picking which other bot to message. */
-  readonly botChoices?: ReadonlyArray<BotChatChoice> | null;
-  readonly onChooseBot?: (id: string) => void;
-  readonly onCancelBotChoice?: () => void;
+  readonly onOpenFrom?: (id: string) => void;
   /** Sent receipts that belong just before this bubble. */
   readonly insertBefore?: (bubbleId: string) => ReactNode;
   /** Sent receipts after the last bubble, still above drafts that can be sent. */
@@ -109,6 +116,7 @@ export function BotChatScreen(props: {
   const gt = useGT();
   const messages = useMessages();
   const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, 12);
   const {
     startRef: dictationStartRef,
     finishRef: dictationFinishRef,
@@ -118,6 +126,11 @@ export function BotChatScreen(props: {
   const { themeAppearance, themeVariables, fontFamilies, monoFontFamily } =
     useAppearancePreferences();
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const followingEnd = useRef(true);
+  const followEnd = () => {
+    if (followingEnd.current) scrollRef.current?.scrollToEnd({ animated: false });
+  };
+  const activity = props.working ? gt`Working…` : (props.activity ?? null);
   const dark = themeAppearance === "dark";
   const page = themeVariables["--color-screen"];
   const foreground = themeVariables["--color-foreground"];
@@ -145,8 +158,7 @@ export function BotChatScreen(props: {
     boldFontFamily: fontFamilies?.bold ?? "System",
     monoFontFamily: monoFontFamily ?? "Menlo",
   };
-  const choosing = props.botChoices != null;
-  const showComposer = !choosing && (props.pendingUserInput?.canCompose ?? true);
+  const showComposer = props.pendingUserInput?.canCompose ?? true;
   const voice = props.voice;
   const voicePresentation = voice
     ? resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, messages)
@@ -154,7 +166,21 @@ export function BotChatScreen(props: {
   const dictating = voicePresentation?.statusKind === "active";
   const openMicrophoneSettings =
     voice?.state.phase === "error" && voice.state.errorAction === "settings";
-  const bottomInset = Math.max(insets.bottom, 12) + (showComposer ? 72 : 0);
+  const [preview, setPreview] = useState<FilePreviewSource | null>(null);
+  const [pendingImages, setPendingImages] = useState(0);
+  const sendDisabled =
+    props.sending || pendingImages > 0 || (!props.draft.trim() && !props.attachments?.length);
+  const paste = (event: PasteEventPayload) => {
+    // UIKit already inserted text at the selection. Only the image event needs a JS edit.
+    if (event.type === "text" || props.sending) return;
+    if (event.type !== "images" || !event.uris.length || !props.onPasteImages) {
+      Dialog.alert(gt`Could not paste images`);
+      return;
+    }
+    const uris = [...new Set(event.uris)];
+    setPendingImages((count) => count + uris.length);
+    void props.onPasteImages(uris).finally(() => setPendingImages((count) => count - uris.length));
+  };
   const glassFill = dark ? "rgba(38,38,42,0.78)" : "rgba(255,255,255,0.78)";
   const glassBorder = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.08)";
   const subtleCircle = dark ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.05)";
@@ -165,174 +191,32 @@ export function BotChatScreen(props: {
     shadowRadius: 8,
   } as const;
   const unread = props.unreadCount ?? 0;
-  const headerHeight = insets.top + 56;
   const faceFor = (name: string): BotMascotLook =>
     props.faces?.[name] ?? { handle: name, shape: "pebble", color: "gray" };
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      automaticOffset
+      behavior="padding"
+      // Keep the resting inset fixed and let the keyboard animation replace it with the gutter.
+      keyboardVerticalOffset={COMPOSER_BOTTOM_GUTTER - bottomInset}
       style={{ flex: 1, backgroundColor: page }}
     >
-      <View testID="bot-chat" style={{ flex: 1, backgroundColor: page }}>
-        {choosing ? (
-          <View style={{ flex: 1, paddingTop: headerHeight }}>
-            <BotChoiceList
-              bots={props.botChoices ?? []}
-              foreground={foreground}
-              muted={muted}
-              onCancel={props.onCancelBotChoice}
-              onChoose={props.onChooseBot}
-            />
-          </View>
-        ) : (
-          <ScrollView
-            ref={scrollRef}
-            contentContainerStyle={{
-              flexGrow: props.bubbles.length === 0 ? 1 : undefined,
-              gap: 10,
-              paddingBottom: 16,
-              paddingHorizontal: 14,
-              paddingTop: headerHeight + 8,
-            }}
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-            onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
-            style={{ flex: 1, minHeight: props.pendingUserInput ? headerHeight + 8 : undefined }}
-          >
-            {props.bubbles.length === 0 &&
-            props.pendingUserInput === undefined &&
-            props.insertAfterBubbles == null ? (
-              <View
-                style={{
-                  alignItems: "center",
-                  flexGrow: 1,
-                  gap: 12,
-                  justifyContent: "center",
-                  paddingHorizontal: 24,
-                }}
-              >
-                <BotMascot bot={props.look} size={88} working />
-                <AppText style={{ color: muted, fontSize: 16, textAlign: "center" }}>
-                  {gt`Say hi to ${{ name: props.name }}`}
-                </AppText>
-              </View>
-            ) : (
-              props.bubbles.map((item) => (
-                <Fragment key={item.id}>
-                  {props.insertBefore?.(item.id)}
-                  <ChatBubble
-                    botBubble={bubble}
-                    botText={foreground}
-                    bubble={item}
-                    environmentId={props.environmentId}
-                    face={
-                      item.side === "messaged" || item.side === "from"
-                        ? faceFor(item.name)
-                        : undefined
-                    }
-                    muted={muted}
-                    replyStyle={replyStyle}
-                    threadId={props.threadId}
-                    userFill={userBubble.fill}
-                    userText={userBubble.text}
-                    workspaceRoot={props.workspaceRoot}
-                    onMessageAction={props.onMessageAction}
-                    onOpenFrom={props.onOpenFrom}
-                    onOpenMessaged={props.onOpenMessaged}
-                  />
-                </Fragment>
-              ))
-            )}
-            {props.insertAfterBubbles}
-            {props.footer}
-            {props.working ? (
-              <View
-                accessibilityLabel={props.activity ?? gt`Handling it`}
-                accessibilityRole="text"
-                style={{
-                  alignItems: "center",
-                  alignSelf: "flex-start",
-                  flexDirection: "row",
-                  gap: 10,
-                  maxWidth: "85%",
-                  paddingVertical: 4,
-                }}
-              >
-                <BotMascot bot={props.look} size={26} working />
-                <AppText numberOfLines={1} style={{ color: muted, flexShrink: 1, fontSize: 15 }}>
-                  {props.activity ?? gt`Handling it`}
-                </AppText>
-              </View>
-            ) : null}
-          </ScrollView>
-        )}
-        {!choosing && props.pendingUserInput ? (
-          <View
-            style={{
-              flexShrink: 1,
-              paddingBottom: bottomInset,
-              paddingHorizontal: 12,
-            }}
-          >
-            {props.pendingUserInput.panel}
-          </View>
-        ) : null}
-
-        {/* Soft translucent top fade so messages glide cleanly behind the floating header. */}
-        <View
-          pointerEvents="none"
-          style={{
-            height: headerHeight + 28,
-            left: 0,
-            position: "absolute",
-            right: 0,
-            top: 0,
-            zIndex: 5,
-          }}
-        >
-          <Svg height="100%" width="100%">
-            <Defs>
-              <LinearGradient id="bot-chat-top-fade" x1="0%" x2="0%" y1="0%" y2="100%">
-                <Stop offset="0%" stopColor={page} stopOpacity={1} />
-                <Stop offset="48%" stopColor={page} stopOpacity={0.94} />
-                <Stop offset="76%" stopColor={page} stopOpacity={0.62} />
-                <Stop offset="100%" stopColor={page} stopOpacity={0} />
-              </LinearGradient>
-            </Defs>
-            <Rect fill="url(#bot-chat-top-fade)" height="100%" width="100%" x="0" y="0" />
-          </Svg>
-        </View>
-
-        {/* Floating glass header: back button, centered mascot + frosted name capsule, menu button. */}
+      <View
+        testID="bot-chat"
+        style={{ flex: 1, backgroundColor: page, paddingBottom: bottomInset }}
+      >
+        {/* Back and ellipsis stay on the top row. The name is centered under the face, in the channel between those controls. */}
         <View
           pointerEvents="box-none"
-          style={{
-            alignItems: "center",
-            left: 0,
-            paddingTop: insets.top + 4,
-            position: "absolute",
-            right: 0,
-            top: 0,
-            zIndex: 10,
-          }}
+          style={{ paddingHorizontal: 16, paddingTop: insets.top + 4 }}
         >
-          <View
-            pointerEvents="box-none"
-            style={{ alignItems: "center", minHeight: 68, width: "100%" }}
-          >
+          <View pointerEvents="box-none" style={{ alignItems: "flex-start", flexDirection: "row" }}>
             <Pressable
               accessibilityLabel={gt`Back`}
               accessibilityRole="button"
               hitSlop={8}
               onPress={props.onBack}
-              style={{
-                height: 44,
-                left: 16,
-                position: "absolute",
-                top: 4,
-                width: 44,
-                ...shadowStyle,
-              }}
+              style={{ height: 44, width: 44, ...shadowStyle }}
             >
               <View
                 style={{
@@ -391,23 +275,176 @@ export function BotChatScreen(props: {
               onPress={props.onOpenProfile}
               style={{
                 alignItems: "center",
-                alignSelf: "center",
-                flexDirection: "row",
-                gap: 8,
-                maxWidth: "62%",
-                minHeight: 44,
+                flex: 1,
+                minWidth: 0,
+                paddingHorizontal: 8,
               }}
             >
-              <BotMascot bot={props.look} size={28} />
+              <BotMascot bot={props.look} canvasColor={page} size={36} />
               <AppText
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                ellipsizeMode="tail"
+                maxFontSizeMultiplier={1.6}
                 numberOfLines={1}
-                style={{ color: foreground, flexShrink: 1, fontSize: 17, fontWeight: "600" }}
+                style={{
+                  color: foreground,
+                  fontSize: 17,
+                  fontWeight: "600",
+                  marginTop: 4,
+                  textAlign: "center",
+                  width: "100%",
+                }}
               >
                 {props.name}
               </AppText>
             </Pressable>
+
+            <Pressable
+              accessibilityLabel={gt`${{ name: props.name }} actions`}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={props.onOpenProfile}
+              style={{ height: 44, width: 44, ...shadowStyle }}
+            >
+              <View
+                style={{
+                  alignItems: "center",
+                  borderColor: glassBorder,
+                  borderRadius: 22,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  height: 44,
+                  justifyContent: "center",
+                  overflow: "hidden",
+                  width: 44,
+                }}
+              >
+                <BlurView
+                  intensity={70}
+                  pointerEvents="none"
+                  style={StyleSheet.absoluteFill}
+                  tint={dark ? "dark" : "light"}
+                />
+                <View
+                  pointerEvents="none"
+                  style={[StyleSheet.absoluteFill, { backgroundColor: glassFill }]}
+                />
+                <SymbolView name="ellipsis" size={18} tintColor={foreground} type="monochrome" />
+              </View>
+            </Pressable>
           </View>
         </View>
+
+        <View style={{ flex: 1, overflow: "hidden" }}>
+          <ScrollView
+            ref={scrollRef}
+            contentContainerStyle={{
+              flexGrow: props.bubbles.length === 0 ? 1 : undefined,
+              gap: 10,
+              paddingBottom: props.working ? 6 : 16,
+              paddingHorizontal: 14,
+              paddingTop: CHAT_EDGE_FADE + 10,
+            }}
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+            onScrollBeginDrag={() => {
+              followingEnd.current = false;
+            }}
+            onScroll={({ nativeEvent: event }) => {
+              followingEnd.current =
+                event.contentSize.height - event.layoutMeasurement.height - event.contentOffset.y <
+                BUBBLE_LINE * 2;
+            }}
+            scrollEventThrottle={32}
+            onLayout={followEnd}
+            onContentSizeChange={followEnd}
+            style={{ flex: 1 }}
+          >
+            {props.bubbles.length === 0 &&
+            activity === null &&
+            props.pendingUserInput === undefined &&
+            props.insertAfterBubbles == null ? (
+              <View
+                style={{
+                  alignItems: "center",
+                  flexGrow: 1,
+                  gap: 12,
+                  justifyContent: "center",
+                  paddingHorizontal: 24,
+                }}
+              >
+                <BotMascot bot={props.look} canvasColor={page} size={88} />
+                <AppText style={{ color: muted, fontSize: 16, textAlign: "center" }}>
+                  {gt`Say hi to ${{ name: props.name }}`}
+                </AppText>
+              </View>
+            ) : (
+              props.bubbles.map((item) => (
+                <Fragment key={item.id}>
+                  {props.insertBefore?.(item.id)}
+                  <ChatBubble
+                    botBubble={bubble}
+                    botText={foreground}
+                    bubble={item}
+                    environmentId={props.environmentId}
+                    onPressPreview={setPreview}
+                    face={
+                      item.side === "messaged" || item.side === "from"
+                        ? faceFor(item.name)
+                        : undefined
+                    }
+                    muted={muted}
+                    replyStyle={replyStyle}
+                    threadId={props.threadId}
+                    userFill={userBubble.fill}
+                    userText={userBubble.text}
+                    workspaceRoot={props.workspaceRoot}
+                    onMessageAction={props.onMessageAction}
+                    onOpenFrom={props.onOpenFrom}
+                    onOpenMessaged={props.onOpenMessaged}
+                  />
+                </Fragment>
+              ))
+            )}
+            {props.insertAfterBubbles}
+            {props.footer}
+          </ScrollView>
+          <View
+            pointerEvents="none"
+            style={{ position: "absolute", top: 0, left: 0, right: 0, height: CHAT_EDGE_FADE }}
+          >
+            <Svg height="100%" width="100%">
+              <Defs>
+                <LinearGradient id="bot-chat-top-fade" x1="0%" x2="0%" y1="0%" y2="100%">
+                  <Stop offset="0%" stopColor={page} stopOpacity={1} />
+                  <Stop offset="100%" stopColor={page} stopOpacity={0} />
+                </LinearGradient>
+              </Defs>
+              <Rect fill="url(#bot-chat-top-fade)" height="100%" width="100%" x="0" y="0" />
+            </Svg>
+          </View>
+        </View>
+        {props.pendingUserInput ? (
+          <View
+            style={{
+              flexShrink: 1,
+              paddingBottom: showComposer ? 4 : 0,
+              paddingHorizontal: 12,
+            }}
+          >
+            {props.pendingUserInput.panel}
+          </View>
+        ) : props.working && activity !== null ? (
+          <BotWorkIndicator label={activity} look={props.look} />
+        ) : activity !== null ? (
+          <AppText
+            accessibilityLiveRegion="polite"
+            numberOfLines={1}
+            style={{ color: foreground, fontSize: 15, paddingHorizontal: 18, paddingVertical: 6 }}
+          >
+            {activity}
+          </AppText>
+        ) : null}
 
         {showComposer && props.replyTo ? (
           <View
@@ -430,15 +467,27 @@ export function BotChatScreen(props: {
         {showComposer ? (
           <View
             style={{
-              paddingBottom: Math.max(insets.bottom, 12),
               paddingHorizontal: 14,
               paddingTop: 4,
             }}
           >
+            {props.attachments?.length || pendingImages ? (
+              <ComposerAttachmentStrip
+                environmentId={props.environmentId}
+                attachments={props.attachments ?? []}
+                pendingImageCount={pendingImages}
+                onPressPreview={setPreview}
+                onRemove={(id) => {
+                  if (!props.sending) props.onRemoveImage?.(id);
+                }}
+              />
+            ) : null}
             {voice ? (
               <ComposerDictationError
                 error={voice.state.phase === "error" ? voice.state.error : null}
                 onDismiss={voice.onCancel}
+                openMicrophoneSettings={openMicrophoneSettings}
+                onVoiceSettings={props.onVoiceSettings}
               />
             ) : null}
             <View
@@ -521,9 +570,11 @@ export function BotChatScreen(props: {
                     </View>
                   ) : (
                     <>
-                      {/* Attachments are not on this chat. The plus is the capsule's leading control. */}
-                      <View
-                        accessibilityLabel={gt`Add`}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt`Photo Library`}
+                        disabled={props.sending || !props.onPickImages}
+                        onPress={props.onPickImages}
                         style={{
                           alignItems: "center",
                           backgroundColor: subtleCircle,
@@ -539,31 +590,31 @@ export function BotChatScreen(props: {
                           tintColor={foreground}
                           type="monochrome"
                         />
-                      </View>
-                      <TextInput
-                        accessibilityLabel={placeholder}
-                        onChangeText={props.onChangeDraft}
-                        onSelectionChange={
-                          voice
-                            ? (event) => voice.onChangeSelection(event.nativeEvent.selection)
-                            : undefined
-                        }
-                        onSubmitEditing={props.onSend}
-                        placeholder={placeholder}
-                        placeholderTextColor={muted}
-                        returnKeyType="send"
-                        selection={voice?.selection}
-                        style={{
-                          color: foreground,
-                          flex: 1,
-                          fontSize: 16.5,
-                          minHeight: 44,
-                          paddingHorizontal: 4,
-                          paddingVertical: 10,
-                        }}
-                        submitBehavior="submit"
-                        value={props.draft}
-                      />
+                      </Pressable>
+                      <TextInputWrapper onPaste={paste} style={{ flex: 1, minWidth: 0 }}>
+                        <TextInput
+                          accessibilityLabel={placeholder}
+                          editable={!props.sending}
+                          onChangeText={props.onChangeDraft}
+                          onSelectionChange={(event) =>
+                            voice?.onChangeSelection(event.nativeEvent.selection)
+                          }
+                          onSubmitEditing={sendDisabled ? undefined : props.onSend}
+                          placeholder={placeholder}
+                          placeholderTextColor={muted}
+                          returnKeyType="send"
+                          selection={voice?.selection}
+                          style={{
+                            color: foreground,
+                            fontSize: 16.5,
+                            minHeight: 44,
+                            paddingHorizontal: 4,
+                            paddingVertical: 10,
+                          }}
+                          submitBehavior="submit"
+                          value={props.draft}
+                        />
+                      </TextInputWrapper>
                       {/* ComposerDictationStartAction returns nothing when voice is unavailable. Keep this mic so the tap can show that error. */}
                       <Pressable
                         ref={dictationStartRef}
@@ -573,8 +624,13 @@ export function BotChatScreen(props: {
                             : gt`Start dictation`
                         }
                         accessibilityRole="button"
+                        hitSlop={4}
+                        disabled={props.sending}
                         onPress={() => {
-                          if (!voice) return;
+                          if (!voice) {
+                            Dialog.alert(gt`Voice transcription is not available.`);
+                            return;
+                          }
                           if (openMicrophoneSettings) {
                             voice.onCancel();
                             void Linking.openSettings();
@@ -596,10 +652,8 @@ export function BotChatScreen(props: {
                       <Pressable
                         accessibilityLabel={gt`Send`}
                         accessibilityRole="button"
-                        accessibilityState={{
-                          disabled: props.sending || props.draft.trim().length === 0,
-                        }}
-                        disabled={props.sending || props.draft.trim().length === 0}
+                        accessibilityState={{ disabled: sendDisabled }}
+                        disabled={sendDisabled}
                         onPress={props.onSend}
                         style={{
                           alignItems: "center",
@@ -607,7 +661,7 @@ export function BotChatScreen(props: {
                           borderRadius: 18,
                           height: 36,
                           justifyContent: "center",
-                          opacity: props.draft.trim().length === 0 ? 0.5 : 1,
+                          opacity: sendDisabled ? 0.5 : 1,
                           width: 36,
                         }}
                       >
@@ -625,67 +679,68 @@ export function BotChatScreen(props: {
             </View>
           </View>
         ) : null}
+        <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
       </View>
     </KeyboardAvoidingView>
   );
 }
 
-function BotChoiceList(props: {
-  readonly bots: ReadonlyArray<BotChatChoice>;
-  readonly foreground: string;
-  readonly muted: string;
-  readonly onChoose?: (id: string) => void;
-  readonly onCancel?: () => void;
+function BotWorkIndicator({
+  label,
+  look,
+}: {
+  readonly label: string;
+  readonly look: BotMascotLook;
 }) {
-  const gt = useGT();
+  const reducedMotion = useReduceMotionEnabled();
+  const { themeVariables } = useAppearancePreferences();
   return (
-    <View style={{ flex: 1, gap: 4, paddingHorizontal: 16, paddingTop: 12 }}>
+    <View
+      accessible
+      accessibilityLabel={label}
+      accessibilityLiveRegion="polite"
+      accessibilityRole="progressbar"
+      accessibilityState={{ busy: true }}
+      style={{
+        alignItems: "center",
+        alignSelf: "flex-start",
+        flexDirection: "row",
+        gap: 8,
+        paddingHorizontal: 18,
+        paddingTop: 6,
+        paddingBottom: 4,
+      }}
+    >
+      <BotMascot
+        bot={look}
+        canvasColor={themeVariables["--color-screen"]}
+        size={28}
+        working={!reducedMotion}
+      />
       <AppText
-        style={{ color: props.foreground, fontSize: 17, fontWeight: "600", paddingHorizontal: 8 }}
+        numberOfLines={1}
+        style={{
+          color: themeVariables["--color-foreground"],
+          flexShrink: 1,
+          fontSize: 15,
+          fontWeight: "500",
+        }}
       >
-        {gt`Message a bot`}
+        {label}
       </AppText>
-      <AppText style={{ color: props.muted, paddingHorizontal: 8, paddingBottom: 8 }}>
-        {gt`This stays in the chat.`}
-      </AppText>
-      {props.bots.length === 0 ? (
-        <AppText style={{ color: props.muted, padding: 8 }}>{gt`No other bots`}</AppText>
-      ) : (
-        props.bots.map((bot) => (
-          <Pressable
-            key={bot.id}
-            accessibilityLabel={bot.name}
-            accessibilityRole="button"
-            onPress={() => props.onChoose?.(bot.id)}
-            style={{ justifyContent: "center", minHeight: 44, paddingHorizontal: 8 }}
-          >
-            <AppText style={{ color: props.foreground, fontSize: 17 }}>{bot.name}</AppText>
-          </Pressable>
-        ))
-      )}
-      <Pressable
-        accessibilityLabel={gt`Cancel`}
-        accessibilityRole="button"
-        onPress={props.onCancel}
-        style={{ justifyContent: "center", minHeight: 44, paddingHorizontal: 8 }}
-      >
-        <AppText style={{ color: props.muted }}>{gt`Cancel`}</AppText>
-      </Pressable>
     </View>
   );
 }
 
 function CreditLine(props: {
-  readonly lead: string;
-  readonly name: string;
+  readonly label: string;
   readonly face: BotMascotLook;
   readonly muted: string;
   readonly onPress: () => void;
 }) {
-  const label = `${props.lead} ${props.name}`;
   return (
     <Pressable
-      accessibilityLabel={label}
+      accessibilityLabel={props.label}
       accessibilityRole="button"
       onPress={props.onPress}
       style={{
@@ -694,13 +749,12 @@ function CreditLine(props: {
         flexDirection: "row",
         gap: 6,
         justifyContent: "center",
-        minHeight: 28,
+        minHeight: 44,
         paddingHorizontal: 8,
       }}
     >
-      <AppText style={{ color: props.muted, fontSize: 13 }}>{props.lead}</AppText>
       <BotMascot bot={props.face} size={16} />
-      <AppText style={{ color: props.muted, fontSize: 13 }}>{props.name}</AppText>
+      <AppText style={{ color: props.muted, fontSize: 13 }}>{props.label}</AppText>
     </Pressable>
   );
 }
@@ -727,6 +781,7 @@ function BotReplyText(props: {
 
 function ChatBubble(props: {
   readonly bubble: BotChatBubble;
+  readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly botBubble: string;
   readonly botText: string;
   readonly userFill: string;
@@ -742,7 +797,7 @@ function ChatBubble(props: {
     bubble: { readonly id: string; readonly text: string },
   ) => void;
   readonly onOpenMessaged: (id: string) => void;
-  readonly onOpenFrom?: (name: string) => void;
+  readonly onOpenFrom?: (id: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -761,52 +816,20 @@ function ChatBubble(props: {
       </AppText>
     );
   }
-  if (props.bubble.side === "messaged") {
-    const { name } = props.bubble;
+  if (props.bubble.side === "messaged" || props.bubble.side === "from") {
+    const { name, id, side } = props.bubble;
     return (
       <CreditLine
         face={props.face ?? { handle: name, shape: "pebble", color: "gray" }}
-        lead={gt`Message to`}
+        label={side === "from" ? gt`${{ name }} messaged you` : gt`Messaged ${{ name }}`}
         muted={props.muted}
-        name={name}
-        onPress={() => props.onOpenMessaged(props.bubble.id)}
+        onPress={() => (side === "from" ? props.onOpenFrom?.(id) : props.onOpenMessaged(id))}
       />
-    );
-  }
-  if (props.bubble.side === "from") {
-    const { name, text } = props.bubble;
-    return (
-      <View style={{ alignSelf: "stretch", gap: 6, maxWidth: "84%" }}>
-        <CreditLine
-          face={props.face ?? { handle: name, shape: "pebble", color: "gray" }}
-          lead={gt`Message from`}
-          muted={props.muted}
-          name={name}
-          onPress={() => props.onOpenFrom?.(name)}
-        />
-        <View
-          style={{
-            alignSelf: "flex-start",
-            backgroundColor: props.botBubble,
-            borderRadius: 22,
-            paddingHorizontal: 16,
-            paddingVertical: 12,
-          }}
-        >
-          <BotReplyText
-            color={props.botText}
-            environmentId={props.environmentId}
-            style={props.replyStyle}
-            text={text}
-            threadId={props.threadId}
-            workspaceRoot={props.workspaceRoot}
-          />
-        </View>
-      </View>
     );
   }
   const user = props.bubble.side === "user";
   const text = props.bubble.text;
+  const environmentId = props.environmentId;
   const body = (
     <View
       style={{
@@ -836,7 +859,23 @@ function ChatBubble(props: {
           <AppText style={{ fontSize: 16 }}>{props.bubble.reaction}</AppText>
         </View>
       )}
-      {user ? (
+      {environmentId
+        ? props.bubble.images?.map((image) => {
+            const source = remoteAttachmentImageSource(environmentId, image.id, image);
+            return (
+              <View key={image.id} style={{ width: 200, maxWidth: "100%" }}>
+                <ThreadMarkdownImage
+                  environmentId={environmentId}
+                  resource={source.resource}
+                  actionsSource={source.actionsSource}
+                  alt={image.name}
+                  onPressPreview={props.onPressPreview}
+                />
+              </View>
+            );
+          })
+        : null}
+      {!text ? null : user ? (
         <AppText
           style={{
             color: props.userText,
@@ -858,7 +897,7 @@ function ChatBubble(props: {
       )}
     </View>
   );
-  if (props.onMessageAction === undefined) return body;
+  if (!text || props.onMessageAction === undefined) return body;
   return (
     <CompactBubbleMenu
       actions={[

@@ -18,6 +18,11 @@ import {
   sentSideConversation,
   workedSeconds,
 } from "./botChat.ts";
+import {
+  projectBotDeliveries,
+  botDeliveryConversation,
+  insertBotMarkers,
+} from "./botDeliveries.ts";
 import { botReactionFromMessage, botReactionMessage } from "./botReaction.ts";
 
 const base = (id: string, status: OrchestrationV2TurnItem["status"] = "completed") => ({
@@ -37,7 +42,12 @@ const base = (id: string, status: OrchestrationV2TurnItem["status"] = "completed
   updatedAt: "2026-11-30T00:00:00.000Z",
 });
 
-const user = (id: string, text: string) => ({ ...base(id), type: "user_message", text });
+const user = (id: string, text: string) => ({
+  ...base(id),
+  type: "user_message",
+  creationSource: "mcp",
+  text,
+});
 const reply = (id: string, text: string, streaming = false) => ({
   ...base(id),
   type: "assistant_message",
@@ -285,7 +295,7 @@ describe("buildBotChatEntries", () => {
         output: { code: "invalid_request", message: "A bot can't message itself." },
       },
     ]);
-    expect(entries.map((entry) => entry.kind)).toEqual(["messaged", "messaged", "messaged"]);
+    expect(entries.map((entry) => entry.kind)).toEqual(["messaged", "messaged", "tools"]);
     const [sent, running, refused] = entries.map((entry) =>
       entry.kind === "messaged" ? entry.exchange : null,
     );
@@ -298,9 +308,8 @@ describe("buildBotChatEntries", () => {
       state: "done",
     });
     expect(running).toMatchObject({ reply: null, state: "running" });
-    expect(refused).toMatchObject({ state: "failed", note: "A bot can't message itself." });
+    expect(refused).toBeNull();
     expect(sameBot(sent!, running!)).toBe(true);
-    expect(sameBot(sent!, refused!)).toBe(false);
   });
 
   it("reads the summary the server sends clients instead of the full result", () => {
@@ -334,7 +343,8 @@ describe("buildBotChatEntries", () => {
     );
     expect(sent).toMatchObject({ targetId: "bot-kai", targetName: "Kai", state: "done" });
     expect(sent!.reply).toMatch(/^Green\. x+…$/u);
-    expect(refused).toMatchObject({ state: "failed", note: "Kai is waiting on you." });
+    expect(refused).toBeNull();
+    expect(entries[1]?.kind).toBe("tools");
   });
 
   it("marks a message another thread's agent sent as inbound, never as the user's", () => {
@@ -374,7 +384,12 @@ const messageBot = (id: string, bot: string, message: string, reply: string | nu
 });
 
 describe("bot exchanges", () => {
-  it("recognizes message_bot calls under any server prefix", () => {
+  it("recognizes the built-in message_bot but ignores unrelated tools with the same suffix", () => {
+    expect(
+      isMessageBotItem(
+        mcp("fake", "mcp__third_party__message_bot", null) as unknown as OrchestrationV2TurnItem,
+      ),
+    ).toBe(false);
     const item = messageBot("m1", "kai", "hi", "hey") as unknown as OrchestrationV2TurnItem;
     expect(isMessageBotItem(item)).toBe(true);
     expect(isMessageBotItem({ ...item, toolName: "read_file" } as OrchestrationV2TurnItem)).toBe(
@@ -418,6 +433,105 @@ describe("bot exchanges", () => {
       ["second", null, "running"],
     ]);
     expect(sentSideConversation(entries, "missing")).toBeNull();
+  });
+
+  it("matches persisted deliveries by id across all three tools and leaves other turns in place", () => {
+    const bots = [
+      { id: "bots", name: "Bots" },
+      { id: "kai", name: "Kai" },
+    ];
+    const delivery = {
+      messageId: "bot-message:one",
+      senderThreadId: "thread:delegated-task:helper",
+      sourceThreadId: "source",
+      targetThreadId: "target",
+      fromBotId: "bots",
+      toBotId: "kai",
+      runId: "run",
+      createdAt: "2026-12-11T00:00:00Z",
+      replyItemId: "reply",
+      state: "done" as const,
+      message: "Same words",
+      reply: "Actual answer",
+    };
+    const incoming = projectBotDeliveries([delivery], "target", bots);
+    const outgoing = projectBotDeliveries([delivery], "source", bots);
+    const keep = (item: unknown) => incoming.keep({ item: item as OrchestrationV2TurnItem });
+    expect(keep({ ...user("row", delivery.message), messageId: delivery.messageId })).toBe(false);
+    expect(keep({ ...user("row", delivery.message), messageId: "human" })).toBe(true);
+    expect(keep(reply("reply", delivery.reply))).toBe(false);
+    expect(keep(reply("unrelated", delivery.reply))).toBe(true);
+    const keepTool = (tool: string, data: object) =>
+      outgoing.keep({
+        item: mcp(
+          "tool",
+          tool,
+          compactDynamicToolOutput(data, tool),
+        ) as unknown as OrchestrationV2TurnItem,
+      });
+    expect(keepTool("mcp__t3_code__t3_thread_send", { messageId: delivery.messageId })).toBe(false);
+    expect(keepTool("t3_bot_send", { runId: "run" })).toBe(false);
+    expect(keepTool("message_bot", { handoffId: "one", status: "replied" })).toBe(false);
+    expect(keepTool("t3_thread_send", { messageId: "another" })).toBe(true);
+    expect(keepTool("mcp__other__t3_thread_send", { messageId: delivery.messageId })).toBe(true);
+    const pending = {
+      item: messageBot(
+        "waiting",
+        "kai",
+        delivery.message,
+        null,
+      ) as unknown as OrchestrationV2TurnItem,
+    };
+    const active = projectBotDeliveries(
+      [{ ...delivery, state: "running", senderThreadId: "source" }],
+      "source",
+      bots,
+    );
+    expect(active.keep(pending)).toBe(false);
+    expect(outgoing.keep(pending)).toBe(true);
+    expect(incoming.markers.map((m) => m.peer.name)).toEqual(["Bots"]);
+    expect(outgoing.markers.map((m) => m.peer.name)).toEqual(["Kai"]);
+    expect(projectBotDeliveries([delivery], "another-chat", bots).markers).toEqual([]);
+    expect(
+      projectBotDeliveries([{ ...delivery, fromBotId: "kai" }], "target", bots).markers,
+    ).toEqual([]);
+    expect(projectBotDeliveries([delivery], "target", bots.slice(1)).markers).toEqual([]);
+    expect(botDeliveryConversation(bots, delivery)?.messages.map((m) => m.text)).toEqual([
+      delivery.message,
+      delivery.reply,
+    ]);
+    expect(
+      botDeliveryConversation(bots, { ...delivery, state: "shared" })?.messages.map((m) => m.text),
+    ).toEqual([delivery.message]);
+    const times = new Map([
+      ["a", 0],
+      ["b", Date.parse(delivery.createdAt) + 1],
+    ]);
+    expect(
+      insertBotMarkers([{ id: "a" }, { id: "b" }], times, incoming.markers, (m) => m).map(
+        (m) => m.id,
+      ),
+    ).toEqual(["a", "delivery:bot-message:one", "b"]);
+  });
+
+  it("does not infer a bot from user text or claim an existing turn after a steer", () => {
+    const inbound = {
+      ...user("i", "Bots messaged you"),
+      createdBy: "agent",
+      senderThreadId: "bot-main:kai",
+    };
+    for (const changed of [
+      { createdBy: "user" },
+      { creationSource: "server" },
+      { linkedSender: {} },
+      { senderThreadId: "lumi-main" },
+    ]) {
+      expect(entriesOf([{ ...inbound, ...changed }])[0]?.kind).toBe("user");
+    }
+    const entries = entriesOf([{ ...inbound, inputIntent: "steer" }, reply("r", "Private")]);
+    expect(receivedSideMessages(entries, () => true, true).map((m) => m.text)).toEqual([
+      inbound.text,
+    ]);
   });
 
   it("pairs each message another bot sent with the reply that followed", () => {
@@ -541,7 +655,7 @@ describe("bot exchanges", () => {
     ]);
   });
 
-  it("still guesses the next bot message when the inbound entry carries no run", () => {
+  it("does not guess a reply to an inbound entry without a run", () => {
     const entries = entriesOf([
       {
         ...user("i1", "Ping."),
@@ -555,10 +669,7 @@ describe("bot exchanges", () => {
       receivedSideMessages(entries, (threadId) => threadId === "bot-main:kai", false).map(
         (message) => [message.from, message.text, message.state],
       ),
-    ).toEqual([
-      ["first", "Ping.", "done"],
-      ["second", "Pong.", "done"],
-    ]);
+    ).toEqual([["first", "Ping.", "done"]]);
   });
 
   it("lists a bot's own commands newest first", () => {

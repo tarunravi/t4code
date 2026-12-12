@@ -1,22 +1,6 @@
-import type { ReactNode } from "react";
+import "../../../test/botChatHost";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vite-plus/test";
-
-vi.mock("react-native", () => ({
-  Pressable: ({ children }: { readonly children?: ReactNode }) => <button>{children}</button>,
-  View: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
-  StyleSheet: { hairlineWidth: 1 },
-}));
-vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
-}));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../state/bots", () => ({}));
-vi.mock("../../state/query", () => ({}));
-vi.mock("../../state/use-atom-command", () => ({}));
-vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ themeAppearance: "light", themeVariables: {} }),
-}));
+import { expect, it } from "vite-plus/test";
 
 import { EmailDraftCard } from "./EmailActionCards";
 

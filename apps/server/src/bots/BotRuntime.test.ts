@@ -16,10 +16,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 
+import * as BotServices from "../testUtils/botServices.ts";
 import * as ServerConfig from "../config.ts";
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProjectService from "../project/ProjectService.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotComputerService from "./computer/BotComputerService.ts";
 import * as BotDatabase from "./BotDatabase.ts";
@@ -44,7 +42,7 @@ describe("bot creation and threads", () => {
       Effect.gen(function* () {
         const creates = yield* Ref.make(0);
         const deps = Layer.mergeAll(
-          Layer.mock(Orchestrator.OrchestratorV2)({
+          BotServices.orchestration({
             dispatch: () =>
               Ref.update(creates, (count) => count + 1).pipe(
                 Effect.as({ sequence: 1, storedEvents: [] }),
@@ -52,10 +50,8 @@ describe("bot creation and threads", () => {
             findManagedBotThreadId: () => Effect.succeed(null),
             findThread: () => Effect.succeed(null),
           }),
-          Layer.mock(ProjectService.ProjectService)({}),
-          Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-          }),
+          BotServices.projects({}),
+          ServerSettings.layerTest(),
         );
         yield* BotRuntime.ensureBotThreads().pipe(Effect.provide(deps));
         const store = yield* BotStore.BotStore;
@@ -97,7 +93,7 @@ describe("bot creation and threads", () => {
         const creates = yield* Ref.make(0);
         const projectId = ProjectId.make("proj-lumi");
         const deps = Layer.mergeAll(
-          Layer.mock(Orchestrator.OrchestratorV2)({
+          BotServices.orchestration({
             dispatch: (command) =>
               Effect.gen(function* () {
                 if (command.type !== "thread.create" || command.managedByBotId === undefined) {
@@ -126,24 +122,23 @@ describe("bot creation and threads", () => {
                 ),
               ),
           }),
-          Layer.mock(ProjectService.ProjectService)({
+          BotServices.projects({
             bootstrap: () =>
               Effect.succeed({
                 created: true,
                 project: { id: projectId } as Project,
               }),
           }),
-          Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed({
-              ...DEFAULT_SERVER_SETTINGS,
-              bots: { ...DEFAULT_SERVER_SETTINGS.bots, parentModelSelection: opus },
-            }),
+          ServerSettings.layerTest({
+            ...DEFAULT_SERVER_SETTINGS,
+            bots: { ...DEFAULT_SERVER_SETTINGS.bots, parentModelSelection: opus },
           }),
         );
         const bot = yield* BotRuntime.createBot({
           name: "Lumi",
           characterMode: true,
           character: "lumi",
+          connectors: ["email", "stripe"],
         }).pipe(Effect.provide(deps));
         const first = bot?.mainThreadId;
         yield* BotRuntime.ensureBotThreads().pipe(Effect.provide(deps));
@@ -164,6 +159,7 @@ describe("bot creation and threads", () => {
         assert.isTrue(lumi.rolePrompt.includes("You are Lumi"));
         assert.strictEqual(lumi.preferredModel, null);
         assert.strictEqual(lumi.mainThreadId, first);
+        assert.deepStrictEqual(yield* store.listConnectors(lumi.id), []);
         assert.strictEqual(lumi.projectId, projectId);
         assert.strictEqual(
           yield* store.readJsonSetting(BotRuntime.mainThreadSettingKey(lumi.id)),
@@ -180,7 +176,7 @@ describe("bot creation and threads", () => {
         const threadProject = yield* Ref.make<string | null>(null);
         const projectId = ProjectId.make("proj-work");
         const deps = Layer.mergeAll(
-          Layer.mock(Orchestrator.OrchestratorV2)({
+          BotServices.orchestration({
             dispatch: (command) =>
               Effect.gen(function* () {
                 if (command.type !== "thread.create" || command.managedByBotId === undefined) {
@@ -197,7 +193,7 @@ describe("bot creation and threads", () => {
                 deletedAt: null,
               } as OrchestrationV2AppThread),
           }),
-          Layer.mock(ProjectService.ProjectService)({
+          BotServices.projects({
             bootstrap: (input) =>
               Effect.gen(function* () {
                 yield* Ref.update(roots, (rows) => [...rows, input.workspaceRoot]);
@@ -208,9 +204,7 @@ describe("bot creation and threads", () => {
               }),
             getById: () => Effect.succeedSome({ id: projectId, deletedAt: null } as Project),
           }),
-          Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-          }),
+          ServerSettings.layerTest(),
         );
         const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-workdir-" });
         const bot = yield* BotRuntime.createBot({
@@ -238,12 +232,12 @@ describe("bot creation and threads", () => {
 describe("automatic bot computer", () => {
   it.layer(layerTest)("create", (it) => {
     const orchestration = Layer.mergeAll(
-      Layer.mock(Orchestrator.OrchestratorV2)({
+      BotServices.orchestration({
         dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
         findManagedBotThreadId: () => Effect.succeed(null),
         findThread: () => Effect.succeed(null),
       }),
-      Layer.mock(ProjectService.ProjectService)({
+      BotServices.projects({
         bootstrap: () =>
           Effect.succeed({
             created: true,
@@ -267,14 +261,12 @@ describe("automatic bot computer", () => {
               },
             },
           };
-          const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed(settings),
-          });
+          const settingsLayer = ServerSettings.layerTest(settings);
           const computers = BotComputerService.layer.pipe(
             Layer.provide(
               Layer.mergeAll(
                 Layer.succeed(CuaSpaceAdapter.CuaSpaceAdapter, fake.service),
-                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                BotServices.threads({
                   getThreadShell: (threadId) =>
                     Effect.succeed({
                       id: threadId,
@@ -320,14 +312,12 @@ describe("automatic bot computer", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const fake = yield* FakeCuaSpaceAdapter.make;
-            const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
-              getSettings: Effect.succeed({
-                ...DEFAULT_SERVER_SETTINGS,
-                bots: {
-                  ...DEFAULT_SERVER_SETTINGS.bots,
-                  computer: { ...DEFAULT_SERVER_SETTINGS.bots.computer, enabled: true },
-                },
-              }),
+            const settingsLayer = ServerSettings.layerTest({
+              ...DEFAULT_SERVER_SETTINGS,
+              bots: {
+                ...DEFAULT_SERVER_SETTINGS.bots,
+                computer: { ...DEFAULT_SERVER_SETTINGS.bots.computer, enabled: true },
+              },
             });
             const computers = BotComputerService.layer.pipe(
               Layer.provide(
@@ -339,7 +329,7 @@ describe("automatic bot computer", () => {
                       isAvailable: Effect.succeed({ ok: false, reason: "The desktop is off." }),
                     }),
                   ),
-                  Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                  BotServices.threads({}),
                   settingsLayer,
                 ),
               ),
@@ -398,7 +388,7 @@ describe("automatic bot computer", () => {
           managedByBotId: bot.id,
           deletedAt: null,
         });
-        const deps = Layer.mock(Orchestrator.OrchestratorV2)({
+        const deps = BotServices.orchestration({
           getThreadShell: () => Ref.get(shell).pipe(Effect.map((row) => row as never)),
         });
         const held = yield* BotRuntime.releaseComputerDriverIfIdle(ThreadId.make("chat-a")).pipe(
@@ -442,7 +432,7 @@ describe("existing bots and settings", () => {
             [],
           );
           const deps = Layer.mergeAll(
-            Layer.mock(Orchestrator.OrchestratorV2)({
+            BotServices.orchestration({
               dispatch: (command) =>
                 Effect.gen(function* () {
                   if (command.type === "thread.create" && command.managedByBotId !== undefined) {
@@ -484,13 +474,11 @@ describe("existing bots and settings", () => {
                   }),
                 ),
             }),
-            Layer.mock(ProjectService.ProjectService)({
+            BotServices.projects({
               bootstrap: (input) =>
                 Effect.succeed({ created: true, project: { id: input.projectId } as Project }),
             }),
-            Layer.mock(ServerSettings.ServerSettingsService)({
-              getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-            }),
+            ServerSettings.layerTest(),
           );
           const store = yield* BotStore.BotStore;
           yield* store.create({
@@ -620,7 +608,7 @@ describe("bot fast mode", () => {
         });
         const sets = yield* Ref.make<ReadonlyArray<ModelSelection>>([]);
         const deps = Layer.mergeAll(
-          Layer.mock(Orchestrator.OrchestratorV2)({
+          BotServices.orchestration({
             dispatch: (command) =>
               Effect.gen(function* () {
                 if (command.type === "thread.create" && command.managedByBotId !== undefined) {
@@ -657,13 +645,11 @@ describe("bot fast mode", () => {
                 ),
               ),
           }),
-          Layer.mock(ProjectService.ProjectService)({
+          BotServices.projects({
             bootstrap: (input) =>
               Effect.succeed({ created: true, project: { id: input.projectId } as Project }),
           }),
-          Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-          }),
+          ServerSettings.layerTest(),
         );
         const store = yield* BotStore.BotStore;
         const wren = yield* store.create({
@@ -710,20 +696,18 @@ describe("bot fast mode", () => {
 describe("seeded model migration", () => {
   const legacy = { instanceId: "grok", model: "grok-4.7" };
   const deps = Layer.mergeAll(
-    Layer.mock(Orchestrator.OrchestratorV2)({
+    BotServices.orchestration({
       dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
       findManagedBotThreadId: () => Effect.succeed(null),
       listManagedBotThreadIds: () => Effect.succeed([]),
       findThread: () => Effect.succeed(null),
     }),
-    Layer.mock(ProjectService.ProjectService)({
+    BotServices.projects({
       bootstrap: (input) =>
         Effect.succeed({ created: true, project: { id: input.projectId } as Project }),
       getById: (projectId) => Effect.succeedSome({ id: projectId, deletedAt: null } as Project),
     }),
-    Layer.mock(ServerSettings.ServerSettingsService)({
-      getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-    }),
+    ServerSettings.layerTest(),
   );
   const oldSeed = (handle: "lumi" | "kai", preferredModel: typeof legacy | null) =>
     Effect.gen(function* () {

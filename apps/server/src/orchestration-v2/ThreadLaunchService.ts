@@ -1,6 +1,7 @@
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { isLogicalModelSelection } from "@t3tools/shared/accountPooling";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -1547,11 +1548,22 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
-      yield* threads.assertProviderInstanceEnabled({
-        projectId: input.projectId,
-        commandId: input.commandId,
-        instanceId: input.modelSelection.instanceId,
-      });
+      // The logical id can name a disabled default. Routing checks the concrete account
+      // against the project before the thread or its first message is committed.
+      const logical =
+        input.explicitAccount === false &&
+        input.importedNativeThread === undefined &&
+        isLogicalModelSelection(
+          yield* serverSettings.getSettings.pipe(Effect.orDie),
+          input.modelSelection.instanceId,
+        );
+      if (!logical) {
+        yield* threads.assertProviderInstanceEnabled({
+          projectId: input.projectId,
+          commandId: input.commandId,
+          instanceId: input.modelSelection.instanceId,
+        });
+      }
       // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
       const reusableLaunchReceipt =
         input.threadId === undefined &&

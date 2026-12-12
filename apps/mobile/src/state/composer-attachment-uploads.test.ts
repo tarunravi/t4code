@@ -192,12 +192,14 @@ import {
   composerAttachmentUploadKey,
 } from "../lib/composerAttachmentUploadQueue";
 import type { DraftComposerAttachment } from "../lib/composerImages";
+import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "./atom-registry";
 import {
   composerAttachmentUploadRequests,
   composerAttachmentUploadsAtom,
   createComposerAttachmentUploadWorker,
+  uploadComposerAttachmentShared,
 } from "./composer-attachment-uploads";
 import {
   enqueueThreadOutboxMessage,
@@ -224,13 +226,14 @@ const image: DraftComposerAttachment = {
 };
 let disposeWorker: (() => void) | undefined;
 
+const connected = Atom.make(true).pipe(Atom.keepAlive);
 const requestsAtom = Atom.make((get) =>
   composerAttachmentUploadRequests({
     drafts: get(drafts.composerDraftUploadSourcesAtom),
     queuedMessagesByThreadKey: get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
     editingQueuedMessageIds: {},
     knownEnvironmentIds: [environmentId],
-    connectedEnvironmentIds: new Set([environmentId]),
+    connectedEnvironmentIds: new Set(get(connected) ? [environmentId] : []),
     operableEnvironmentIds: new Set([environmentId]),
     serverConfigs: new Map([[environmentId, config]]),
   }),
@@ -265,6 +268,7 @@ function queuedMessage(): QueuedThreadMessage {
 }
 
 beforeEach(async () => {
+  appAtomRegistry.set(connected, true);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   native.files.clear();
   native.server.clear();
@@ -306,6 +310,34 @@ function uploadState() {
     composerAttachmentUploadKey(environmentId, image.id)
   ];
 }
+
+it.effect("keeps a bot image pasted offline and reuses the upload after reconnecting", () =>
+  Effect.gen(function* () {
+    const key = `${environmentId}:bot-chat:wren`;
+    appAtomRegistry.set(connected, false);
+    appAtomRegistry.set(drafts.composerDraftsAtom, {});
+    const queue = worker();
+    const paste = { ...image, name: "pasted-image.png", contentDigest: "digest" };
+    drafts.appendComposerDraftAttachments(key, [paste, { ...paste, id: "duplicate" }]);
+    yield* Effect.promise(() => drafts.flushComposerDrafts());
+    expect(drafts.getComposerDraftSnapshot(key).attachments).toHaveLength(1);
+    expect(native.transfer).not.toHaveBeenCalled();
+
+    appAtomRegistry.set(connected, true);
+    yield* Effect.promise(() => queue.settled());
+    appAtomRegistry.set(connected, false);
+    appAtomRegistry.set(connected, true);
+    yield* Effect.promise(() => queue.settled());
+    const sent = yield* prepareTurnAttachments({
+      environmentId,
+      attachments: drafts.getComposerDraftSnapshot(key).attachments,
+      supportsImageUploads: true,
+      uploadAttachment: (attachment) => uploadComposerAttachmentShared(environmentId, attachment),
+    });
+    expect(sent).toMatchObject({ status: "ready", attachments: [{ id: "pending-1" }] });
+    expect(native.transfer).toHaveBeenCalledOnce();
+  }),
+);
 
 it.effect("uploads again at send time when the server swept a finished upload", () =>
   Effect.gen(function* () {

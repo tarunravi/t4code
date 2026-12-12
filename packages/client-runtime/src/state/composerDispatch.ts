@@ -1,10 +1,54 @@
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
-import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import {
+  defaultInstanceIdForDriver,
+  MULTI_ACCOUNT_DRIVERS,
+  multiAccountDriverOf,
+  resolveProjectProviderInstanceEnabled,
+  type ModelSelection,
+  type ProjectId,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import { isUsageLimitsCommand, pooledModelChoice } from "@t3tools/shared/usageLimits";
+
+import * as DateTime from "effect/DateTime";
 
 import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
 
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
+
+/** A cached account identifies the pool, not a request to bill that login. */
+export function composerModelPool(
+  config: Pick<ServerConfig, "providers" | "settings"> | null | undefined,
+  selection: ModelSelection,
+  projectId: ProjectId | null,
+) {
+  if (!config) return null;
+  const { instanceId, model } = selection;
+  const member = config.providers.find((provider) => provider.instanceId === instanceId);
+  const driver =
+    member?.driver ??
+    multiAccountDriverOf(config.settings ?? { providerInstances: {} }, instanceId);
+  if (!driver || !MULTI_ACCOUNT_DRIVERS.has(driver)) return null;
+  const accounts = config.providers.filter((provider) => provider.driver === driver);
+  if (accounts.length === 0 || (member && accounts.length === 1)) return null;
+  const logicalId = defaultInstanceIdForDriver(driver);
+  const choice = pooledModelChoice({
+    driver,
+    model,
+    accounts: accounts.filter(
+      (account) =>
+        !config.settings ||
+        resolveProjectProviderInstanceEnabled(config.settings, projectId, account.instanceId),
+    ),
+    nowMs: DateTime.toEpochMillis(DateTime.nowUnsafe()),
+  });
+  return {
+    driver,
+    modelSelection: instanceId === logicalId ? selection : { ...selection, instanceId: logicalId },
+    selectable: choice?.selectable === true,
+  };
+}
 
 export function resolveComposerDispatchMode(input: {
   readonly running: boolean;

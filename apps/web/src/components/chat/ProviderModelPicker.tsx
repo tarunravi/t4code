@@ -184,6 +184,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const activeEntry =
     logicalInstanceEntries.find((entry) => entry.instanceId === logicalActiveInstanceId) ?? null;
 
+  const showSharing = !props.isComposerOwned && props.selectedModels === undefined;
   const activeInstanceId = logicalActiveInstanceId;
   const selectedInstanceOptions = logicalOptionsByInstance.get(activeInstanceId) ?? [];
   const selectedModel =
@@ -423,7 +424,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             docked,
             onFocusEffort: () => void focusEffort("any"),
             // Inside the fixed height, so switching to or from a ChatGPT plan never resizes it.
-            ...(props.selectedModels === undefined
+            ...(showSharing
               ? { listFooter: <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} /> }
               : {}),
           }
@@ -597,7 +598,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         ) : (
           picker
         )}
-        {props.selectedModels === undefined && !docked ? (
+        {showSharing && !docked ? (
           <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} />
         ) : null}
       </PopoverPopup>

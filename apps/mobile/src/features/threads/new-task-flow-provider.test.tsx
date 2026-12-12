@@ -460,12 +460,27 @@ it("owns a status stream only while the draft is active, retaining draft choices
 it("saves the effort chosen in the picker over the previously remembered effort", async () => {
   using screen = setup();
   mocks.serverConfig.mockReturnValue({
-    settings: DEFAULT_SERVER_SETTINGS,
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        codex: { driver: "codex", enabled: false },
+        codex_work: { driver: "codex", enabled: true },
+      },
+    },
     providers: [
       {
         instanceId: "codex",
         driver: "codex",
         displayName: "Codex",
+        enabled: false,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [],
+      },
+      {
+        instanceId: "codex_work",
+        driver: "codex",
+        displayName: "Work",
         enabled: true,
         installed: true,
         auth: { status: "authenticated" },
@@ -474,6 +489,7 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     ],
   });
   await screen.render(true);
+  act(() => screen.current.setPrompt("Check the second catalog"));
   const options = [{ id: "reasoningEffort", value: "high" }];
   const selection = { instanceId: "codex", model: "test-model" };
   mocks.restoreModelOptions.mockReturnValueOnce({
@@ -491,4 +507,12 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     ...selection,
     options,
   });
+  expect(
+    screen.current.buildPendingTaskMessage({
+      commandId: "command-1",
+      messageId: "message-1",
+      threadId: "thread-1",
+      createdAt: "2026-10-26T00:00:00Z",
+    }),
+  ).toMatchObject({ modelSelection: { ...selection, options }, explicitAccount: false });
 });

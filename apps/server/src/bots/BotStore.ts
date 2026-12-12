@@ -1,6 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bot ids are random UUIDs, not a filesystem API.
-import * as NodeCrypto from "node:crypto";
-
 import type {
   ConnectorActionView,
   EmailDraft,
@@ -13,6 +10,7 @@ import { BOT_CHARACTER_IDS } from "@t3tools/bots/settings";
 import type { BotComputerControlState, BotComputerPendingTakeover } from "@t3tools/bots/computer";
 import { BotId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -412,6 +410,7 @@ export class BotStore extends Context.Service<
 
 const make = Effect.gen(function* () {
   const sql = yield* BotDatabase.BotDatabase;
+  const random = yield* SecureRandom.SecureRandom;
   const nowIso = Effect.fnUntraced(function* () {
     return DateTime.formatIso(yield* DateTime.now);
   });
@@ -430,7 +429,7 @@ const make = Effect.gen(function* () {
 
   const create = Effect.fn("BotStore.create")(function* (input: NewBot) {
     const now = yield* nowIso();
-    const id = BotId.make(NodeCrypto.randomUUID());
+    const id = BotId.make(yield* random.uuidV4());
     const bot: StoredBot = {
       id,
       handle: input.handle,
@@ -602,7 +601,7 @@ const make = Effect.gen(function* () {
         cause: `depth ${input.depth} is above ${HANDOFF_DEPTH_LIMIT}`,
       });
     }
-    const id = NodeCrypto.randomUUID();
+    const id = yield* random.uuidV4();
     const now = yield* nowIso();
     yield* sql`
         INSERT INTO bot_handoffs (
@@ -1003,7 +1002,7 @@ const make = Effect.gen(function* () {
     threadId: string,
     draft: EmailDraft,
   ) {
-    const id = NodeCrypto.randomUUID();
+    const id = yield* random.uuidV4();
     const now = yield* nowIso();
     const payload = yield* emailPayload(draft, draft.reply ?? null).pipe(
       Effect.mapError((cause) => fail("save an email draft")(cause)),
@@ -1029,14 +1028,30 @@ const make = Effect.gen(function* () {
     botId: BotId,
     threadId: string,
   ) {
+    // Twenty cards. Declined rows never take a slot. A draft still waiting
+    // outranks sent history, or the oldest receipts would hide it. The query
+    // keeps the newest winners; the chat reads them oldest-first, id breaking ties.
     const rows = yield* sql<ActionRow>`
         SELECT id, thread_id, connector, action, status, payload_json, error, from_address, sent_at, created_at
         FROM bot_connector_actions
-        WHERE bot_id = ${botId} AND thread_id = ${threadId}
-        ORDER BY created_at ASC
+        WHERE bot_id = ${botId}
+          AND thread_id = ${threadId}
+          AND connector = 'email'
+          AND action = 'send'
+          AND status IN ('pending', 'sending', 'sent')
+        ORDER BY
+          CASE WHEN status IN ('pending', 'sending') THEN 0 ELSE 1 END,
+          created_at DESC,
+          id DESC
         LIMIT 20
       `.pipe(Effect.mapError(fail("list email drafts")));
-    return rows.flatMap((row) => {
+    const ordered = [...rows].sort((left, right) => {
+      if (left.created_at !== right.created_at) {
+        return left.created_at < right.created_at ? -1 : 1;
+      }
+      return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+    });
+    return ordered.flatMap((row) => {
       const presented = presentAction(row);
       return presented === null || presented.status === "declined" ? [] : [presented];
     });
@@ -1175,7 +1190,7 @@ const make = Effect.gen(function* () {
     threadId: string,
     draft: StripeRefundDraft,
   ) {
-    const id = NodeCrypto.randomUUID();
+    const id = yield* random.uuidV4();
     const now = yield* nowIso();
     const payload = yield* encodeUnknown({
       chargeId: draft.chargeId,
@@ -1242,4 +1257,4 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(BotStore, make);
+export const layer = Layer.effect(BotStore, make).pipe(Layer.provide(SecureRandom.layerWebCrypto));

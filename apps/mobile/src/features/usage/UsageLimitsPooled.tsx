@@ -269,7 +269,7 @@ function PoolWindowCard({
                 }
               >
                 <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                  {gt("$0 cap")}
+                  {gt`$0 cap`}
                 </Text>
               </View>
             );
@@ -531,10 +531,9 @@ function PoolHeading({
       <Text className="text-base font-t3-medium text-foreground">{label}</Text>
       {summaryCount !== undefined ? (
         <Text className="shrink text-base text-foreground-muted" numberOfLines={1}>
-          {gt("All accounts · {count}", {
-            count: summaryCount,
-            $context: "limits summed over every account of a provider",
-          })}
+          {gt({
+            context: "limits summed over every account of a provider",
+          })`All accounts · ${{ count: summaryCount }}`}
         </Text>
       ) : null}
       {accountLabel ? (

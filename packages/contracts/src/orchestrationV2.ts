@@ -1661,6 +1661,23 @@ export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Typ
 export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
+/** The scoped bot transcript index omits bodies until the user opens a delivery. */
+export const BotDelivery = Schema.Struct({
+  messageId: Schema.String,
+  senderThreadId: Schema.String,
+  sourceThreadId: Schema.String,
+  targetThreadId: Schema.String,
+  fromBotId: Schema.String,
+  toBotId: Schema.String,
+  runId: Schema.String,
+  createdAt: Schema.String,
+  replyItemId: Schema.NullOr(Schema.String),
+  state: Schema.Literals(["shared", "running", "done", "failed"]),
+  message: Schema.NullOr(Schema.String),
+  reply: Schema.NullOr(Schema.String),
+});
+export type BotDelivery = typeof BotDelivery.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
@@ -2685,6 +2702,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Guest messages waiting for the owner to send or dismiss. Absent from older servers. */
   pendingGuestMessageCount: Schema.optional(NonNegativeInt),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
+  /** Omitted on older servers and ordinary threads. Null means this bot has no visible reply. */
+  latestBotReplyAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2793,6 +2812,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   ),
   pendingGuestMessageCount: OrchestrationV2ThreadShell.fields.pendingGuestMessageCount,
   latestVisibleMessage: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestVisibleMessage),
+  latestBotReplyAt: OrchestrationV2ThreadShell.fields.latestBotReplyAt,
   latestUserMessageAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestUserMessageAt),
   latestUserAuthoredMessageAt: OrchestrationV2ThreadShell.fields.latestUserAuthoredMessageAt,
   hasActionableProposedPlan: Schema.optionalKey(
@@ -3504,6 +3524,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
+  latestBotReplyAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   createdAt: Schema.DateTimeUtcFromString,

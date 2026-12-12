@@ -15,6 +15,14 @@ import {
 } from "@t3tools/client-runtime/state/bot-chat";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  botDeliveryConversation,
+  createBotDeliveryQuery,
+  insertBotMarkers,
+  projectBotDeliveries,
+} from "@t3tools/client-runtime/state/bot-deliveries";
+import { connectionAtomRuntime } from "~/connection/runtime";
+import { useEnvironmentQuery } from "~/state/query";
 import { useGT } from "gt-react";
 import {
   botComputerSteps,
@@ -65,7 +73,7 @@ import { useBotPageChrome } from "./botPageChrome.tsx";
 import {
   BotSideConversation,
   faceOf,
-  InboundMessage,
+  DeliveryLine,
   MessagedLine,
   type BotFace,
 } from "./BotExchangeView.tsx";
@@ -86,6 +94,8 @@ import { botForThread, useBotRegistry, type BotCard } from "./botRegistry.ts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useBotView } from "./botViewStore.ts";
 import { activityIsLive } from "@t3tools/bots/avatar";
+
+const botDeliveries = createBotDeliveryQuery(connectionAtomRuntime);
 
 /** Closer than this to the end, a new message keeps the chat pinned to the bottom. */
 const FOLLOW_SLACK_PX = 120;
@@ -633,6 +643,7 @@ function BotReply(props: {
 
 /** Which side conversation covers the chat: one this bot started, or one another bot started. */
 type SideView =
+  | { readonly kind: "delivery"; readonly messageId: string }
   | { readonly kind: "sent"; readonly exchangeId: string }
   | { readonly kind: "received"; readonly senderBotId: string };
 
@@ -688,19 +699,11 @@ function EntryView(props: {
         );
       }
       return (
-        <BotMessageMenu
-          text={entry.text}
-          itemId={entry.id}
-          threadRef={props.threadRef}
-          onReact={(emoji) => props.onReact(entry.id, emoji)}
-        >
-          <InboundMessage
-            sender={sender}
-            text={entry.text}
-            cwd={props.cwd}
-            onOpen={() => props.onOpenSide({ kind: "received", senderBotId: sender.id })}
-          />
-        </BotMessageMenu>
+        <DeliveryLine
+          peer={sender}
+          received
+          onOpen={() => props.onOpenSide({ kind: "received", senderBotId: sender.id })}
+        />
       );
     }
     case "messaged": {
@@ -767,7 +770,12 @@ function senderLookup(
   return (threadId: string): BotCard | null => {
     const byMain = bots.find((bot) => bot.threadId === threadId);
     if (byMain !== undefined) return byMain;
-    const botId = shells.find((shell) => shell.source.id === threadId)?.source.managedByBotId;
+    const botId = shells.find(
+      ({ source }) =>
+        source.id === threadId &&
+        source.lineage.relationshipToParent === null &&
+        !source.delegatedFrom,
+    )?.source.managedByBotId;
     return botId === undefined ? null : (bots.find((bot) => bot.id === botId) ?? null);
   };
 }
@@ -777,7 +785,7 @@ function senderLookup(
  * bot from this chat. Received: each message from that bot and this bot's reply.
  */
 function sideConversation(input: {
-  readonly view: SideView;
+  readonly view: Exclude<SideView, { kind: "delivery" }>;
   readonly bot: BotCard;
   readonly bots: readonly BotCard[];
   readonly entries: readonly BotChatEntry[];
@@ -853,13 +861,20 @@ export function BotChatTimeline(
   const gt = useGT();
   const items = useThreadVisibleTurnItems(props.threadRef);
   const projection = useQuietThreadProjection(props.threadRef)?.projection ?? null;
-  const entries = buildBotChatEntries(items);
+  const { environmentId, handle } = props.bot;
+  const bots = useBotRegistry().filter((bot) => bot.environmentId === environmentId);
+  const index = useEnvironmentQuery(botDeliveries(environmentId, handle, props.thread.id));
+  const projected = projectBotDeliveries(index.data?.exchanges ?? [], props.thread.id, bots);
+  const chatItems = projected.markers.length > 0 ? items.filter(projected.keep) : items;
+  const entries = buildBotChatEntries(chatItems);
   // A send during a running turn is queued or still optimistic, and this
   // transcript only reads visible turn items. Keep the person's line until then.
   const queuedUserTexts =
     projection === null
       ? []
-      : deriveThreadQueueWorkflowState(projection).queuedRuns.map((queuedRun) => queuedRun.text);
+      : deriveThreadQueueWorkflowState(projection)
+          .queuedRuns.filter((run) => !projected.incoming.has(run.messageId))
+          .map((run) => run.text);
   const pendingUserTexts = pendingBotUserTexts(
     entries,
     [...queuedUserTexts, ...props.optimisticMessages.map((message) => message.text)].filter(
@@ -873,14 +888,18 @@ export function BotChatTimeline(
     handle: props.bot.handle,
     threadId: props.thread.id,
   });
-  const markAt = new Map(botChatTranscriptMarks(items).map((mark) => [mark.id, mark.atMs]));
+  const markAt = new Map(botChatTranscriptMarks(chatItems).map((mark) => [mark.id, mark.atMs]));
+  const rows = entries.map((entry) => ({
+    kind: "entry" as const,
+    id: entry.id,
+    atMs: markAt.get(entry.id) ?? 0,
+    entry,
+  }));
   const placed = placeEmailCards(
     [
-      ...entries.map((entry) => ({
-        kind: "entry" as const,
-        id: entry.id,
-        atMs: markAt.get(entry.id) ?? 0,
-        entry,
+      ...insertBotMarkers(rows, markAt, projected.markers, (marker) => ({
+        kind: "delivery" as const,
+        ...marker,
       })),
       ...pendingBubbles.map((bubble) => ({
         kind: "pending" as const,
@@ -950,14 +969,27 @@ export function BotChatTimeline(
     });
   };
   const working = activityIsLive(activityOf(props.thread));
-  const bots = useBotRegistry();
   const botShells = useQuietBotThreadShells();
-  const senderOf = senderLookup(bots, botShells);
+  const senderOf = senderLookup(
+    bots.filter((bot) => bot.id !== props.bot.id),
+    botShells.filter((shell) => shell.environmentId === environmentId),
+  );
   const [sideView, setSideView] = useState<SideView | null>(null);
+  const detail = useEnvironmentQuery(
+    sideView?.kind === "delivery"
+      ? botDeliveries(environmentId, handle, props.thread.id, sideView.messageId)
+      : null,
+  );
   const side =
     sideView === null
       ? null
-      : sideConversation({ view: sideView, bot: props.bot, bots, entries, senderOf, working });
+      : sideView.kind === "delivery"
+        ? botDeliveryConversation(
+            bots,
+            detail.data?.exchanges[0] ??
+              index.data?.exchanges.find((entry) => entry.messageId === sideView.messageId),
+          )
+        : sideConversation({ view: sideView, bot: props.bot, bots, entries, senderOf, working });
   const sideFirst = side?.first;
   const sideSecond = side?.second;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the two-bot header pill synced with the open side conversation without mutating external store during render
@@ -1033,6 +1065,17 @@ export function BotChatTimeline(
           ) : (
             transcript.map((slot) => {
               if (slot.kind === "email") return emailCard(slot.action);
+              if (slot.message.kind === "delivery") {
+                const { id, messageId, peer, received } = slot.message;
+                return (
+                  <DeliveryLine
+                    key={id}
+                    peer={peer}
+                    received={received}
+                    onOpen={() => setSideView({ kind: "delivery", messageId })}
+                  />
+                );
+              }
               if (slot.message.kind === "pending") {
                 return (
                   <UserBubble
@@ -1091,6 +1134,7 @@ export function BotChatTimeline(
           first={side.first}
           second={side.second}
           messages={side.messages}
+          loading={detail.isPending}
           cwd={props.cwd}
           bottomInset={props.bottomInset}
           onClose={() => setSideView(null)}

@@ -225,7 +225,7 @@ export interface NewBotInput {
   readonly color?: string;
   readonly characterMode: boolean;
   readonly character: BotCharacterId;
-  /** Built-in connectors to enable. Omitted when the person picks none. */
+  /** Older clients may send these ids. They do not connect or enable a connector. */
   readonly connectors?: readonly BuiltinConnectorId[];
   /**
    * Folder inside which this bot gets its own directory. That directory is the

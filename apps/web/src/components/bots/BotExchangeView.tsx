@@ -68,33 +68,29 @@ export function MessagedLine(props: {
   );
 }
 
-/** "Message from ● Lumi": a message another bot sent this one, never shown as the user's. */
-export function InboundMessage(props: {
-  readonly sender: BotFace;
-  readonly text: string;
-  readonly cwd: string | undefined;
+export function DeliveryLine(props: {
+  readonly peer: BotFace;
+  readonly received: boolean;
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
+  const name = props.peer.name;
   return (
-    <div className="flex w-full min-w-0 flex-col items-start gap-1" data-bot-chat-inbound>
+    <div
+      className="flex w-full min-w-0 justify-start"
+      data-bot-chat-inbound={props.received || undefined}
+    >
       <button
         type="button"
         className="flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
-        aria-label={gt`Open the conversation with ${{ name: props.sender.name }}`}
+        aria-label={gt`Open the conversation with ${{ name }}`}
         onClick={props.onOpen}
       >
-        <span className="shrink-0">{gt`Message from`}</span>
-        <BotMascot shape={props.sender.shape} color={props.sender.color} size={16} />
-        <BotName bot={props.sender} />
+        <BotMascot shape={props.peer.shape} color={props.peer.color} size={16} />
+        <span className="truncate">
+          {props.received ? gt`${{ name }} messaged you` : gt`Messaged ${{ name }}`}
+        </span>
       </button>
-      <BotMessageStack
-        className="max-w-[85%]"
-        text={props.text}
-        bubbleClassName="max-w-full min-w-0 rounded-2xl rounded-tl-md border border-border bg-message px-3.5 py-2 text-sm text-message-foreground"
-        renderText={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
-        renderMedia={(text) => <ChatMarkdown text={text} cwd={props.cwd} />}
-      />
     </div>
   );
 }
@@ -148,6 +144,7 @@ export function BotSideConversation(props: {
   readonly first: BotFace;
   readonly second: BotFace;
   readonly messages: readonly SideMessage[];
+  readonly loading: boolean;
   readonly cwd: string | undefined;
   readonly bottomInset: number;
   readonly onClose: () => void;
@@ -171,6 +168,11 @@ export function BotSideConversation(props: {
     >
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
         <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-4 px-4 pt-4 pb-4">
+          {props.messages.length === 0 ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {props.loading ? gt`Loading conversation…` : gt`This conversation is unavailable.`}
+            </p>
+          ) : null}
           {props.messages.map((message) => (
             <SideBubble
               key={message.id}

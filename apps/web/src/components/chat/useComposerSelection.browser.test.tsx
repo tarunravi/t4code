@@ -79,6 +79,7 @@ function Picker(props: {
   thread: EnvironmentThreadShell;
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
   model?: string;
+  logical?: ProviderInstanceId;
   settings?: UnifiedSettings;
   providers?: ReadonlyArray<ServerProvider>;
   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
@@ -107,8 +108,9 @@ function Picker(props: {
       type="button"
       onClick={() =>
         onProviderModelSelectStable(
-          props.thread.modelSelection.instanceId,
+          props.logical ?? props.thread.modelSelection.instanceId,
           props.model ?? stored.model,
+          props.logical ? { explicitAccount: false } : undefined,
         )
       }
     >
@@ -206,4 +208,32 @@ it("keeps a started thread's hidden model when its checked row is picked again",
   for (const [call] of setModelSelection.mock.calls) {
     expect(call).not.toMatchObject({ input: { modelSelection: { model: "gpt-6-astra" } } });
   }
+});
+
+it("keeps the thread's effort when reselecting a cached login's model under the pool", async () => {
+  const work = ProviderInstanceId.make("cursor_work");
+  const thread = {
+    ...cursorThread("thread-pool"),
+    modelSelection: { ...stored, instanceId: work, model: "auto-smart" },
+  };
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        providers={[...providers, { ...providers[0]!, instanceId: work }]}
+        model="auto-smart"
+        logical={cursor}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+  const draft = useComposerDraftStore.getState().getComposerDraft(threadRef);
+  expect(draft?.modelSelectionByProvider[cursor]).toEqual({
+    ...thread.modelSelection,
+    instanceId: cursor,
+  });
+  expect(draft?.modelAccountExplicit).toBe(false);
 });

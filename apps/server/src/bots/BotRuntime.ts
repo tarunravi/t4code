@@ -47,7 +47,6 @@ import * as BotTurnContext from "./BotTurnContext.ts";
 import { recordCompletedTurn } from "./BotUsage.ts";
 import type { TurnTokenCounts } from "@t3tools/bots/policy";
 import { normalizeColor, normalizeShape } from "@t3tools/bots/look";
-import { builtinConnectorRow } from "@t3tools/bots/connectors";
 import { handleFromName, type BotSettingsPatch, type NewBotInput } from "@t3tools/bots/settings";
 import {
   botMemory,
@@ -618,11 +617,8 @@ export const createBot = Effect.fn("BotRuntime.createBot")(function* (input: New
     yield* store.update(bot.id, { projectId: workProjectId });
     bot = (yield* store.get(bot.id)) ?? { ...bot, projectId: workProjectId };
   }
-  for (const id of input.connectors ?? []) {
-    // Email is Gmail OAuth. Choosing it at create does not open a mailbox.
-    if (id === "email") continue;
-    yield* store.saveConnector(bot.id, builtinConnectorRow(id, true));
-  }
+  // `connectors` names interests only. A built-in is connected when its secret
+  // store grant verifies, never because create wrote connected=true.
   yield* writeStarterMemory(bot);
   yield* ensureBotThread(bot).pipe(
     Effect.tapCause((cause) =>

@@ -74,8 +74,9 @@ export function ThreadHeader(props: {
     });
   }
   if (props.cwd && serverConfig?.availableEditors.includes("devin")) {
+    const label = gt`Open in ${{ editor: "Devin" }}`;
     actions.push({
-      accessibilityLabel: gt("Open in {editor}", { editor: "Devin" }),
+      accessibilityLabel: label,
       icon: "desktopcomputer",
       subtitle: serverConfig.environment.label,
       overflowOnly: true,
@@ -88,10 +89,7 @@ export function ThreadHeader(props: {
           input: { cwd: props.cwd, editor: "devin" },
         });
         if (AsyncResult.isFailure(result)) {
-          Dialog.alert(
-            gt("Open in {editor}", { editor: "Devin" }),
-            String(Cause.squash(result.cause)),
-          );
+          Dialog.alert(label, String(Cause.squash(result.cause)));
         }
       },
     });
@@ -116,6 +114,11 @@ export function ThreadHeader(props: {
           : undefined
       }
       actions={actions}
+      collapseSecondaryActions={
+        props.botComputer !== undefined ||
+        props.botSettings !== undefined ||
+        actions.length + menus.length > 3
+      }
       menus={menus}
       hideBottomBorder
     />

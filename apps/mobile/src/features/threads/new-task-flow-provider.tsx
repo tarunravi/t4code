@@ -24,6 +24,7 @@ import {
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@t3tools/contracts";
+import { composerModelPool } from "@t3tools/client-runtime/state/composer-dispatch";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import * as Arr from "effect/Array";
@@ -845,6 +846,11 @@ export function NewTaskFlowProvider(
     ) {
       return null;
     }
+    const pool = composerModelPool(
+      selectedEnvironmentServerConfig,
+      draftModelSelection,
+      selectedProject.id,
+    );
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
     return {
@@ -855,11 +861,13 @@ export function NewTaskFlowProvider(
       text,
       attachments: draft.attachments,
       context: draft.context,
-      modelSelection: draftModelSelection,
-      ...(draft.explicitAccount !== undefined &&
-      draft.modelSelection?.instanceId === draftModelSelection.instanceId
-        ? { explicitAccount: draft.explicitAccount }
-        : {}),
+      modelSelection: pool?.modelSelection ?? draftModelSelection,
+      ...(pool
+        ? { explicitAccount: false }
+        : draft.explicitAccount !== undefined &&
+            draft.modelSelection?.instanceId === draftModelSelection.instanceId
+          ? { explicitAccount: draft.explicitAccount }
+          : {}),
       runtimeMode: resolveNewThreadRuntimeMode(
         draft.runtimeMode,
         defaultRuntimeMode,

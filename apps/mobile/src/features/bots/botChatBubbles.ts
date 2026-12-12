@@ -3,15 +3,10 @@ import {
   botReactionFromMessage,
   type BotReactionEmoji,
 } from "@t3tools/client-runtime/state/bot-chat";
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
-import {
-  botExchange,
-  workedSeconds,
-  type BotChatEntry,
-} from "@t3tools/client-runtime/state/bot-chat";
-import { msg } from "gt-react-native";
+import type { ChatImageAttachment, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { stripAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
+import { botExchange, type BotChatEntry } from "@t3tools/client-runtime/state/bot-chat";
 
-import { m } from "../../i18n/messages";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
 
 /** Bot bubbles: light gray on a light page, dark gray on a dark page. Text stays 17pt. */
@@ -57,6 +52,7 @@ export type BotChatBubble =
       readonly id: string;
       readonly side: "user" | "bot";
       readonly text: string;
+      readonly images?: readonly ChatImageAttachment[];
       readonly reaction?: BotReactionEmoji;
     }
   | {
@@ -90,14 +86,6 @@ interface BotChatTurnRow {
     readonly input?: unknown;
     readonly output?: unknown;
   };
-}
-
-/**
- * What this bot should send another bot. The turn stays on this chat; the
- * `message_bot` call is what shows up as "Messaged …".
- */
-export function botToBotRequest(name: string, message: string): string {
-  return m(msg`Message ${{ name }} this, with message_bot, and wait for the reply: ${{ message }}`);
 }
 
 /**
@@ -141,10 +129,7 @@ export function botChatBubbles(
   return bubbles;
 }
 
-/**
- * The chat in entry order. A finished run is only how long it took. A run
- * that is still going stays out of the transcript; the face line covers it.
- */
+/** Tool groups are not run boundaries. The timeline adds a single duration per finished run. */
 export function bubblesFromEntries(
   entries: readonly BotChatEntry[],
   senderName?: (senderThreadId: string) => string | null,
@@ -153,8 +138,20 @@ export function bubblesFromEntries(
   for (const entry of entries) {
     switch (entry.kind) {
       case "user": {
+        const images = entry.attachments.filter(
+          (attachment): attachment is ChatImageAttachment => attachment.type === "image",
+        );
         const text = entry.text.trim();
-        if (text.length > 0) bubbles.push({ id: entry.id, side: "user", text });
+        if (images.length > 0) {
+          bubbles.push({
+            id: entry.id,
+            side: "user",
+            text: stripAttachmentOnlyBootstrapPrompt(text),
+            images,
+          });
+        } else if (text.length > 0) {
+          bubbles.push({ id: entry.id, side: "user", text });
+        }
         break;
       }
       case "bot": {
@@ -176,12 +173,6 @@ export function bubblesFromEntries(
       case "messaged": {
         const name = (entry.exchange.targetName ?? entry.exchange.target).trim();
         if (name.length > 0) bubbles.push({ id: entry.exchange.id, side: "messaged", name });
-        break;
-      }
-      case "tools": {
-        if (entry.tools.some((tool) => tool.state === "running")) break;
-        if (entry.tools.length === 0) break;
-        bubbles.push({ id: entry.id, side: "worked", seconds: workedSeconds(entry) });
         break;
       }
       default:
@@ -212,25 +203,5 @@ export function withMessageReactions(
       return bubble;
     }
     return { ...bubble, reaction };
-  });
-}
-
-/** Texts the person just sent that the thread projection has not shown yet. */
-export function pendingUserBubbles(
-  loaded: readonly BotChatBubble[],
-  pending: readonly string[],
-): readonly string[] {
-  const counts = new Map<string, number>();
-  for (const bubble of loaded) {
-    if (bubble.side !== "user") continue;
-    counts.set(bubble.text, (counts.get(bubble.text) ?? 0) + 1);
-  }
-  return pending.filter((text) => {
-    const left = counts.get(text) ?? 0;
-    if (left > 0) {
-      counts.set(text, left - 1);
-      return false;
-    }
-    return true;
   });
 }

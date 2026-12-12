@@ -84,6 +84,7 @@ import {
 import { commitEmailAction } from "./emailAction.ts";
 import { startEphemeralGmailLoopback } from "./gmailOAuthLoopback.ts";
 import { deliverGmailDraft } from "./gmailSend.ts";
+import { readBotExchanges } from "./BotExchanges.ts";
 import * as BotRuntime from "./BotRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotStore from "./BotStore.ts";
@@ -231,6 +232,13 @@ const handle = Effect.gen(function* () {
     return yield* HttpServerResponse.json({ bot: yield* presentBot(bot) }, { headers: NO_STORE });
   }
   if (route.kind === "connectors") return yield* connectorsResponse(bot);
+  if (route.kind === "exchanges") {
+    const query = new URL(request.url, "http://127.0.0.1").searchParams;
+    const threadId = query.get("threadId");
+    if (!threadId) return HttpServerResponse.empty({ status: 400 });
+    const exchanges = yield* readBotExchanges(bot, threadId, query.get("messageId") ?? "");
+    return yield* HttpServerResponse.json({ exchanges }, { headers: NO_STORE });
+  }
   if (route.kind === "actions") {
     const threadId = new URL(request.url, "http://127.0.0.1").searchParams.get("threadId") ?? "";
     if (threadId === "") {

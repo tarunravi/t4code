@@ -7,6 +7,7 @@ import {
   LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
@@ -68,8 +69,21 @@ export interface PendingFoldFeedEntry {
   readonly messageId: string;
 }
 
+export interface BotDeliveryRow {
+  readonly type: "bot-delivery";
+  readonly id: string;
+  readonly createdAt: string;
+  readonly messageId: string;
+  readonly peer: EnvironmentBotSummary;
+  readonly received: boolean;
+}
+
 /** A row of the thread feed's list. */
-export type ThreadFeedRow = PendingThreadFeedEntry | GuestPendingFeedEntry | PendingFoldFeedEntry;
+export type ThreadFeedRow =
+  | PendingThreadFeedEntry
+  | GuestPendingFeedEntry
+  | PendingFoldFeedEntry
+  | BotDeliveryRow;
 
 export type GroupedThreadFeedRow = ThreadFeedRow & {
   readonly userMessageGrouping: ReturnType<typeof resolveUserMessageGrouping>;

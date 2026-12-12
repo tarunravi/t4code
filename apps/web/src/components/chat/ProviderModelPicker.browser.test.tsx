@@ -169,7 +169,11 @@ it("pools multiple Codex accounts into one logical row, matching Grok Build", as
       installed: true,
       version: null,
       status: "ready" as const,
-      auth: { status: "authenticated" as const, email: "one@example.com" },
+      auth: {
+        status: "authenticated" as const,
+        subscriptionSharing: true,
+        email: "one@example.com",
+      },
       checkedAt: "2026-01-01T00:00:00.000Z",
       models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
       slashCommands: [],
@@ -200,7 +204,8 @@ it("pools multiple Codex accounts into one logical row, matching Grok Build", as
   await using screen = await render(
     <ProviderModelPicker
       environmentId={null}
-      activeInstanceId={ProviderInstanceId.make("codex")}
+      activeInstanceId={ProviderInstanceId.make("codex_alt")}
+      isComposerOwned
       model="gpt-5.4"
       lockedProvider={null}
       instanceEntries={entries}
@@ -220,6 +225,9 @@ it("pools multiple Codex accounts into one logical row, matching Grok Build", as
   expect(page.getByText("GPT-5.4", { exact: true }).elements()).toHaveLength(1);
   await expect.element(page.getByRole("option", { name: /GPT-5\.4 Mini/ })).toBeVisible();
 
+  expect(page.getByText("Using ChatGPT plan").elements()).toHaveLength(0);
+  expect(page.getByText("Manage usage").elements()).toHaveLength(0);
+  expect(page.getByText(/one@example|two@example/).elements()).toHaveLength(0);
   await page.getByRole("option", { name: /GPT-5\.4 Mini/ }).click();
   expect(picks).toEqual([[ProviderInstanceId.make("codex"), "gpt-5.4-mini", false]]);
 });

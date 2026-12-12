@@ -396,9 +396,12 @@ export function layerWithRegistry<Error>(
     Layer.provide(ProviderTurnStartServiceTestkit.layer),
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)(
-          options.providerInstances ?? { getInstance: () => Effect.undefined },
-        ),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          // Thread create reads the pool. A partial mock without this method throws.
+          listInstances: Effect.succeed([]),
+          getInstance: () => Effect.undefined,
+          ...options.providerInstances,
+        }),
         layerMcpProviderSessions,
         McpSessionRegistryTestkit.layer,
         layerServerSettings,

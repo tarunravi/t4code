@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
 import assetLinks from "../web/public/.well-known/assetlinks.json";
+import { resolveHomeBrand } from "./src/lib/mobileBranding";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
@@ -65,9 +66,17 @@ it("applies explicit iOS fork overrides without changing the Android identifier"
 
   const config = await loadConfig("production");
   expect(config.name).toBe("T3Code Bots");
+  expect(resolveHomeBrand("ios", config.name)).toBe("T3 Code");
   expect(config.ios?.bundleIdentifier).toBe("com.example.t4code");
   expect(config.ios?.buildNumber).toBe("42");
   expect(config.ios?.appleTeamId).toBe("ABCDE12345");
   expect(config.ios?.entitlements?.["aps-environment"]).toBe("production");
   expect(config.android?.package).toBe("com.t3tools.t3code");
+});
+
+it("selects the T4 Home brand only for the iOS release with that display name", async () => {
+  vi.stubEnv("T3CODE_IOS_APP_NAME", "T4 Code");
+  const config = await loadConfig("production");
+  expect(resolveHomeBrand("ios", config.name)).toBe("T4 Code");
+  expect(resolveHomeBrand("android", config.name)).toBe("T3 Code");
 });

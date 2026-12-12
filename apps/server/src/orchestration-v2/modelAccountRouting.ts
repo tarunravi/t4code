@@ -24,7 +24,7 @@ import {
   shareScopeCooldowns,
   shareScopeUsage,
 } from "@t3tools/shared/accountPooling";
-import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+import { exhaustedUsageWindow, providerNeedsSignIn } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -84,6 +84,7 @@ export interface ModelAccountPoolState {
 }
 
 export interface ModelAccountRoutingContext<E, R> {
+  readonly lastPlacement?: ReadonlyMap<string, ProviderInstanceId>;
   readonly thread: (threadId: ThreadId) => Effect.Effect<ModelAccountThread | null, E, R>;
   /** Null without provider snapshots: threads keep their account and new ones the picked one. */
   readonly pool: Effect.Effect<ModelAccountPoolState | null, never, R>;
@@ -98,12 +99,27 @@ export interface ModelAccountSwitch {
   readonly reason: ModelAccountSwitchReason;
 }
 
+export const ACCOUNT_SIGN_IN_REQUIRED = "account_sign_in_required_before_prompt";
+export const ACCOUNT_PROMPT_REFUSED = "account_refused_before_prompt";
+
+export const isPrePromptRefusal = (code: string | null | undefined) =>
+  code === ACCOUNT_SIGN_IN_REQUIRED || code === ACCOUNT_PROMPT_REFUSED;
+
+export const isAccountFailover = (command: OrchestrationV2ServerCommand) =>
+  command.type === "message.dispatch" &&
+  command.manualContinuationOfRunId !== undefined &&
+  command.explicitAccount === false &&
+  command.creationSource === "server" &&
+  command.createdBy === "agent" &&
+  command.commandId === `account-failover:${command.threadId}:${command.manualContinuationOfRunId}`;
+
 export type ModelAccountSwitchReason = "usage_limit" | "unavailable";
 
 export interface RoutedModelAccountCommand {
   readonly command: OrchestrationV2ServerCommand;
   /** Set when the thread left its account because that account hit its limit. */
   readonly switched: ModelAccountSwitch | null;
+  readonly placementKey?: string;
 }
 
 export class ModelAccountNoUsableAccountError extends Schema.TaggedError<ModelAccountNoUsableAccountError>()(
@@ -132,7 +148,13 @@ function knownModelAccount(
 
 /** Mirrors the web picker: retained catalogs stay runnable, but unchecked accounts do not. */
 const pickerReadyAccount = (provider: ServerProvider): boolean => {
-  if (!provider.enabled || !isProviderAvailable(provider)) return false;
+  if (
+    !provider.enabled ||
+    !isProviderAvailable(provider) ||
+    provider.status === "error" ||
+    provider.status === "disabled"
+  )
+    return false;
   if (provider.status === "ready") return true;
   const usableSubProviders = new Set(
     provider.subProviders?.flatMap((subProvider) =>
@@ -158,7 +180,7 @@ const pickerReadyAccount = (provider: ServerProvider): boolean => {
 };
 
 /**
- * The accounts that can take a turn with the model now, best first. Instances of one physical
+ * The accounts that can take a turn with the model now, in placement order. Instances of one physical
  * login share its usage and cooldown, and an account whose allowance the adapter cannot verify
  * never joins.
  */
@@ -171,16 +193,18 @@ function usableModelAccounts(input: {
   readonly nowMs: number;
   readonly preferred: ProviderInstanceId;
   readonly exclude?: ProviderInstanceId | null;
+  readonly after?: ProviderInstanceId | null;
 }): ReadonlyArray<ServerProvider> {
-  const providers = shareScopeUsage(
-    input.pool.providers.filter((provider) => provider.driver === input.driver),
-  );
+  const instances = input.pool.providers.filter((provider) => provider.driver === input.driver);
+  // A duplicate login can supply a newer quota reading, never another instance's sign-in.
+  const providers = shareScopeUsage(instances);
   const cooldowns = shareScopeCooldowns(providers, input.pool.cooldowns);
   const excluded = providers.find((provider) => provider.instanceId === input.exclude);
   const excludedScope = excluded === undefined ? undefined : accountQuotaScope(excluded);
-  const isCompatible = knownModelAccount(providers, input.driver, input.model);
   const usable = providers.filter(
-    (provider) =>
+    (provider, index) =>
+      !providerNeedsSignIn(instances[index]!) &&
+      multiAccountDriverOf(input.settings, provider.instanceId) === input.driver &&
       provider.instanceId !== input.exclude &&
       (excludedScope === undefined || accountQuotaScope(provider) !== excludedScope) &&
       accountQuotaScope(provider) !== undefined &&
@@ -189,10 +213,24 @@ function usableModelAccounts(input: {
       pickerReadyAccount(provider) &&
       resolveProjectProviderInstanceEnabled(input.settings, input.projectId, provider.instanceId) &&
       (cooldowns.get(provider.instanceId) ?? 0) <= input.nowMs &&
-      (providerOffersModel(provider, input.model) ||
-        (provider.instanceId === input.preferred && isCompatible(provider))) &&
+      providerOffersModel(provider, input.model) &&
       exhaustedUsageWindow(provider, input.nowMs, input.model) === undefined,
   );
+  if (input.after !== undefined) {
+    // Rotate physical allowances in registry order, including the last slot even if now spent.
+    const slots = [...new Set(providers.map(accountQuotaScope))];
+    const last = providers.find((provider) => provider.instanceId === input.after);
+    const start = last === undefined ? 0 : slots.indexOf(accountQuotaScope(last)) + 1;
+    const byScope = new Map<string | undefined, ServerProvider>();
+    for (const provider of usable) {
+      const scope = accountQuotaScope(provider);
+      if (!byScope.has(scope) || provider.instanceId === input.preferred)
+        byScope.set(scope, provider);
+    }
+    return [...slots.slice(start), ...slots.slice(0, start)].flatMap(
+      (scope) => byScope.get(scope) ?? [],
+    );
+  }
   return rankPoolAccounts({
     accounts: usable,
     model: input.model,
@@ -204,7 +242,7 @@ function usableModelAccounts(input: {
 
 /**
  * Picks the account for a turn of a model that bills from all accounts. A bound thread stays on
- * its account until that account cannot run the model, then moves to the one with most headroom.
+ * its account until that account cannot run the model, then moves to the next eligible login.
  */
 export function pickModelAccount(input: {
   readonly settings: RoutingSettings;
@@ -222,6 +260,7 @@ export function pickModelAccount(input: {
   readonly instanceId: ProviderInstanceId;
   readonly switchedFrom: ProviderInstanceId | null;
   readonly reason: ModelAccountSwitchReason;
+  readonly unavailable?: true;
 } {
   const stay = {
     instanceId: input.bound ?? input.requested,
@@ -249,18 +288,11 @@ export function pickModelAccount(input: {
     nowMs: input.nowMs,
     preferred: input.bound ?? input.requested,
     exclude: input.limited,
+    ...(input.bound === null ? {} : { after: input.bound }),
   });
   if (input.bound === null)
     return { ...stay, instanceId: usable[0]?.instanceId ?? input.requested };
-  const compatible =
-    anchor === undefined ||
-    knownModelAccount(input.pool.providers, input.driver, input.model)(anchor);
-  if (accountPoolDescriptor(input.driver)?.automaticFailover !== true && !input.inherited) {
-    return stay;
-  }
   if (usable.some((provider) => provider.instanceId === input.bound)) return stay;
-  const next = usable[0];
-  if (next === undefined) return stay;
   const accounts = shareScopeUsage(
     input.pool.providers.filter((provider) => provider.driver === input.driver),
   );
@@ -272,11 +304,23 @@ export function pickModelAccount(input: {
   // A snapshot still checking (or not installed yet) says nothing about the account, so only a
   // definite signal moves the thread; otherwise a restart could shuffle bound threads.
   const unusable =
-    !compatible ||
+    (anchor !== undefined &&
+      (providerNeedsSignIn(anchor) ||
+        (anchor.status === "ready" && !providerOffersModel(anchor, input.model)) ||
+        !isProviderAvailable(anchor) ||
+        anchor.status === "error" ||
+        anchor.status === "disabled")) ||
     bound?.enabled === false ||
     bound?.auth.status === "unauthenticated" ||
     !resolveProjectProviderInstanceEnabled(input.settings, input.projectId, input.bound);
   if (!limited && !unusable) return stay;
+  const next = usable[0];
+  if (
+    next === undefined ||
+    (accountPoolDescriptor(input.driver)?.automaticFailover !== true && !input.inherited)
+  ) {
+    return { ...stay, unavailable: true };
+  }
   return {
     instanceId: next.instanceId,
     switchedFrom: input.bound,
@@ -309,6 +353,8 @@ export function limitedAccountOf(
   return untilMs > nowMs ? shell.providerInstanceId : null;
 }
 
+const encodePlacementKey = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
 const sameDriverInstance = (
   settings: RoutingSettings,
   driver: ProviderDriverKind,
@@ -328,7 +374,7 @@ const namesAccount = (command: RoutedCommand) =>
 /**
  * Picks the account that runs a command's model before the command is decided, so later turns,
  * resumes, and queued runs follow the recorded instance. Precedence: an explicit pick, a model
- * pin (even with pooling off), the thread's binding, its parent's, then measured headroom. A
+ * pin (even with pooling off), the thread's binding, its parent's, then round robin for new chats. A
  * driver that cannot move a thread's session keeps a bound thread on its account over a pin.
  */
 export const routeCommandModelAccount = Effect.fn("modelAccountRouting.route")(function* <E, R>(
@@ -377,6 +423,14 @@ export const routeCommandModelAccount = Effect.fn("modelAccountRouting.route")(f
   const keepsBinding =
     ownBinding !== null && accountPoolDescriptor(driver)?.automaticFailover !== true;
   const pin = modelAccountRoute(settings, driver, requested.model, projectId);
+  const pooling = isAccountPoolEnabled(settings, driver);
+  const retry = isAccountFailover(command);
+  if (
+    retry &&
+    (keepsBinding || pin !== undefined || !pooling || ownBinding !== requested.instanceId)
+  ) {
+    return yield* noAccount();
+  }
   if (!keepsBinding && pin !== undefined && canUse(pin)) {
     return routed(routePinnedModelAccount(settings, projectId, requested), null);
   }
@@ -387,12 +441,18 @@ export const routeCommandModelAccount = Effect.fn("modelAccountRouting.route")(f
     "explicitAccount" in command &&
     command.explicitAccount === false &&
     requested.instanceId === defaultInstanceIdForDriver(driver);
-  const pooling = isAccountPoolEnabled(settings, driver);
   if (strictLogical && keepsBinding && !canUse(ownBinding)) return yield* noAccount();
   if (strictLogical && !pooling && bound !== null && canUse(bound)) {
     return routed({ ...requested, instanceId: bound }, null);
   }
-  if (strictLogical && (bound === null || !pooling)) {
+  const placementKey =
+    command.type === "thread.create" && pooling
+      ? encodePlacementKey([command.projectId, driver, requested.model])
+      : undefined;
+  if (
+    (placementKey !== undefined && pool !== null) ||
+    (strictLogical && (bound === null || !pooling))
+  ) {
     const usable =
       pool === null
         ? []
@@ -404,12 +464,22 @@ export const routeCommandModelAccount = Effect.fn("modelAccountRouting.route")(f
             pool,
             nowMs: context.nowMs,
             preferred: requested.instanceId,
+            after:
+              placementKey === undefined
+                ? null
+                : (context.lastPlacement?.get(placementKey) ?? null),
           });
     const resolved = pooling
       ? usable[0]
       : (usable.find((provider) => provider.instanceId === requested.instanceId) ?? usable[0]);
-    if (resolved === undefined) return yield* noAccount();
-    return routed({ ...requested, instanceId: resolved.instanceId }, null);
+    if (resolved === undefined) {
+      // Legacy callers can create a draft while the registry has no snapshots.
+      if (!strictLogical && !providers.some((provider) => provider.driver === driver))
+        return unchanged;
+      return yield* noAccount();
+    }
+    const result = routed({ ...requested, instanceId: resolved.instanceId }, null);
+    return placementKey === undefined ? result : { ...result, placementKey };
   }
   if (!pooling) return unchanged;
   const pick = pickModelAccount({
@@ -420,16 +490,24 @@ export const routeCommandModelAccount = Effect.fn("modelAccountRouting.route")(f
     requested: requested.instanceId,
     bound,
     inherited: ownBinding === null && bound !== null,
-    limited: ownBinding === null ? null : (own?.limitedInstanceId ?? null),
+    limited: retry ? ownBinding : ownBinding === null ? null : (own?.limitedInstanceId ?? null),
     pool,
     nowMs: context.nowMs,
   });
+  if (retry && pick.switchedFrom === null) return yield* noAccount();
+  if (pick.unavailable && (strictLogical || command.type === "message.dispatch"))
+    return yield* noAccount();
   if (strictLogical && !canUse(pick.instanceId)) return yield* noAccount();
   const threadId = command.type === "delegated_task.request" ? null : command.threadId;
   return routed(
     { ...requested, instanceId: pick.instanceId },
     pick.switchedFrom === null || threadId === null
       ? null
-      : { threadId, from: pick.switchedFrom, to: pick.instanceId, reason: pick.reason },
+      : {
+          threadId,
+          from: pick.switchedFrom,
+          to: pick.instanceId,
+          reason: retry ? "unavailable" : pick.reason,
+        },
   );
 });

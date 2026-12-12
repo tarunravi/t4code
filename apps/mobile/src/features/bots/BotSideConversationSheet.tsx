@@ -17,6 +17,9 @@ import { SheetCloseButton } from "../../components/ui/SheetHeader";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { botDeliveryConversation } from "@t3tools/client-runtime/state/bot-deliveries";
+import { botDeliveries } from "../../state/bots";
+import { useEnvironmentQuery } from "../../state/query";
 import { useQuietThreadShells } from "../../state/entities";
 import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
@@ -31,10 +34,7 @@ interface SideConversation {
   readonly messages: ReadonlyArray<SideMessage>;
 }
 
-/**
- * The two bots and their messages for `view`, read from this chat's own items. Sent: every
- * exchange with that bot from this chat. Received: each message that bot sent and the reply.
- */
+/** Load the selected delivery by id. Older hosts can still use this chat's own items. */
 function useSideConversation(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -42,7 +42,7 @@ function useSideConversation(props: {
   readonly bots: ReadonlyArray<EnvironmentBotSummary>;
   readonly view: BotSideView;
   readonly working: boolean;
-}): SideConversation | null {
+}): SideConversation | null | undefined {
   const gt = useGT();
   const items = useThreadVisibleTurnItems({
     environmentId: props.environmentId,
@@ -52,6 +52,15 @@ function useSideConversation(props: {
   const entries = buildBotChatEntries(items);
   const self = faceOf(props.bot, gt`This bot`);
   const { view, bots } = props;
+  const detail = useEnvironmentQuery(
+    view.kind === "delivery" && props.bot
+      ? botDeliveries(props.environmentId, props.bot.handle, props.threadId, view.messageId)
+      : null,
+  );
+  if (view.kind === "delivery") {
+    if (detail.isPending && !detail.data) return undefined;
+    return botDeliveryConversation(bots, detail.data?.exchanges[0]);
+  }
   if (view.kind === "sent") {
     const sent = sentSideConversation(entries, view.exchangeId);
     if (sent === null) return null;
@@ -66,7 +75,11 @@ function useSideConversation(props: {
       (candidate) =>
         candidate.environmentId === props.environmentId && candidate.id === senderThreadId,
     );
-    return shell !== undefined && botForThread(bots, shell)?.id === sender.id;
+    return (
+      shell !== undefined &&
+      shell.lineage.relationshipToParent === null &&
+      botForThread(bots, shell)?.id === sender.id
+    );
   };
   return {
     first: sender,
@@ -134,10 +147,9 @@ export function BotSideConversationSheet(props: {
 }) {
   const gt = useGT();
   const conversation = useSideConversation(props);
-  const title =
-    conversation === null
-      ? gt`Bot conversation`
-      : gt`${{ first: conversation.first.name }} and ${{ second: conversation.second.name }}`;
+  const title = !conversation
+    ? gt`Bot conversation`
+    : gt`${{ first: conversation.first.name }} and ${{ second: conversation.second.name }}`;
   return (
     <Modal
       visible
@@ -160,7 +172,7 @@ export function BotSideConversationSheet(props: {
                 accessibilityLabel={title}
                 className="items-center gap-2 px-6 pb-4"
               >
-                {conversation === null ? null : (
+                {!conversation ? null : (
                   <View className="flex-row items-center">
                     <BotMascot bot={conversation.first} size={52} />
                     <View style={{ marginStart: -12 }}>
@@ -177,9 +189,11 @@ export function BotSideConversationSheet(props: {
                 contentContainerClassName="gap-4 px-4 pb-6"
                 showsVerticalScrollIndicator={false}
               >
-                {conversation === null || conversation.messages.length === 0 ? (
+                {!conversation || conversation.messages.length === 0 ? (
                   <AppText className="pt-8 text-center text-foreground-muted" textRole="footnote">
-                    {gt`This conversation isn't loaded on this device.`}
+                    {conversation === undefined
+                      ? gt`Loading conversation…`
+                      : gt`This conversation isn't loaded on this device.`}
                   </AppText>
                 ) : (
                   conversation.messages.map((message) => (

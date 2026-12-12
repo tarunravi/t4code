@@ -1,8 +1,7 @@
-import { use, useMemo, useRef, useState } from "react";
+import { use, useRef, useState } from "react";
 import { RegistryContext } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
-import { indexBotActivity } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -11,7 +10,6 @@ import { useGT } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { botListAtom, createBot, createBotThread, useBotRoster } from "../../state/bots";
-import { useQuietThreadShells } from "../../state/entities";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceEnvironments } from "../../state/workspace";
@@ -19,7 +17,7 @@ import { homeListFilterEnvironments } from "../home/home-list-filter-menu";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { botCreateMachineStep, BotsScreen } from "./BotsScreen";
-import { botRowIndicator, botRowTimestamp, botThreadPreview } from "./botPresentation";
+import { useBotListActivity } from "./useBotListActivity";
 
 type ScopedBot = EnvironmentBotSummary & { readonly environmentId: EnvironmentId };
 
@@ -29,12 +27,11 @@ export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
   const registry = use(RegistryContext);
   const environments = useWorkspaceEnvironments();
   const machines = homeListFilterEnvironments(environments);
-  const threads = useQuietThreadShells();
-  const activity = useMemo(() => indexBotActivity(threads), [threads]);
   const bots = useBotRoster(environments);
   const environmentById = new Map(
     environments.map((environment) => [environment.environmentId, environment]),
   );
+  const orderedBots = useBotListActivity(bots, environmentById);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [machineChoices, setMachineChoices] = useState<
     ReadonlyArray<{ readonly environmentId: string; readonly label: string }> | undefined
@@ -51,24 +48,16 @@ export function BotsRouteScreen(props: { readonly workspace?: boolean }) {
   const createThread = useAtomCommand(createBotThread, { reportFailure: false });
   const create = useAtomCommand(createBot, { reportFailure: false });
   const formatTime = useMessageTimeFormatter();
-  const rows = bots.map((bot) => {
-    const primary =
-      bot.threadId === null ? undefined : activity.thread(bot.environmentId, bot.threadId);
-    const botActivity = activity.forBot(bot.environmentId, bot.id, bot.threadId);
-    const { working } = botActivity;
-    const signalThreads = primary
-      ? [primary, ...botActivity.ownedThreads.filter((thread) => thread.id !== primary.id)]
-      : botActivity.ownedThreads;
-    const latest = primary?.source.latestVisibleMessage;
-    const timestamp = botRowTimestamp(latest);
+  const rows = orderedBots.map(({ bot, activity }) => {
+    const { working, preview, timestamp, indicator } = activity;
     return {
       key: JSON.stringify([bot.environmentId, bot.id]),
       name: bot.name,
       main: bot.main,
       working,
-      subtitle: botThreadPreview(latest),
+      subtitle: preview,
       time: timestamp === null ? null : formatTime(timestamp),
-      indicator: botRowIndicator(signalThreads.length === 0 ? undefined : signalThreads, working),
+      indicator,
       look: bot,
       bot,
     };

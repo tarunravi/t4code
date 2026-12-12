@@ -27,6 +27,7 @@ import {
   resolvePromptInjectedEffort,
   trimMessageText,
 } from "@t3tools/shared/model";
+import { providerOffersModel } from "@t3tools/shared/accountPooling";
 import { getProviderModelCapabilities } from "../providerModels";
 import { sanitizeThreadErrorMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type {
@@ -121,6 +122,7 @@ import type { DesktopPreviewOverlay } from "../previewStateStore";
 import type { RightPanelSurface } from "../rightPanelStore";
 import {
   NO_PROVIDER_MODEL_SELECTION,
+  isProviderInstancePickerReady,
   resolveSelectableProviderInstanceEntry,
   type ProviderInstanceEntry,
 } from "../providerInstances";
@@ -553,15 +555,17 @@ export function buildLocalDraftThread(
 export function resolveComposerProviderSelection(input: {
   entries: ReadonlyArray<ProviderInstanceEntry>;
   candidateInstanceIds: ReadonlyArray<ProviderInstanceId | null | undefined>;
+  requestedModel?: string | undefined;
   lockedProvider: ProviderDriverKind | null;
   lockedInstanceId: ProviderInstanceId | null | undefined;
 }) {
   const requestedInstanceId = input.candidateInstanceIds.find(
     (candidate) => candidate != null && candidate !== NO_PROVIDER_MODEL_SELECTION.instanceId,
   );
+  const requestedEntry = input.entries.find((entry) => entry.instanceId === requestedInstanceId);
   const requestedDriverKind =
     input.lockedProvider ??
-    input.entries.find((entry) => entry.instanceId === requestedInstanceId)?.driverKind ??
+    requestedEntry?.driverKind ??
     input.entries[0]?.driverKind ??
     ProviderDriverKind.make("unconfigured");
   const lockedContinuationGroupKey = input.lockedProvider
@@ -579,7 +583,24 @@ export function resolveComposerProviderSelection(input: {
       (!lockedContinuationGroupKey || entry.continuationGroupKey === lockedContinuationGroupKey) &&
       (!requiresExactInstance || entry.instanceId === input.lockedInstanceId),
   );
+  // Resolve the logical pick before considering a different driver's thread or project default.
+  const unavailableDriver =
+    requestedEntry && !isProviderInstancePickerReady(requestedEntry)
+      ? requestedEntry.driverKind
+      : null;
+  const pool = compatibleEntries.filter(
+    (entry) =>
+      MULTI_ACCOUNT_DRIVERS.has(entry.driverKind) &&
+      (defaultInstanceIdForDriver(entry.driverKind) === requestedInstanceId ||
+        entry.driverKind === unavailableDriver) &&
+      isProviderInstancePickerReady(entry),
+  );
+  const { requestedModel } = input;
   const selectedProviderEntry =
+    (requestedModel
+      ? pool.find((entry) => providerOffersModel(entry.snapshot, requestedModel))
+      : undefined) ??
+    pool[0] ??
     input.candidateInstanceIds
       .map((candidate) =>
         compatibleEntries.find(

@@ -11,15 +11,7 @@ import { PROMPT_LINK_MAX_PROMPT_LENGTH } from "@t3tools/shared/promptLinks";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { useGT } from "gt-react-native";
 import { cloneElement, type ReactElement, type ReactNode } from "react";
-import {
-  Pressable,
-  View,
-  type ColorValue,
-  type DimensionValue,
-  type PressableProps,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
+import { Pressable, View, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
@@ -27,6 +19,13 @@ import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import type { ThreadFeedActivity } from "@t3tools/client-runtime/work-log/thread-feed";
+import {
+  insertBotMarkers,
+  projectBotDeliveries,
+} from "@t3tools/client-runtime/state/bot-deliveries";
+import { botDeliveries } from "../../state/bots";
+import { useEnvironmentQuery } from "../../state/query";
+import type { BotDeliveryRow, ThreadFeedRow } from "../threads/pending-thread-feed";
 import { useQuietThreadShell } from "../../state/entities";
 import { copyPromptLink } from "../prompt-links/prompt-link-actions";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
@@ -176,11 +175,11 @@ function StepGlyph(props: { readonly state: BotChatStepState }) {
 }
 
 /**
- * "Messaged ● Kai" or "Message from ● Grok": a centred, tappable line that credits the other bot
+ * "Messaged Kai" or "Grok messaged you": a centred, tappable line that credits the other bot
  * and opens the two bots' conversation.
  */
 function BotCreditLine(props: {
-  readonly lead: string;
+  readonly lead?: string;
   readonly bot: BotFace;
   readonly state: BotChatStepState;
   readonly accessibilityLabel: string;
@@ -197,11 +196,11 @@ function BotCreditLine(props: {
         onPress={props.onPress}
       >
         <StepGlyph state={props.state} />
-        <AppText className="text-foreground-muted" textRole="label">
-          {props.lead}
-        </AppText>
         <BotMascot bot={props.bot} size={20} />
-        <BotName bot={props.bot} />
+        <AppText className="shrink text-foreground-muted" textRole="label">
+          {props.lead === undefined ? props.accessibilityLabel : props.lead}
+        </AppText>
+        {props.lead === undefined ? null : <BotName bot={props.bot} />}
         <SymbolView name="chevron.right" size={10} tintColorClassName="accent-icon-subtle" />
       </Pressable>
     </View>
@@ -266,7 +265,8 @@ function useSenderBot(
     senderThreadId === undefined ? null : scopeThreadRef(environmentId, senderThreadId),
   );
   if (senderThreadId === undefined) return null;
-  if (shell !== null) return botForThread(bots, shell) ?? null;
+  if (shell !== null)
+    return shell.lineage.relationshipToParent === null ? (botForThread(bots, shell) ?? null) : null;
   return bots.find((bot) => bot.threadId === senderThreadId) ?? null;
 }
 
@@ -278,11 +278,6 @@ export function BotInboundMessage(props: {
   readonly environmentId: EnvironmentId;
   readonly senderThreadId: ThreadId | undefined;
   readonly fallback: ReactNode;
-  readonly bubbleColor: ColorValue;
-  readonly bubbleMaxWidth: DimensionValue;
-  readonly fullWidth: boolean;
-  readonly menuText: string;
-  readonly children: ReactNode;
 }) {
   const gt = useGT();
   const scope = useBotChatScope();
@@ -291,27 +286,61 @@ export function BotInboundMessage(props: {
   return (
     <View className="mb-2 gap-1">
       <BotCreditLine
-        lead={gt({ context: "a message another bot sent" })`Message from`}
         bot={sender}
         state="done"
-        accessibilityLabel={gt`Message from ${{ name: sender.name }}`}
+        accessibilityLabel={gt`${{ name: sender.name }} messaged you`}
         onPress={() => scope.openSide({ kind: "received", senderBotId: sender.id })}
       />
-      <View className="items-start">
-        <UserBubbleMenu
-          enabled={props.menuText.trim().length > 0}
-          text={props.menuText}
-          className="min-w-0 gap-2 rounded-[20px] px-3.5 py-2.5"
-          style={{
-            backgroundColor: props.bubbleColor,
-            maxWidth: props.bubbleMaxWidth,
-            width: props.fullWidth ? props.bubbleMaxWidth : undefined,
-          }}
-        >
-          {props.children}
-        </UserBubbleMenu>
-      </View>
     </View>
+  );
+}
+
+export function useBotDeliveryRows(feed: readonly ThreadFeedRow[]) {
+  const scope = useBotChatScope();
+  const index = useEnvironmentQuery(
+    scope?.bot ? botDeliveries(scope.environmentId, scope.bot.handle, scope.threadId) : null,
+  );
+  if (!scope || !index.data?.exchanges.length) return feed;
+  const projected = projectBotDeliveries(index.data.exchanges, scope.threadId, scope.bots);
+  const rows: ThreadFeedRow[] = [];
+  for (const row of feed) {
+    if (
+      row.type === "message" &&
+      (projected.incoming.has(row.message.id) ||
+        (row.message.projectedItem && !projected.keep(row.message.projectedItem)))
+    )
+      continue;
+    if (row.type === "activity-group") {
+      const activities = row.activities.filter((activity) =>
+        projected.keep(activity.projectedItem),
+      );
+      if (activities.length === 0) continue;
+      if (activities.length !== row.activities.length) {
+        rows.push({ ...row, activities });
+        continue;
+      }
+    }
+    rows.push(row);
+  }
+  const times = new Map(rows.map((row) => [row.id, Date.parse(row.createdAt)]));
+  return insertBotMarkers(rows, times, projected.markers, (marker): BotDeliveryRow => ({
+    ...marker,
+    type: "bot-delivery",
+    createdAt: new Date(marker.atMs).toISOString(),
+  }));
+}
+
+export function BotDeliveryLine({ row }: { readonly row: BotDeliveryRow }) {
+  const gt = useGT();
+  const scope = useBotChatScope();
+  const name = row.peer.name;
+  return (
+    <BotCreditLine
+      bot={row.peer}
+      state="done"
+      accessibilityLabel={row.received ? gt`${{ name }} messaged you` : gt`Messaged ${{ name }}`}
+      onPress={() => scope?.openSide({ kind: "delivery", messageId: row.messageId })}
+    />
   );
 }
 

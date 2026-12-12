@@ -216,7 +216,9 @@ export function BotsScreen(props: {
             ? gt`Needs you`
             : bot.indicator === "unread"
               ? gt`Done`
-              : null;
+              : bot.working
+                ? gt({ context: "thread status" })`Working`
+                : null;
         const label = [bot.main ? gt`${{ name: bot.name }}, main bot` : bot.name, bot.time, status]
           .filter(Boolean)
           .join(", ");
@@ -225,7 +227,8 @@ export function BotsScreen(props: {
             key={bot.key}
             accessibilityRole="button"
             accessibilityLabel={label}
-            accessibilityState={{ busy: pending }}
+            accessibilityValue={{ text: preview }}
+            accessibilityState={{ busy: pending || bot.working }}
             className="-mx-2 min-h-[72px] flex-row items-center gap-3.5 rounded-2xl px-2 py-2.5 active:bg-subtle"
             disabled={pending}
             onPress={() => props.onOpenBot(bot.key)}

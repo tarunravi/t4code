@@ -1,4 +1,5 @@
 import { useFocusEffect } from "@react-navigation/native";
+import { msg } from "gt-react-native";
 import { useCallback, useEffect, useRef } from "react";
 import {
   voiceInputBlocksSubmission,
@@ -6,6 +7,8 @@ import {
 } from "@t3tools/client-runtime/voice-input";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import * as Dialog from "../../components/ui/Dialog";
+import { m } from "../../i18n/messages";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { createVoiceInputTarget } from "./voiceInputSession";
 
@@ -47,6 +50,11 @@ export function useVoiceInputController(input: {
   const start = useCallback(() => {
     const captured = latestInput.current;
     if (!captured.ownerKey || captured.disabled) return;
+    const active = session.getSnapshot();
+    if (active.ownerKey !== captured.ownerKey && voiceInputBlocksSubmission(active.state)) {
+      Dialog.alert(m(msg("Another voice recording is already active.")));
+      return;
+    }
     void session.start({
       ...createVoiceInputTarget(
         captured.ownerKey,

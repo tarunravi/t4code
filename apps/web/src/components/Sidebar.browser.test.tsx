@@ -451,6 +451,7 @@ describe("sidebar render isolation", () => {
 
     vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
     vi.mocked(useProjects).mockReturnValue(projects);
+    vi.mocked(useListedProjects).mockReturnValue(projects);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
     vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
     vi.mocked(useHandleNewThread).mockReturnValue({
@@ -469,6 +470,7 @@ describe("sidebar render isolation", () => {
     stack.defer(() => {
       vi.mocked(useNowMinute).mockReset();
       vi.mocked(useProjects).mockReset();
+      vi.mocked(useListedProjects).mockReset();
       vi.mocked(useQuietThreadShells).mockReset();
       vi.mocked(useThreadRouteTarget).mockReset();
       vi.mocked(useHandleNewThread).mockReset();

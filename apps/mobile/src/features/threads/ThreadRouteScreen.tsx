@@ -1553,7 +1553,7 @@ function ThreadRouteContent(
                 ? {}
                 : {
                     botComputer: {
-                      accessibilityLabel: gt("{name} computer", { name: bot.name }),
+                      accessibilityLabel: gt`${{ name: bot.name }} computer`,
                       icon: "desktopcomputer",
                       onPress: () =>
                         navigation.navigate("BotComputer", {
@@ -1563,7 +1563,7 @@ function ThreadRouteContent(
                         }),
                     },
                     botSettings: {
-                      accessibilityLabel: gt("{name} settings", { name: bot.name }),
+                      accessibilityLabel: gt`${{ name: bot.name }} settings`,
                       icon: "gearshape",
                       onPress: () =>
                         navigation.dispatch(

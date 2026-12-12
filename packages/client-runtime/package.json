@@ -332,6 +332,10 @@
       "types": "./src/state/models.ts",
       "default": "./src/state/models.ts"
     },
+    "./state/bot-deliveries": {
+      "types": "./src/state/botDeliveries.ts",
+      "default": "./src/state/botDeliveries.ts"
+    },
     "./state/bot-chat": {
       "types": "./src/state/botChat.ts",
       "default": "./src/state/botChat.ts"

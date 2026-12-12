@@ -16,7 +16,7 @@ import * as BotStore from "./BotStore.ts";
 import * as BotTurnContext from "./BotTurnContext.ts";
 import { lumiRolePrompt } from "./mainBot.ts";
 
-const storeLayer = BotStore.layer.pipe(Layer.provide(BotDatabase.layerAt(":memory:")));
+const storeLayer = BotStore.layer.pipe(Layer.provideMerge(BotDatabase.layerAt(":memory:")));
 const layerTest = Layer.mergeAll(
   storeLayer,
   BotMemory.layer,
@@ -222,6 +222,127 @@ describe("bot store", () => {
         assert.isTrue(yield* store.archive(bot.handle));
         assert.deepStrictEqual(yield* store.listConnectors(bot.id), []);
       }),
+    );
+
+    it.effect(
+      "shows an old pending draft and a new one when declined and sent history exceed the list",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sql = yield* BotDatabase.BotDatabase;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-action-list-" });
+          const store = yield* BotStore.BotStore;
+          const bot = yield* store.create({
+            handle: "action-list",
+            name: "Action List",
+            rolePrompt: "Be brief.",
+            main: false,
+            character: "custom",
+            memoryRoot: path.join(root, "action-list"),
+          });
+          const other = yield* store.create({
+            handle: "action-other",
+            name: "Action Other",
+            rolePrompt: "Be brief.",
+            main: false,
+            character: "custom",
+            memoryRoot: path.join(root, "action-other"),
+          });
+          const thread = "thread-mail";
+          const draft = {
+            to: ["ada@example.com"],
+            cc: [] as Array<string>,
+            subject: "Hello",
+            body: "Body",
+          };
+          const propose = (subject: string, threadId: string, owner: typeof bot = bot) =>
+            store.proposeEmailSend(owner.id, threadId, { ...draft, subject });
+          const declined = [];
+          for (let index = 0; index < 20; index += 1) {
+            declined.push(yield* propose(`declined-${index}`, thread));
+          }
+          const oldPending = yield* propose("old-pending", thread);
+          const sent = [];
+          for (let index = 0; index < 20; index += 1) {
+            sent.push(yield* propose(`sent-${index}`, thread));
+          }
+          const fresh = yield* propose("new-draft", thread);
+          const otherThread = yield* propose("other-thread", "thread-elsewhere");
+          const otherBot = yield* propose("other-bot", thread, other);
+          const stamp = (id: string, status: string, createdAt: string) =>
+            sql`
+              UPDATE bot_connector_actions
+              SET status = ${status}, created_at = ${createdAt}
+              WHERE id = ${id}
+            `;
+          for (let index = 0; index < declined.length; index += 1) {
+            const row = declined[index];
+            assert.ok(row);
+            yield* stamp(
+              row.id,
+              "declined",
+              `2020-01-01T00:00:${String(index).padStart(2, "0")}.000Z`,
+            );
+          }
+          yield* stamp(oldPending.id, "pending", "2020-06-01T00:00:00.000Z");
+          for (let index = 0; index < sent.length; index += 1) {
+            const row = sent[index];
+            assert.ok(row);
+            yield* stamp(row.id, "sent", `2024-01-01T00:00:${String(index).padStart(2, "0")}.000Z`);
+          }
+          const tiedEarly = sent[18];
+          const tiedLate = sent[19];
+          assert.ok(tiedEarly);
+          assert.ok(tiedLate);
+          yield* stamp(tiedEarly.id, "sent", "2024-02-01T00:00:00.000Z");
+          yield* stamp(tiedLate.id, "sent", "2024-02-01T00:00:00.000Z");
+          yield* stamp(fresh.id, "pending", "2026-12-11T00:00:00.000Z");
+          yield* stamp(otherThread.id, "pending", "2026-12-11T00:00:01.000Z");
+          yield* stamp(otherBot.id, "pending", "2026-12-11T00:00:02.000Z");
+
+          const listed = yield* store.listEmailActions(bot.id, thread);
+          assert.strictEqual(listed.length, 20);
+          assert.strictEqual(
+            listed.some((action) => action.status === "declined"),
+            false,
+          );
+          assert.strictEqual(listed[0]?.id, oldPending.id);
+          assert.strictEqual(listed[0]?.status, "pending");
+          assert.strictEqual(listed.at(-1)?.id, fresh.id);
+          assert.strictEqual(listed.at(-1)?.subject, "new-draft");
+          const dropped = sent.slice(0, 2);
+          for (const row of dropped) {
+            assert.strictEqual(
+              listed.some((action) => action.id === row.id),
+              false,
+            );
+          }
+          const tied = listed.filter(
+            (action) => action.id === tiedEarly.id || action.id === tiedLate.id,
+          );
+          assert.deepStrictEqual(
+            tied.map((action) => action.id),
+            [tiedEarly.id, tiedLate.id].sort((left, right) => (left < right ? -1 : 1)),
+          );
+          for (let index = 1; index < listed.length; index += 1) {
+            const previous = listed[index - 1];
+            const next = listed[index];
+            if (previous === undefined || next === undefined) continue;
+            assert.ok(
+              previous.createdAt < next.createdAt ||
+                (previous.createdAt === next.createdAt && previous.id <= next.id),
+            );
+          }
+          assert.deepStrictEqual(
+            (yield* store.listEmailActions(bot.id, "thread-elsewhere")).map((action) => action.id),
+            [otherThread.id],
+          );
+          assert.deepStrictEqual(
+            (yield* store.listEmailActions(other.id, thread)).map((action) => action.id),
+            [otherBot.id],
+          );
+        }),
     );
   });
 

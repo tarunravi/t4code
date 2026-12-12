@@ -385,6 +385,7 @@ export function sameQuietThread(
         itemCount: after.itemCount,
         visibleItemCount: after.visibleItemCount,
         latestVisibleMessage: after.latestVisibleMessage,
+        latestBotReplyAt: after.latestBotReplyAt,
       },
       after,
     )

@@ -54,7 +54,14 @@ export function selectThreadModel(
   void runAtomCommand(
     appAtomRegistry,
     threadEnvironment.setModelSelection,
-    { environmentId: ref.environmentId, input: { threadId: ref.threadId, modelSelection } },
+    {
+      environmentId: ref.environmentId,
+      input: {
+        threadId: ref.threadId,
+        modelSelection,
+        ...(explicitAccount === false ? { explicitAccount } : {}),
+      },
+    },
     { label: "change model", reportFailure: true, reportDefect: true },
   ).then((result) => {
     // Released on the reply, so a later change from another client shows.

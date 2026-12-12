@@ -206,10 +206,13 @@ describe("Antigravity setup", () => {
 
     expect(screen.occurrences("Your saved sign-in has expired.")).toBe(1);
     await screen.click("Sign in again");
-    expect(setup.startAuth).toHaveBeenCalledWith({ environmentId, input: { instanceId } });
+    expect(setup.startAuth).toHaveBeenCalledWith({
+      environmentId,
+      input: { instanceId, callbackMode: "client" },
+    });
   });
 
-  it("renews an expired sign-in through the selected account's existing auth flow", async () => {
+  it("renews the selected account when an older host reports expiry in the message", async () => {
     resetSetup();
     setup.auth = authState({
       phase: "succeeded",
@@ -225,14 +228,20 @@ describe("Antigravity setup", () => {
         usageLimits: {
           checkedAt: provider.checkedAt,
           windows: [],
-          unavailable: { reason: "probeFailed", needsSignIn: true },
+          unavailable: {
+            reason: "probeFailed",
+            message: "Antigravity's saved sign-in has expired.",
+          },
         },
       },
     });
 
     expect(screen.occurrences("Your saved sign-in has expired.")).toBe(1);
     await screen.click("Sign in again");
-    expect(setup.startAuth).toHaveBeenCalledWith({ environmentId, input: { instanceId } });
+    expect(setup.startAuth).toHaveBeenCalledWith({
+      environmentId,
+      input: { instanceId, callbackMode: "client" },
+    });
   });
 
   it("waits for verified auth after submitting a callback to the selected environment", async () => {

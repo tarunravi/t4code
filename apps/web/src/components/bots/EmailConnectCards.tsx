@@ -126,13 +126,13 @@ export function EmailConnectCards(props: {
     try {
       callbackUrl = await receive(target.toString());
     } catch (cause) {
+      listening.current = null;
       return (
         desktopErrorText(cause) ??
         gt`Google's answer did not reach this computer. The mailbox stays disconnected.`
       );
-    } finally {
-      listening.current = null;
     }
+    listening.current = null;
     const finished = await finishBotEmailConnect(
       props.handle,
       provider,

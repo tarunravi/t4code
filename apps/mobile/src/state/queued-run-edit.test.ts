@@ -3,21 +3,27 @@ import { Atom } from "effect/reactivity";
 import {
   ChatAttachmentId,
   ComposerContextId,
+  EnvironmentId,
   MessageId,
   ProviderInstanceId,
   RunId,
+  ThreadId,
   type ChatAttachment,
   type ComposerContextRecord,
   type OrchestrationMessageContext,
 } from "@t3tools/contracts";
 import { appAtomRegistry } from "./atom-registry";
 import {
+  activeComposerDraftKey,
   beginQueuedRunEdit,
   getQueuedRunEdit,
   queuedEditDraftKey,
   resolveQueuedEditPayload,
+  startQueuedRunEditSave,
   type QueuedRunEdit,
 } from "./queued-run-edit";
+import { scopedThreadKey } from "../lib/scopedEntities";
+import { selectThreadModel } from "./thread-model-selection";
 import { threadComposerErrorsAtom } from "./thread-composer-error";
 import {
   flushComposerDrafts,

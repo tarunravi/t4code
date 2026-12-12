@@ -117,6 +117,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { BOT_REPLY_CANDIDATE } from "./botReply.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -1493,6 +1494,7 @@ type ShellThreadRow = {
   readonly fork_run_ids_json: string | null;
   readonly thread_id: string;
   readonly payload_json: string;
+  readonly managed_by_bot_id: string | null;
   readonly forked_from_run_source_thread_id: string | null;
   readonly worktree_path: string | null;
   readonly latest_run_id: string | null;
@@ -2271,7 +2273,7 @@ export function threadShellFromProjection(
     // Thread detail owns message bodies. Keeping them out of shell rows makes
     // initial hydration and streaming updates independent of transcript size.
     // Bot threads are the exception: their avatar needs the latest line.
-    latestVisibleMessage: botLatestVisibleMessage(projection),
+    ...botShellMessages(projection, runs),
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt,
     hasActionableProposedPlan: projection.plans.some(
@@ -2549,18 +2551,20 @@ function shellRenamedTitle(thread: OrchestrationV2ThreadProjection["thread"]) {
   return thread.titleRenamed === true ? { titleRenamed: true as const } : {};
 }
 
+function isBotChat(thread: OrchestrationV2ThreadProjection["thread"]) {
+  return (
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.delegatedFrom == null &&
+    (thread.managedByBotId !== undefined || isBotShellThread(thread.id))
+  );
+}
+
 function botHelperRoster(
   thread: OrchestrationV2ThreadProjection["thread"],
   turnItems: ReadonlyArray<ShellPendingTurnItem>,
   runs?: OrchestrationV2ThreadProjection["runs"],
 ): Pick<OrchestrationV2ThreadShell, "activeSubagents"> {
-  if (
-    thread.lineage.relationshipToParent === "subagent" ||
-    thread.delegatedFrom != null ||
-    (thread.managedByBotId === undefined && !isBotShellThread(thread.id))
-  ) {
-    return {};
-  }
+  if (!isBotChat(thread)) return {};
   return {
     activeSubagents: pendingBackgroundTurnItems({ turnItems, ...(runs ? { runs } : {}) }).flatMap(
       (item) =>
@@ -2587,57 +2591,85 @@ function botHelperRoster(
 const clipBotShellText = (text: string) =>
   text.length > BOT_SHELL_MESSAGE_CHARS ? text.slice(0, BOT_SHELL_MESSAGE_CHARS) : text;
 
-type ShellLatestVisibleMessage = OrchestrationV2ThreadShell["latestVisibleMessage"];
-
-function botLatestVisibleMessage(
+function botShellMessages(
   projection: OrchestrationV2ThreadProjection,
-): ShellLatestVisibleMessage {
-  if (!isBotShellThread(projection.thread.id)) return null;
-  const latest = projection.messages
-    .filter((message) => message.role === "user" || message.role === "assistant")
-    .toSorted(
-      (left, right) =>
-        DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
-    )[0];
-  return latest === undefined
-    ? null
-    : {
-        id: latest.id,
-        role: latest.role,
-        text: clipBotShellText(latest.text),
-        updatedAt: latest.updatedAt,
-      };
+  runs: OrchestrationV2ThreadProjection["runs"],
+) {
+  if (!isBotChat(projection.thread)) return { latestVisibleMessage: null };
+  const visibleRuns = new Set(
+    runs.filter((run) => run.status !== "rolled_back").map((run) => run.id),
+  );
+  let latest: OrchestrationV2ConversationMessage | undefined;
+  let latestBotReplyAt: DateTime.Utc | null = null;
+  for (const message of projection.messages) {
+    if (
+      (message.runId !== null && !visibleRuns.has(message.runId)) ||
+      message.role === "system" ||
+      message.createdBy === "system" ||
+      message.notification ||
+      message.delegatedCompletion ||
+      message.workflowScript ||
+      idleCompactionOf(message) !== undefined
+    ) {
+      continue;
+    }
+    if (message.role === "assistant") {
+      if (
+        message.createdBy !== "agent" ||
+        message.senderThreadId !== undefined ||
+        message.idleCompaction !== undefined ||
+        (message.text.trim() === "" &&
+          !message.attachments.some((attachment) => attachment.type === "image"))
+      ) {
+        continue;
+      }
+      if (
+        latestBotReplyAt === null ||
+        DateTime.isGreaterThan(message.updatedAt, latestBotReplyAt)
+      ) {
+        latestBotReplyAt = message.updatedAt;
+      }
+    }
+    if (
+      !latest ||
+      DateTime.isGreaterThan(message.updatedAt, latest.updatedAt) ||
+      (DateTime.toEpochMillis(message.updatedAt) === DateTime.toEpochMillis(latest.updatedAt) &&
+        message.id > latest.id)
+    ) {
+      latest = message;
+    }
+  }
+  return {
+    latestBotReplyAt,
+    latestVisibleMessage:
+      latest && isBotShellThread(projection.thread.id)
+        ? {
+            id: latest.id,
+            role: latest.role,
+            text: clipBotShellText(latest.text),
+            updatedAt: latest.updatedAt,
+          }
+        : null,
+  };
 }
 
 type BotShellMessageRow = {
   readonly thread_id: string;
   readonly message_id: string;
-  readonly role: string;
+  readonly role: "user" | "assistant";
   readonly text: string | null;
   readonly updated_at: string;
+  readonly reply_at: string | null;
 };
-
-function botShellMessageMap(
-  rows: ReadonlyArray<BotShellMessageRow>,
-): ReadonlyMap<string, NonNullable<ShellLatestVisibleMessage>> {
-  const map = new Map<string, NonNullable<ShellLatestVisibleMessage>>();
-  for (const row of rows) {
-    if (row.role !== "user" && row.role !== "assistant") continue;
-    map.set(row.thread_id, {
-      id: MessageId.make(row.message_id),
-      role: row.role,
-      text: clipBotShellText(row.text ?? ""),
-      updatedAt: DateTime.makeUnsafe(row.updated_at),
-    });
-  }
-  return map;
-}
 
 function shellFromState(input: {
   readonly state: ShellThreadState;
   readonly visibleItemCount: number;
-  readonly latestVisibleMessage?: ShellLatestVisibleMessage;
+  readonly botMessage: BotShellMessageRow | undefined;
 }): OrchestrationV2ThreadShell {
+  const { thread } = input.state;
+  const bot = isBotChat(thread);
+  const message = bot ? input.botMessage : undefined;
   return {
     createdBy: input.state.thread.createdBy,
     creationSource: input.state.thread.creationSource,
@@ -2698,7 +2730,18 @@ function shellFromState(input: {
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
-    latestVisibleMessage: input.latestVisibleMessage ?? null,
+    latestVisibleMessage:
+      message && isBotShellThread(thread.id)
+        ? {
+            id: MessageId.make(message.message_id),
+            role: message.role,
+            text: clipBotShellText(message.text ?? ""),
+            updatedAt: DateTime.makeUnsafe(message.updated_at),
+          }
+        : null,
+    ...(bot
+      ? { latestBotReplyAt: message?.reply_at ? DateTime.makeUnsafe(message.reply_at) : null }
+      : {}),
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
@@ -10657,6 +10700,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               t.thread_id,
               t.payload_json,
               t.fork_run_ids_json,
+              json_extract(t.payload_json, '$.managedByBotId') AS managed_by_bot_id,
               CASE
                 WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
                   AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
@@ -10947,25 +10991,49 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE per_run.run_key <> '' AND per_run.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
       `;
 
-    const selectShellBotMessages = (threadIds: ReadonlyArray<ThreadId>) => {
-      const botIds = threadIds.filter(isBotShellThread);
-      return botIds.length === 0
-        ? Effect.succeed([] as ReadonlyArray<BotShellMessageRow>)
-        : sql<BotShellMessageRow>`
-            SELECT latest.thread_id, latest.message_id, latest.role,
-              substr(json_extract(latest.payload_json, '$.text'), 1, ${BOT_SHELL_MESSAGE_CHARS}) AS text,
-              latest.updated_at
-            FROM orchestration_v2_projection_messages latest
-            WHERE latest.thread_id IN (SELECT value FROM json_each(${encodeIdList(botIds)}))
-              AND latest.message_id = (
-                SELECT candidate.message_id
-                FROM orchestration_v2_projection_messages candidate
-                WHERE candidate.thread_id = latest.thread_id
-                  AND candidate.role IN ('user', 'assistant')
-                ORDER BY candidate.updated_at DESC, candidate.message_id DESC
-                LIMIT 1
-              )
-          `;
+    // Seek each role separately so a long stretch of prompts cannot bury the last reply.
+    const selectShellBotMessages = (threads: ReadonlyArray<ShellThreadRow>) => {
+      const botIds = threads.flatMap((row) =>
+        row.managed_by_bot_id !== null || isBotShellThread(row.thread_id) ? [row.thread_id] : [],
+      );
+      if (botIds.length === 0) return Effect.succeed([] as ReadonlyArray<BotShellMessageRow>);
+      const visibleRun = sql`
+        (m.run_id IS NULL OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs r
+          WHERE r.run_id = m.run_id AND r.thread_id = m.thread_id
+            AND r.status <> 'rolled_back' AND NOT ${isSilentShellRun("r")}
+        ))
+      `;
+      return sql<BotShellMessageRow>`
+        SELECT bot.value AS thread_id, latest.message_id, latest.role, latest.updated_at,
+          CASE WHEN bot.value GLOB 'bot-*'
+            THEN substr(json_extract(latest.payload_json, '$.text'), 1, ${BOT_SHELL_MESSAGE_CHARS})
+          END AS text, reply.updated_at AS reply_at
+        FROM json_each(${encodeIdList(botIds)}) bot
+        LEFT JOIN orchestration_v2_projection_messages prompt ON prompt.rowid = (
+          SELECT m.rowid FROM orchestration_v2_projection_messages m
+          WHERE bot.value GLOB 'bot-*' AND m.thread_id = bot.value AND m.role = 'user'
+            AND json_extract(m.payload_json, '$.createdBy') <> 'system'
+            AND json_extract(m.payload_json, '$.notification') IS NULL
+            AND json_extract(m.payload_json, '$.delegatedCompletion') IS NULL
+            AND json_extract(m.payload_json, '$.workflowScript') IS NOT 1
+            AND NOT ${isIdleCompactionMessage("m")} AND ${visibleRun}
+          ORDER BY m.updated_at DESC, m.message_id DESC LIMIT 1
+        )
+        LEFT JOIN orchestration_v2_projection_messages reply ON reply.rowid = (
+          SELECT m.rowid FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id = bot.value AND ${sql.literal(BOT_REPLY_CANDIDATE)} AND ${visibleRun}
+            AND (trim(json_extract(m.payload_json, '$.text'), ${JAVASCRIPT_TRIM_WHITESPACE}) <> ''
+              OR EXISTS (
+                SELECT 1 FROM json_each(m.payload_json, '$.attachments') attachment
+                WHERE json_extract(attachment.value, '$.type') = 'image'
+              ))
+          ORDER BY m.updated_at DESC, m.message_id DESC LIMIT 1
+        )
+        CROSS JOIN orchestration_v2_projection_messages latest ON latest.rowid =
+          CASE WHEN prompt.rowid IS NULL OR (reply.updated_at, reply.message_id) > (prompt.updated_at, prompt.message_id)
+            THEN reply.rowid ELSE prompt.rowid END
+      `;
     };
 
     const selectShellItemCounts = (threadIds: ReadonlyArray<ThreadId>) =>
@@ -11731,7 +11799,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ),
           ),
         ),
-        selectShellBotMessages(targetThreadRows.map((row) => ThreadId.make(row.thread_id))),
+        selectShellBotMessages(targetThreadRows),
       ]);
       return {
         targetThreadIds,
@@ -11757,7 +11825,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       pendingTurnItemRows,
       botMessageRows,
     }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>) {
-      const botMessages = botShellMessageMap(botMessageRows);
+      const botMessages = new Map(botMessageRows.map((row) => [row.thread_id, row]));
       const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
         runRows,
         itemCountRows,
@@ -11786,7 +11854,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               threadId: state.thread.id,
               statesByThreadId,
             }),
-            latestVisibleMessage: botMessages.get(state.thread.id) ?? null,
+            botMessage: botMessages.get(state.thread.id),
           }),
         );
 
@@ -12368,7 +12436,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 pending.push(ThreadId.make(row.forked_from_run_source_thread_id));
               }
             }
-            if (!rowsByThreadId.has(threadId)) {
+            const targetThread = rowsByThreadId.get(threadId);
+            if (targetThread === undefined) {
               return null;
             }
 
@@ -12398,7 +12467,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     : [],
                 ),
               ),
-              selectShellBotMessages([threadId]),
+              selectShellBotMessages([targetThread]),
             ]);
             const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
               runRows,
@@ -12426,7 +12495,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             return shellFromState({
               state,
               visibleItemCount: visibleItemCountForShell({ threadId, statesByThreadId }),
-              latestVisibleMessage: botShellMessageMap(botMessageRows).get(threadId) ?? null,
+              botMessage: botMessageRows[0],
             });
           }),
         )

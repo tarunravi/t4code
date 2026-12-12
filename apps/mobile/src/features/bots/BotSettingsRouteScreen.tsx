@@ -1,10 +1,11 @@
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthSettingsWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
@@ -14,30 +15,26 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SelectionRow } from "../../components/ui/SelectionRow";
 import { useSearchToolbarInset } from "../../components/ui/useBarInset";
-import {
-  automaticRoutingModelOption,
-  buildModelOptions,
-  modelOptionForSelection,
-} from "../../lib/modelOptions";
+import { modelOptionForSelection, type ModelOption } from "../../lib/modelOptions";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { archiveBot, botListAtom, updateBotModel } from "../../state/bots";
-import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { environmentConnectedAtom } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "../settings/components/SettingsRow";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { BotConnectorsSection } from "./BotConnectorsSection";
 import { BotMascot } from "./BotMascot";
+import { botModelSettings, type BotModel, type BotModelTarget } from "./botModelSettings";
 
 export type BotSettingsParams = {
   readonly environmentId: EnvironmentId;
   readonly handle: string;
-  readonly chooseModel?: boolean;
+  readonly chooseModel?: BotModelTarget;
 };
-
-type BotModel = NonNullable<EnvironmentBotSummary["preferredModel"]>;
 
 export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsParams>) {
   const gt = useGT();
@@ -46,8 +43,6 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
   const roster = useEnvironmentQuery(botListAtom(environmentId));
   const bot = roster.data?.bots.find((entry) => entry.handle === handle);
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const config = useEnvironmentServerConfig(environmentId);
-  const saveModel = useAtomCommand(updateBotModel, { reportFailure: false });
   const archive = useAtomCommand(archiveBot, { reportFailure: false });
   const [pending, setPending] = useState(false);
 
@@ -61,48 +56,22 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
     );
   }
 
-  const preferred = bot.preferredModel ?? null;
-  const defaultModel = bot.defaultModel ?? (preferred === null ? bot.effectiveModel : null) ?? null;
-  const options = buildModelOptions(config, preferred ?? defaultModel, undefined, null);
-  const modelLabel = (model: BotModel) =>
-    modelOptionForSelection(options, model)?.label ?? model.model;
-  const defaultLabel = defaultModel
-    ? gt`Uses default (${{ model: modelLabel(defaultModel) }})`
-    : gt`Uses default`;
-  const effective = bot.effectiveModel;
-  const modelValue =
-    preferred === null
-      ? defaultLabel
-      : effective !== undefined &&
-          (preferred.instanceId !== effective.instanceId || preferred.model !== effective.model)
-        ? gt`Preferred model: ${{ preferred: modelLabel(preferred) }}. Effective model: ${{ effective: modelLabel(effective) }}.`
-        : modelLabel(preferred);
-  const disabled = !canWrite || pending;
-  const target = { environmentId, input: { handle } };
-
-  const updateModel = async (model: BotModel | null) => {
-    if (disabled) return;
-    setPending(true);
-    const result = await saveModel({
-      environmentId,
-      input: {
-        handle,
-        preferredModel: model && { instanceId: model.instanceId, model: model.model },
-      },
-    });
-    setPending(false);
-    if (result._tag === "Success") {
-      roster.refresh();
-      if (navigation.isFocused()) navigation.goBack();
-    } else if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(gt`Could not save the bot model`);
-    }
-  };
+  const modelSettings = (
+    <BotModelSettings
+      environmentId={environmentId}
+      bot={bot}
+      canWrite={canWrite}
+      error={roster.error}
+      disabled={pending}
+      chooseModel={chooseModel}
+    />
+  );
+  if (chooseModel) return modelSettings;
 
   const deleteBot = async () => {
-    if (disabled) return;
+    if (!canWrite || pending) return;
     setPending(true);
-    const result = await archive(target);
+    const result = await archive({ environmentId, input: { handle } });
     setPending(false);
     if (result._tag === "Success") {
       roster.refresh();
@@ -111,18 +80,6 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
       Dialog.alert(gt`Could not delete bot`);
     }
   };
-
-  if (chooseModel) {
-    return (
-      <BotModelPicker
-        options={options}
-        defaultLabel={defaultLabel}
-        preferred={preferred}
-        disabled={disabled}
-        onSelect={(model) => void updateModel(model)}
-      />
-    );
-  }
 
   return (
     <SettingsScreen title={gt`Bot settings`}>
@@ -142,20 +99,7 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
               <SymbolView name="star.fill" size={13} tintColorClassName="accent-icon-muted" />
             ) : null}
           </View>
-          <SettingsSection>
-            <SettingsRow
-              icon="brain"
-              label={gt`Model`}
-              value={modelValue}
-              valuePosition="below"
-              disabled={disabled}
-              onPress={() =>
-                navigation.dispatch(
-                  StackActions.push("BotSettings", { ...route.params, chooseModel: true }),
-                )
-              }
-            />
-          </SettingsSection>
+          <SettingsSection>{modelSettings}</SettingsSection>
           <BotConnectorsSection
             environmentId={environmentId}
             handle={handle}
@@ -186,12 +130,151 @@ export function BotSettingsRouteScreen({ route }: StaticScreenProps<BotSettingsP
   );
 }
 
+export function BotModelSettings(props: {
+  readonly environmentId: EnvironmentId;
+  readonly bot: EnvironmentBotSummary | undefined;
+  readonly canWrite: boolean;
+  readonly error: string | null;
+  readonly disabled?: boolean;
+  readonly chooseModel?: BotModelTarget | undefined;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const { environmentId, bot, chooseModel } = props;
+  const projection = useEnvironmentQuery(
+    serverEnvironment.configProjection({ environmentId, input: {} }),
+  );
+  const connected = useAtomValue(environmentConnectedAtom(environmentId));
+  const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const saveSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const saveModel = useAtomCommand(updateBotModel, { reportFailure: false });
+  const refreshBots = useAtomRefresh(botListAtom(environmentId));
+  const saving = useRef(false);
+  const [pending, setPending] = useState(false);
+  const config = projection.data?.config;
+  const status =
+    props.error ??
+    projection.error ??
+    (!connected
+      ? gt`That machine is not connected`
+      : !bot || projection.data?.source !== "live"
+        ? gt`Loading…`
+        : !props.canWrite
+          ? gt`This environment connection is read-only.`
+          : null);
+  const disabled = props.disabled || pending || status !== null;
+  const isParent = chooseModel === "parent";
+  const parentTitle = gt`Parent model`;
+  const botTitle = gt`This bot’s model`;
+  const threadDefault = gt`Same as new threads`;
+
+  if (!config || !bot) {
+    const message = <AppText className="px-4 py-3 text-foreground-muted">{status}</AppText>;
+    return chooseModel ? (
+      <SettingsScreen title={isParent ? parentTitle : botTitle}>{message}</SettingsScreen>
+    ) : (
+      message
+    );
+  }
+  const { parent, preferred, inherited, selected, options, label, change } = botModelSettings(
+    config,
+    bot,
+    chooseModel ?? "bot",
+  );
+
+  if (chooseModel) {
+    const locked = disabled || (isParent && !canUpdate);
+    const updateModel = async (option: ModelOption | null) => {
+      if (locked || saving.current) return;
+      const input = change(option);
+      if (input === null) {
+        navigation.goBack();
+        return;
+      }
+      saving.current = true;
+      setPending(true);
+      const result = input.patch
+        ? await saveSettings({ environmentId, input })
+        : await saveModel({ environmentId, input });
+      saving.current = false;
+      setPending(false);
+      if (result._tag === "Success") {
+        if (!isParent) refreshBots();
+        if (navigation.isFocused()) navigation.goBack();
+      } else if (navigation.isFocused()) {
+        Dialog.alert(isParent ? gt`Could not save settings` : gt`Could not save the bot model`);
+      }
+    };
+    return (
+      <BotModelPicker
+        title={isParent ? parentTitle : botTitle}
+        description={
+          pending
+            ? gt`Saving…`
+            : (status ??
+              (isParent
+                ? gt`Bots on this machine use this model unless they have their own.`
+                : bot.name))
+        }
+        options={options}
+        defaultLabel={isParent ? threadDefault : gt`Use parent model`}
+        selected={selected}
+        disabled={locked}
+        onSelect={(option) => void updateModel(option)}
+      />
+    );
+  }
+
+  const open = (target: BotModelTarget) => {
+    if (disabled || (target === "parent" && !canUpdate)) return;
+    navigation.dispatch(
+      StackActions.push("BotSettings", {
+        environmentId,
+        handle: bot.handle,
+        chooseModel: target,
+      } satisfies BotSettingsParams),
+    );
+  };
+  const effective = bot.effectiveModel;
+  const modelValue =
+    preferred === null
+      ? inherited
+        ? gt`Uses parent model (${{ model: label(inherited) }})`
+        : gt`Uses parent model`
+      : effective !== undefined && label(preferred) !== label(effective)
+        ? gt`Preferred model: ${{ preferred: label(preferred) }}. Effective model: ${{ effective: label(effective) }}.`
+        : label(preferred);
+  return (
+    <>
+      <SettingsRow
+        icon="brain"
+        label={parentTitle}
+        value={parent ? label(parent) : threadDefault}
+        valuePosition="below"
+        disabled={disabled || !canUpdate}
+        onPress={() => open("parent")}
+      />
+      <SettingsRow
+        icon="robot"
+        label={botTitle}
+        value={modelValue}
+        valuePosition="below"
+        disabled={disabled}
+        onPress={() => open("bot")}
+      />
+      {status ? <AppText className="px-4 pb-3 text-foreground-muted">{status}</AppText> : null}
+    </>
+  );
+}
+
 function BotModelPicker(props: {
-  readonly options: ReturnType<typeof buildModelOptions>;
+  readonly title: string;
+  readonly description: string;
+  readonly options: readonly ModelOption[];
   readonly defaultLabel: string;
-  readonly preferred: BotModel | null;
+  readonly selected: BotModel | null;
   readonly disabled: boolean;
-  readonly onSelect: (model: BotModel | null) => void;
+  readonly onSelect: (option: ModelOption | null) => void;
 }) {
   const gt = useGT();
   const [query, setQuery] = useState("");
@@ -214,7 +297,7 @@ function BotModelPicker(props: {
   );
 
   return (
-    <SettingsScreen title={gt`Model`} search={search}>
+    <SettingsScreen title={props.title} search={search}>
       <LegendList
         renderScrollComponent={NativeScrollView}
         data={models}
@@ -228,18 +311,19 @@ function BotModelPicker(props: {
           paddingBottom: searchInset + 16,
         }}
         ListHeaderComponent={
-          needle === "" ? (
-            <View className="mb-4">
+          <View className="mb-4 gap-3">
+            <AppText className="px-2 text-foreground-muted">{props.description}</AppText>
+            {needle === "" ? (
               <SelectionRow
                 title={props.defaultLabel}
-                selected={props.preferred === null}
+                selected={props.selected === null}
                 disabled={props.disabled}
                 isFirst
                 isLast
                 onPress={() => props.onSelect(null)}
               />
-            </View>
-          ) : null
+            ) : null}
+          </View>
         }
         ListEmptyComponent={
           <AppText className="p-4 text-center text-foreground-muted">
@@ -250,11 +334,11 @@ function BotModelPicker(props: {
           <SelectionRow
             title={item.label}
             subtitle={item.providerLabel}
-            selected={modelOptionForSelection([item], props.preferred) !== undefined}
+            selected={modelOptionForSelection([item], props.selected) !== undefined}
             disabled={props.disabled || item.providerUpdateRequired !== undefined}
             isFirst={index === 0}
             isLast={index === models.length - 1}
-            onPress={() => props.onSelect(automaticRoutingModelOption(item).selection)}
+            onPress={() => props.onSelect(item)}
           />
         )}
       />

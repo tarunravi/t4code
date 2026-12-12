@@ -110,6 +110,7 @@ import {
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
+import { composerModelPool } from "@t3tools/client-runtime/state/composer-dispatch";
 import { composerPicksAccount, threadHasStarted } from "../../lib/chatThreadActions";
 import {
   dataTransferHasComposerMention,
@@ -1263,19 +1264,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
-  const selectedModelSelection: ModelSelection = createModelSelection(
+  const requestedModelSelection = createModelSelection(
     selectedInstanceId,
     selectedModel,
     selectedModelOptionsForDispatch,
   );
-  const explicitAccount = composerPicksAccount({
-    serverThread: routeKind === "server",
-    draft: composerDraft,
-    picked: selectedInstanceId,
-    threadSelection: activeThreadModelSelection,
-    driverOf: (instanceId) =>
-      providerInstanceEntries.find((entry) => entry.instanceId === instanceId)?.driverKind,
-  });
+  const pool =
+    composerDraft.modelAccountExplicit === true
+      ? null
+      : composerModelPool(
+          { providers: providerStatuses, settings },
+          requestedModelSelection,
+          activeProjectId,
+        );
+  const selectedModelSelection = pool?.modelSelection ?? requestedModelSelection;
+  const explicitAccount = pool
+    ? false
+    : composerPicksAccount({
+        serverThread: routeKind === "server",
+        draft: composerDraft,
+        picked: selectedInstanceId,
+        threadSelection: activeThreadModelSelection,
+        driverOf: (instanceId) =>
+          providerInstanceEntries.find((entry) => entry.instanceId === instanceId)?.driverKind,
+      });
   const selectedModelForPicker = selectedModel;
   const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<AppModelOption>>();
   for (const entry of providerInstanceEntries) {

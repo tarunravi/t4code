@@ -1,6 +1,9 @@
 import {
   CUSTOM_CONNECTOR_TRANSPORTS,
-  presentConnectors,
+  connectorActionsFor,
+  connectorCategory,
+  connectorSurface,
+  isBuiltinConnectorId,
   type BotConnector,
   type BuiltinConnectorId,
   type CustomConnectorTransport,
@@ -12,17 +15,13 @@ import {
   CheckCircle2Icon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  CloudIcon,
   CreditCardIcon,
   LoaderCircleIcon,
   MailIcon,
   NetworkIcon,
   PlugIcon,
   PlusIcon,
-  SearchIcon,
-  ShieldCheckIcon,
   Trash2Icon,
-  TrendingUpIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -41,20 +40,8 @@ type ConnectorPage =
   | { readonly kind: "list" }
   | { readonly kind: "builtin"; readonly id: BuiltinConnectorId }
   | { readonly kind: "add-custom" }
-  | { readonly kind: "custom"; readonly id: string };
-
-type CategoryFilter = "all" | "connected" | "email" | "finance" | "infra" | "custom";
-
-const BUILTIN_CATEGORY: Record<
-  BuiltinConnectorId,
-  Exclude<CategoryFilter, "all" | "connected" | "custom">
-> = {
-  email: "email",
-  stripe: "finance",
-  revenuecat: "finance",
-  tailscale: "infra",
-  cloudflare: "infra",
-};
+  | { readonly kind: "custom"; readonly id: string }
+  | { readonly kind: "discovered"; readonly id: string };
 
 /**
  * Grok Bot-style Connectors panel with live verified connection state, per-connector setup
@@ -70,15 +57,10 @@ export function BotConnectorsPanel(props: {
 }) {
   const gt = useGT();
   const canWrite = useEnvironmentScope(usePrimaryEnvironmentId(), AuthSettingsWriteScope);
-  const [connectors, setConnectors] = useState<readonly BotConnector[]>(() =>
-    presentConnectors([]),
-  );
+  const [connectors, setConnectors] = useState<readonly BotConnector[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [page, setPage] = useState<ConnectorPage>({ kind: "list" });
-  const [search, setSearch] = useState("");
-  const [category, setCategory] = useState<CategoryFilter>("all");
-  const isSettings = props.layout === "settings";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live verified connector state from the server for the active bot
   useEffect(() => {
@@ -98,57 +80,38 @@ export function BotConnectorsPanel(props: {
     };
   }, [props.environmentId, props.handle]);
 
-  const connectedCount = connectors.filter((c) => c.connected).length;
-
   const askBot = (prompt: string) => {
     if (props.threadId === null) return;
     askBotToSetUpConnector(props.threadId, prompt);
     closeBotInspector();
   };
 
+  const openConnector = (connector: BotConnector) => {
+    const surface = connectorSurface(connector);
+    if (surface === "custom") {
+      setPage({ kind: "custom", id: connector.id });
+      return;
+    }
+    if (surface === "discovered") {
+      setPage({ kind: "discovered", id: connector.id });
+      return;
+    }
+    if (isBuiltinConnectorId(connector.id)) {
+      setPage({ kind: "builtin", id: connector.id });
+    }
+  };
+
   if (page.kind === "list") {
-    const query = search.trim().toLowerCase();
-    const filtered = connectors.filter((connector) => {
-      if (category === "connected" && !connector.connected) return false;
-      if (category === "custom" && connector.kind !== "custom") return false;
-      if (
-        category !== "all" &&
-        category !== "connected" &&
-        category !== "custom" &&
-        (connector.kind !== "builtin" ||
-          BUILTIN_CATEGORY[connector.id as BuiltinConnectorId] !== category)
-      ) {
-        return false;
-      }
-      if (query.length === 0) return true;
-      return `${connector.name} ${connector.description} ${connector.account ?? ""}`
-        .toLowerCase()
-        .includes(query);
-    });
-
-    const categories: ReadonlyArray<readonly [CategoryFilter, string]> = [
-      ["all", gt`All`],
-      ["connected", gt`Connected`],
-      ["email", gt`Email`],
-      ["finance", gt`Finance`],
-      ["infra", gt`Infra`],
-      ["custom", gt`Custom`],
-    ];
-
     return (
-      <div className="flex flex-col gap-3" data-bot-connectors>
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground" data-connectors-count>
-              {connectedCount === 1 ? gt`1 connected` : gt`${{ count: connectedCount }} connected`}
-            </span>
-            {loading ? (
-              <LoaderCircleIcon
-                aria-hidden
-                className="size-3.5 animate-spin text-muted-foreground"
-              />
-            ) : null}
-          </div>
+      <div
+        className="flex flex-col gap-2"
+        data-bot-connectors
+        data-layout={props.layout ?? "panel"}
+      >
+        <div className="flex items-center justify-end gap-2">
+          {loading ? (
+            <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin text-muted-foreground" />
+          ) : null}
           <Button
             type="button"
             size="xs-pill"
@@ -158,39 +121,8 @@ export function BotConnectorsPanel(props: {
             data-add-connector-button
           >
             <PlusIcon aria-hidden className="size-3.5" />
-            {gt`Add connector`}
+            {gt`Add`}
           </Button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <SearchIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <Input
-            size="sm"
-            aria-label={gt`Search connectors`}
-            placeholder={gt`Search apps and connectors`}
-            value={search}
-            onChange={(event) => setSearch(event.currentTarget.value)}
-          />
-        </div>
-
-        <div className="flex flex-wrap gap-1" role="tablist" aria-label={gt`Connector categories`}>
-          {categories.map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={category === id}
-              className={cn(
-                "rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
-                category === id
-                  ? "bg-foreground text-background"
-                  : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground",
-              )}
-              onClick={() => setCategory(id)}
-            >
-              {label}
-            </button>
-          ))}
         </div>
 
         {loadFailed ? (
@@ -199,71 +131,33 @@ export function BotConnectorsPanel(props: {
           </p>
         ) : null}
 
-        {filtered.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
-            {category === "connected"
-              ? gt`No connectors are connected yet. Pick an app to set it up.`
-              : gt`No matching connectors.`}
-          </div>
+        {connectors.length === 0 && !loading ? (
+          <p className="px-0.5 text-xs text-muted-foreground">
+            {gt`No connectors for ${{ name: props.botName }} yet.`}
+          </p>
         ) : (
-          <div
-            className={cn("grid gap-2", isSettings ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1")}
-          >
-            {filtered.map((connector) => (
+          <div className="flex flex-col">
+            {connectors.map((connector) => (
               <button
                 key={connector.id}
                 type="button"
                 data-connector-card={connector.id}
                 data-connector-connected={connector.connected ? "true" : "false"}
-                className="group flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-background px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-accent/50"
-                onClick={() =>
-                  setPage(
-                    connector.kind === "builtin"
-                      ? { kind: "builtin", id: connector.id as BuiltinConnectorId }
-                      : { kind: "custom", id: connector.id },
-                  )
-                }
+                className="flex items-center justify-between gap-3 border-b border-border/60 px-1 py-2.5 text-left last:border-b-0 hover:bg-accent/40"
+                onClick={() => openConnector(connector)}
               >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <ConnectorIcon id={connector.id} kind={connector.kind} />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-medium">{connector.name}</span>
-                      {connector.connected ? (
-                        <span
-                          aria-label={gt`Connected`}
-                          className="size-2 shrink-0 rounded-full bg-success"
-                        />
-                      ) : null}
-                    </div>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {connector.connected && connector.account
-                        ? connector.account
-                        : connector.description ||
-                          (connector.endpointUrl ?? connector.command ?? gt`Custom connector`)}
-                    </span>
-                  </div>
-                </div>
-                <span
-                  className={cn(
-                    "inline-flex shrink-0 items-center gap-0.5 rounded-full px-2.5 py-1 text-xs font-medium",
-                    connector.connected
-                      ? "bg-success/12 text-success-foreground"
-                      : "bg-muted text-foreground group-hover:bg-background",
-                  )}
-                >
-                  {connector.connected ? gt`Connected` : gt`Connect`}
-                  <ChevronRightIcon aria-hidden className="size-3 opacity-60" />
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <ConnectorIcon category={connectorCategory(connector)} />
+                  <span className="truncate text-sm font-medium">{connector.name}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                  {connector.connected ? (connector.account ?? gt`Connected`) : null}
+                  <ChevronRightIcon aria-hidden className="size-3.5" />
                 </span>
               </button>
             ))}
           </div>
         )}
-
-        <p className="flex items-center gap-1.5 px-0.5 text-2xs text-muted-foreground">
-          <ShieldCheckIcon aria-hidden className="size-3.5 shrink-0" />
-          {gt`Credentials are verified live and stored only in the secret store.`}
-        </p>
       </div>
     );
   }
@@ -310,6 +204,25 @@ export function BotConnectorsPanel(props: {
           setPage({ kind: "list" });
         }}
         onAskBot={askBot}
+      />
+    );
+  }
+
+  if (page.kind === "discovered") {
+    const discovered = connectors.find((connector) => connector.id === page.id);
+    if (discovered === undefined) {
+      return (
+        <div className="flex flex-col gap-3">
+          <BackButton onClick={() => setPage({ kind: "list" })} />
+          <p className="text-sm text-muted-foreground">{gt`This connector was removed.`}</p>
+        </div>
+      );
+    }
+    return (
+      <DiscoveredConnectorView
+        connector={discovered}
+        botName={props.botName}
+        onBack={() => setPage({ kind: "list" })}
       />
     );
   }
@@ -375,12 +288,16 @@ function GmailSetupView(props: {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2.5">
-        <ConnectorIcon id="email" kind="builtin" />
+        <ConnectorIcon
+          category={props.connector === undefined ? "email" : connectorCategory(props.connector)}
+        />
         <div>
-          <h2 className="text-sm font-semibold">{gt`Gmail`}</h2>
-          <p className="text-xs text-muted-foreground">
-            {gt`Google OAuth with automatic loopback port`}
-          </p>
+          <h2 className="text-sm font-semibold">
+            {props.connector?.connected
+              ? gt`Gmail for ${{ name: props.botName }}`
+              : gt`Connect Gmail for ${{ name: props.botName }}`}
+          </h2>
+          <p className="text-xs text-muted-foreground">{gt`Uses your Gmail connection`}</p>
         </div>
       </div>
 
@@ -396,13 +313,7 @@ function GmailSetupView(props: {
         onUpdated={props.onUpdated}
       />
 
-      <div className="rounded-xl border border-border/60 bg-muted/30 p-3 text-xs">
-        <p className="font-medium text-foreground">{gt`Bot capabilities`}</p>
-        <ul className="mt-1.5 flex flex-col gap-1 text-muted-foreground">
-          <li>• {gt`Read, list, and search your inbox (email_list, email_search, email_read)`}</li>
-          <li>• {gt`Draft emails (email_send): human click on Send email always required`}</li>
-        </ul>
-      </div>
+      <ConnectorScope connector={props.connector} botName={props.botName} />
 
       <p className="text-xs text-muted-foreground">
         {gt`Uses a Google Desktop OAuth client (bot-gmail-oauth-client-id and bot-gmail-oauth-client-secret in the secret store) with an automatic free 127.0.0.1 callback port.`}
@@ -543,10 +454,16 @@ function CredentialConnectorSetupView(props: {
     <div className="flex flex-col gap-3.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <ConnectorIcon id={props.id} kind="builtin" />
+          <ConnectorIcon
+            category={props.connector === undefined ? "custom" : connectorCategory(props.connector)}
+          />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold">{meta.name}</h2>
+              <h2 className="text-sm font-semibold">
+                {connected
+                  ? gt`${{ name: meta.name }} for ${{ bot: props.botName }}`
+                  : gt`Connect ${{ name: meta.name }} for ${{ bot: props.botName }}`}
+              </h2>
               {connected ? (
                 <span
                   className="inline-flex items-center gap-1 rounded-full bg-success/12 px-2 py-0.5 text-2xs font-medium text-success-foreground"
@@ -565,8 +482,11 @@ function CredentialConnectorSetupView(props: {
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              {connected && account ? account : meta.summary}
+              {gt`Uses your ${{ name: meta.name }} connection`}
             </p>
+            {connected && account ? (
+              <p className="text-xs text-muted-foreground">{account}</p>
+            ) : null}
           </div>
         </div>
         {connected ? (
@@ -769,14 +689,7 @@ function CredentialConnectorSetupView(props: {
         </Button>
       </form>
 
-      <div className="rounded-xl border border-border/60 bg-muted/30 p-3 text-xs">
-        <p className="font-medium text-foreground">{gt`Bot tools unlocked`}</p>
-        <ul className="mt-1.5 flex flex-col gap-1 text-muted-foreground">
-          {meta.tools.map((tool) => (
-            <li key={tool}>• {tool}</li>
-          ))}
-        </ul>
-      </div>
+      <ConnectorScope connector={props.connector} botName={props.botName} />
 
       <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
         <p className="font-medium text-foreground">{gt`How to get credentials`}</p>
@@ -858,7 +771,7 @@ function CustomConnectorForm(props: {
     <div className="flex flex-col gap-3" data-custom-connector-form>
       <BackButton onClick={props.onBack} />
       <div className="flex items-center gap-2.5">
-        <ConnectorIcon id="custom" kind="custom" />
+        <ConnectorIcon category="custom" />
         <div>
           <h2 className="text-sm font-semibold">{gt`Add custom connector`}</h2>
           <p className="text-xs text-muted-foreground">
@@ -1044,7 +957,7 @@ function CustomConnectorDetail(props: {
       <BackButton onClick={props.onBack} />
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <ConnectorIcon id={props.connector.id} kind="custom" />
+          <ConnectorIcon category={connectorCategory(props.connector)} />
           <div>
             <h2 className="text-sm font-semibold">{props.connector.name}</h2>
             <p className="text-xs text-muted-foreground">
@@ -1115,44 +1028,99 @@ function CustomConnectorDetail(props: {
   );
 }
 
-function ConnectorIcon(props: { readonly id: string; readonly kind: "builtin" | "custom" }) {
-  if (props.id === "email") {
+function ConnectorScope(props: {
+  readonly connector: BotConnector | undefined;
+  readonly botName: string;
+}) {
+  const gt = useGT();
+  const actions = props.connector === undefined ? [] : connectorActionsFor(props.connector);
+  return (
+    <div className="rounded-xl border border-border/60 bg-muted/30 p-3 text-xs">
+      <p className="font-medium text-foreground">{gt`Tools for ${{ name: props.botName }}`}</p>
+      {actions.length === 0 ? (
+        <p className="mt-1.5 text-muted-foreground">{gt`No tools are listed for this connector.`}</p>
+      ) : (
+        <ul className="mt-1.5 flex flex-col gap-1 text-muted-foreground">
+          {actions.map((action) => (
+            <li key={action.id} data-connector-action={action.id}>
+              <span>{action.title}</span> <span className="text-foreground/70">{action.id}</span>
+              {action.approval ? <span>{gt` · Asks you first`}</span> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function DiscoveredConnectorView(props: {
+  readonly connector: BotConnector;
+  readonly botName: string;
+  readonly onBack: () => void;
+}) {
+  const gt = useGT();
+  const connected = props.connector.connected;
+  const scopes = props.connector.scopes ?? [];
+  return (
+    <div className="flex flex-col gap-3.5" data-bot-connector-setup={props.connector.id}>
+      <BackButton onClick={props.onBack} />
+      <div className="flex items-center gap-2.5">
+        <ConnectorIcon category={connectorCategory(props.connector)} />
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold">
+            {connected
+              ? gt`${{ name: props.connector.name }} for ${{ bot: props.botName }}`
+              : gt`Connect ${{ name: props.connector.name }} for ${{ bot: props.botName }}`}
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            {gt`Uses your ${{ name: props.connector.name }} connection`}
+          </p>
+          {connected && props.connector.account ? (
+            <p className="text-xs text-muted-foreground">{props.connector.account}</p>
+          ) : null}
+        </div>
+      </div>
+      {scopes.length > 0 ? (
+        <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {scopes.map((scope) => (
+            <li key={scope}>{scope}</li>
+          ))}
+        </ul>
+      ) : null}
+      <ConnectorScope connector={props.connector} botName={props.botName} />
+      <p className="text-xs text-muted-foreground">
+        {gt`This connector came from the server catalog. This screen does not ask for a credential and does not connect it.`}
+      </p>
+    </div>
+  );
+}
+
+function ConnectorIcon(props: { readonly category: string }) {
+  const className =
+    "flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60 shadow-2xs";
+  if (props.category === "email") {
     return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-error-surface text-error-foreground shadow-2xs">
+      <span className={cn(className, "bg-error-surface text-error-foreground")}>
         <MailIcon aria-hidden className="size-4" />
       </span>
     );
   }
-  if (props.id === "stripe") {
+  if (props.category === "finance") {
     return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-info/14 text-info-foreground shadow-2xs">
+      <span className={cn(className, "bg-info/14 text-info-foreground")}>
         <CreditCardIcon aria-hidden className="size-4" />
       </span>
     );
   }
-  if (props.id === "revenuecat") {
+  if (props.category === "infra") {
     return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-destructive/12 text-destructive-foreground shadow-2xs">
-        <TrendingUpIcon aria-hidden className="size-4" />
-      </span>
-    );
-  }
-  if (props.id === "tailscale") {
-    return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-foreground text-background shadow-2xs">
+      <span className={cn(className, "bg-foreground text-background")}>
         <NetworkIcon aria-hidden className="size-4" />
       </span>
     );
   }
-  if (props.id === "cloudflare") {
-    return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-warning-surface text-warning-foreground shadow-2xs">
-        <CloudIcon aria-hidden className="size-4" />
-      </span>
-    );
-  }
   return (
-    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted text-muted-foreground">
+    <span className={cn(className, "bg-muted text-muted-foreground shadow-none")}>
       <PlugIcon aria-hidden className="size-4" />
     </span>
   );
@@ -1164,7 +1132,6 @@ function connectorMeta(
 ): {
   readonly name: string;
   readonly summary: string;
-  readonly tools: readonly string[];
   readonly steps: readonly string[];
 } {
   switch (id) {
@@ -1172,12 +1139,6 @@ function connectorMeta(
       return {
         name: gt`Stripe`,
         summary: gt`Verified live against Stripe API.`,
-        tools: [
-          gt`stripe_balance: read available and pending balance`,
-          gt`stripe_customers: search and list customers`,
-          gt`stripe_charges: inspect recent payments`,
-          gt`stripe_refund: propose refund (human approval required)`,
-        ],
         steps: [
           gt`Open Stripe Dashboard → Developers → API keys.`,
           gt`Create a Restricted Key (rk_live_ or rk_test_) with Read access for Balance, Customers, and Charges.`,
@@ -1188,10 +1149,6 @@ function connectorMeta(
       return {
         name: gt`RevenueCat`,
         summary: gt`Verified live against RevenueCat v2 API.`,
-        tools: [
-          gt`revenuecat_overview: MRR, active subscriptions, and revenue metrics`,
-          gt`revenuecat_subscriber: inspect customer entitlements and status`,
-        ],
         steps: [
           gt`Open RevenueCat → Project settings → API keys → New secret API key.`,
           gt`Select API Version V2 and copy both the Secret Key and your Project ID.`,
@@ -1202,7 +1159,6 @@ function connectorMeta(
       return {
         name: gt`Tailscale`,
         summary: gt`Verified live against Tailscale API.`,
-        tools: [gt`tailscale_devices: list tailnet devices, IPs, OS, and online status`],
         steps: [
           gt`Open Tailscale Admin Console → Settings → Trust credentials (OAuth) or Keys (API token).`,
           gt`Grant devices:core:read scope and generate the credential.`,
@@ -1213,11 +1169,6 @@ function connectorMeta(
       return {
         name: gt`Cloudflare`,
         summary: gt`Verified live via Cloudflare /user/tokens/verify.`,
-        tools: [
-          gt`cloudflare_zones: list DNS zones and statuses`,
-          gt`cloudflare_dns_records: inspect DNS records in any zone`,
-          gt`cloudflare_workers: list Workers scripts (with Account ID)`,
-        ],
         steps: [
           gt`Open Cloudflare Dashboard → My Profile → API Tokens → Create Token.`,
           gt`Scope permissions to the zones and accounts this bot should inspect.`,

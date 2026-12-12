@@ -65,8 +65,6 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Menu } from "../../components/ui/Menu";
-import { ControlPill } from "../../components/ui/ControlPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { AppBar } from "../../components/ui/AppBar";
@@ -92,7 +90,6 @@ import {
   rememberModelOptions,
   withRememberedModelOptions,
 } from "../../state/use-model-option-memory";
-import { ChatGptSharingStatus } from "./ChatGptSharingStatus";
 import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironmentQuery } from "../../state/query";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -315,7 +312,6 @@ type ThreadSettingsSessionProps = {
   readonly prompt: string;
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
-  readonly allowsAccountPick?: boolean;
   readonly selectedAccountExplicit?: boolean;
   readonly onSelectModel: (option: ModelOption) => void;
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
@@ -334,7 +330,6 @@ export type ExistingThreadSettingsRouteParams = {
 
 type ThreadSettingsSessionValue = {
   readonly environmentId: EnvironmentId | null;
-  readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
   readonly favoriteKeys: ReadonlySet<string>;
   readonly favoritesLoaded: boolean;
@@ -361,7 +356,6 @@ type ThreadSettingsSessionValue = {
   readonly commitPendingModel: () => boolean;
   readonly isApplied: (option: ModelOption) => boolean;
   readonly isDisplayed: (option: ModelOption) => boolean;
-  readonly allowsAccountPick: boolean;
   readonly pressModel: (option: ModelOption) => void;
   readonly setFavoritesOnly: (favoritesOnly: boolean) => void;
   readonly setProviderFilter: (providerKey: string | null) => void;
@@ -697,14 +691,6 @@ function ThreadSettingsSessionProvider(
     if (isApplied(option) || option.key !== pendingModel?.key) {
       setStagedPrompt(null);
     }
-    if (option.explicitAccount) {
-      setStagedPrompt(null);
-      setPendingModel({
-        ...option,
-        selection: props.restoreSelection?.(option.selection) ?? option.selection,
-      });
-      return;
-    }
     const pressed = automaticRoutingModelOption(option);
     setPendingModel((current) =>
       pendingModelAfterPress({
@@ -728,7 +714,6 @@ function ThreadSettingsSessionProvider(
 
   const value = {
     environmentId,
-    providerInstanceId: props.providerInstanceId,
     providerGroups,
     manageHidden,
     setManageHidden,
@@ -755,7 +740,6 @@ function ThreadSettingsSessionProvider(
     isApplied,
     isDisplayed,
     pressModel,
-    allowsAccountPick: props.allowsAccountPick === true,
     setFavoritesOnly,
     setProviderFilter,
     setSearchQuery,
@@ -860,48 +844,13 @@ function ThreadSettingsModelListRow(props: {
   readonly isLast: boolean;
 }) {
   const session = useThreadSettingsSession();
-  const gt = useGT();
   const onPress = () => session.pressModel(props.option);
-  const accounts = props.option.accountOptions ?? [];
 
   return (
     <ModelRow
       isFirst={props.isFirst}
       isLast={props.isLast}
       onPress={onPress}
-      accountMenu={
-        session.allowsAccountPick && accounts.length > 1 ? (
-          <Menu
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={gt("{provider} account options", { provider: props.option.label })}
-            title={props.option.label}
-            actions={accounts.map((account) => ({
-              id: account.selection.instanceId,
-              title: account.accountLabel ?? account.selection.instanceId,
-              state:
-                account.selection.instanceId === session.displayedModelSelection?.instanceId &&
-                props.option.selection.model === session.displayedModelSelection.model
-                  ? "on"
-                  : "off",
-              attributes: { disabled: account.isUnavailable === true || account.isHidden === true },
-            }))}
-            onPressAction={({ nativeEvent }) => {
-              const choice = accounts.find(
-                (entry) => entry.selection.instanceId === nativeEvent.event,
-              );
-              if (choice && !choice.isUnavailable && !choice.isHidden) session.pressModel(choice);
-            }}
-          >
-            <ControlPill
-              icon="person.crop.circle"
-              accessibilityLabel={gt("{provider} account options", {
-                provider: props.option.label,
-              })}
-            />
-          </Menu>
-        ) : undefined
-      }
       isFavorite={session.favoriteKeys.has(props.option.key)}
       favoritesLoaded={session.favoritesLoaded}
       onToggleFavorite={() => session.toggleFavorite(props.option)}
@@ -1184,12 +1133,6 @@ function ThreadSettingsOptionsItem(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
-  const configs = useAtomValue(environmentServerConfigsAtom);
-  const selectedProvider = session.environmentId
-    ? (configs
-        .get(session.environmentId)
-        ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
-    : null;
   const fast = fastModeSwitchDescriptor(session.displayedDescriptors);
   const optionDescriptors = session.displayedDescriptors.filter(
     (descriptor) => descriptor !== fast,
@@ -1197,7 +1140,6 @@ function ThreadSettingsOptionsItem(props: {
 
   return (
     <View style={{ paddingBottom: insets.bottom + props.bottomInset + 12 }}>
-      <ChatGptSharingStatus provider={selectedProvider} />
       <Text className="px-5 pb-2 pt-2 text-sm font-t3-medium text-foreground-muted">
         <T>Options</T>
       </Text>
@@ -1744,7 +1686,7 @@ export function ExistingThreadSettingsRouteScreen({
     projection: structure?.projection,
   })
     ? undefined
-    : modelSelection.instanceId;
+    : (selectedThread.runtime?.providerInstanceId ?? selectedThread.modelSelection.instanceId);
   const modelOptions = buildModelOptions(
     serverConfig,
     modelSelection,
@@ -1757,7 +1699,6 @@ export function ExistingThreadSettingsRouteScreen({
 
   return (
     <ThreadSettingsPickerScreen
-      allowsAccountPick
       // A pick staged for a queued edit that has since ended must not land on the thread's draft.
       key={draftKey}
       selectedAccountExplicit={draftSettings.explicitAccount === true}
@@ -1774,15 +1715,12 @@ export function ExistingThreadSettingsRouteScreen({
       onSelectModel={(option) => {
         const selection = withStoredThreadModelOptions(
           option.selection,
-          selectedThread.modelSelection,
+          modelOptionForSelection([option], selectedThread.modelSelection)
+            ? { ...selectedThread.modelSelection, instanceId: option.selection.instanceId }
+            : selectedThread.modelSelection,
         );
         rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-        updateModelSelection(
-          selection,
-          option.accountOptions || option.explicitAccount
-            ? option.explicitAccount === true
-            : undefined,
-        );
+        updateModelSelection(selection, option.poolInstanceIds ? false : undefined);
       }}
       restoreSelection={withRememberedModelOptions}
       optionDescriptors={resolveProviderOptionDescriptors({
@@ -1790,8 +1728,12 @@ export function ExistingThreadSettingsRouteScreen({
         selections: modelSelection.options,
       })}
       onUpdateOptionSelections={(options) => {
-        rememberModelOptions(modelSelection.instanceId, modelSelection.model, options ?? []);
-        updateModelSelection({ ...modelSelection, options }, draftSettings.explicitAccount);
+        const selection = currentModelOption?.selection ?? modelSelection;
+        rememberModelOptions(selection.instanceId, selection.model, options ?? []);
+        updateModelSelection(
+          { ...selection, options },
+          currentModelOption?.poolInstanceIds ? false : undefined,
+        );
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
@@ -1811,7 +1753,6 @@ export function NewTaskThreadSettingsRouteScreen() {
 
   return (
     <ThreadSettingsPickerScreen
-      allowsAccountPick
       selectedAccountExplicit={flow.selectedAccountExplicit}
       environmentId={flow.selectedEnvironmentId}
       projectId={flow.selectedProject?.id ?? null}
@@ -1822,7 +1763,7 @@ export function NewTaskThreadSettingsRouteScreen() {
       prompt={flow.prompt}
       onPromptChange={flow.setPrompt}
       onSelectModel={(option) =>
-        flow.setSelectedModel(option.selection, option.explicitAccount === true)
+        flow.setSelectedModel(option.selection, false, option.selection.options)
       }
       restoreSelection={withRememberedModelOptions}
       optionDescriptors={optionDescriptors}

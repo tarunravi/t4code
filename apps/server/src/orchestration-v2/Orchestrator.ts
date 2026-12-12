@@ -18,6 +18,8 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadIssueKeysEqual } from "@t3tools/contracts";
 import {
+  isAccountFailover,
+  isPrePromptRefusal,
   limitedAccountOf,
   routeCommandModelAccount,
   type ModelAccountSwitch,
@@ -8135,11 +8137,62 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const limited = latestRootProviderFailure(source ?? null, projection.turnItems);
+      const automatic = isAccountFailover(command);
+      // The command projection omits tool output and assistant messages. Recheck the
+      // failed attempt under the thread lock before trusting a pre-prompt refusal.
+      const activity =
+        automatic && source?.activeAttemptId != null
+          ? yield* loadProjectionForCommand(
+              command,
+              ["messages", "providerTurns", "turnItems", "subagents"],
+              {
+                messageRunIds: [source.id],
+                messageRoles: ["assistant"],
+                providerTurnAttemptId: source.activeAttemptId,
+                turnItemRunIds: [source.id],
+                subagentRunIds: [source.id],
+              },
+            )
+          : undefined;
+      const refused =
+        activity !== undefined &&
+        source?.status === "failed" &&
+        limited?.class === "provider_error" &&
+        isPrePromptRefusal(limited.code) &&
+        source.explicitAccount !== true &&
+        source.manualContinuationOfRunId === undefined &&
+        source.restartContinuationOfRunId === undefined &&
+        source.usageLimitContinuationOfRunId === undefined &&
+        source.activeAttemptId !== null &&
+        projection.thread.settledOverride !== "settled" &&
+        modelSelectionsEqual(source.modelSelection, projection.thread.modelSelection) &&
+        command.modelSelection !== undefined &&
+        command.modelSelection.instanceId !== source.providerInstanceId &&
+        modelSelectionsEqual(source.modelSelection, {
+          ...command.modelSelection,
+          instanceId: source.providerInstanceId,
+        }) &&
+        projection.attempts.some(
+          (attempt) =>
+            attempt.id === source.activeAttemptId &&
+            attempt.attemptOrdinal === 1 &&
+            attempt.providerTurnId === null,
+        ) &&
+        activity.providerTurns.length === 0 &&
+        activity.messages.length === 0 &&
+        activity.subagents.length === 0 &&
+        !activity.turnItems.some(
+          (item) =>
+            item.type !== "user_message" && item.type !== "error" && item.type !== "system_notice",
+        ) &&
+        !(yield* stopReachedRun(command, command.threadId, source.id));
       if (
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
-        (source.status !== "interrupted" &&
-          !(source.status === "failed" && limited?.class === "usage_limit")) ||
+        (automatic
+          ? !refused
+          : source.status !== "interrupted" &&
+            !(source.status === "failed" && limited?.class === "usage_limit")) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
@@ -9365,7 +9418,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-    const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+    // A refused prompt is delivered as the new turn's input, never also as history.
+    const retrySource = isAccountFailover(command) ? command.manualContinuationOfRunId : undefined;
+    const latestHandoffRun = projection.runs.findLast(
+      (run) => run.id !== retrySource && isHandoffSourceRun(run),
+    );
     const legacyImportItems =
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
@@ -9394,6 +9451,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : null;
     const canResumeAcrossInstances =
       !freshContext &&
+      retrySource === undefined &&
       isProviderSwitch &&
       activeProviderThread.nativeThreadRef !== null &&
       providerSwitchPlan?.transition.type === "restart_and_resume";
@@ -10135,6 +10193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : projection.runs.filter(
             (run) =>
               isHandoffSourceRun(run) &&
+              run.id !== retrySource &&
               run.ordinal >= contextBoundary &&
               run.ordinal >
                 (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
@@ -10388,6 +10447,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ordinal,
       providerInstanceId: modelSelection.instanceId,
       modelSelection,
+      ...(command.explicitAccount !== undefined
+        ? { explicitAccount: command.explicitAccount }
+        : {}),
       providerThreadId: providerThread.id,
       userMessageId: command.messageId,
       rootNodeId,
@@ -18780,6 +18842,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const lastPlacement = new Map<string, ProviderInstanceId>();
   const routeModelAccount = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     return yield* routeCommandModelAccount(
@@ -18787,6 +18850,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command,
       {
         nowMs,
+        lastPlacement,
         // A thread that cannot be read routes machine-wide; the dispatch then reports the failure.
         thread: (threadId) =>
           projectionStore.getThreadShell(threadId).pipe(
@@ -18880,55 +18944,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (requestedCommand: DispatchCommand) {
-    const routing: { switched: ModelAccountSwitch | null; reserved: boolean } = {
-      switched: null,
-      reserved: false,
-    };
-    const routeAccount = (command: DispatchCommand) =>
-      routeModelAccount(command).pipe(
-        Effect.map((routed) => {
-          routing.switched = routed.switched;
-          return routed.command;
-        }),
-      );
-    // Routing reads the thread's binding, so it runs under the thread's lock: two turns racing on
-    // one thread cannot each pick an account from the same stale binding. A new thread's
-    // placement also holds the pool's lock until it reserves, so threads started together spread.
-    const route = (command: DispatchCommand) => {
+    const routing: { switched: ModelAccountSwitch | null } = { switched: null };
+    const routeAndDispatch = Effect.fnUntraced(function* (command: DispatchCommand) {
       if (!("modelSelection" in command) || command.modelSelection === undefined) {
-        return Effect.succeed(command);
+        return yield* dispatchWithReceiptEffect(command);
       }
+      if (command.type === "thread.create") {
+        const receipt = yield* commandReceipts
+          .getByCommandId(command.commandId)
+          .pipe(mapDispatchError(command));
+        if (Option.isSome(receipt)) return yield* replayCommandReceipt(command, receipt.value);
+      }
+      const routed = yield* routeModelAccount(command);
+      routing.switched = routed.switched;
+      const result = yield* dispatchWithReceiptEffect(routed.command);
       if (
-        Option.isNone(modelAccountPool) ||
-        (command.type !== "thread.create" && command.type !== "delegated_task.request")
-      ) {
-        return routeAccount(command);
-      }
-      const pool = modelAccountPool.value;
-      return pool.withPlacement(
-        routeAccount(command).pipe(
-          Effect.tap((routed) =>
-            "modelSelection" in routed && routed.modelSelection !== undefined
-              ? recordPlacement(pool, requestedCommand.commandId, routed.modelSelection).pipe(
-                  Effect.map((reserved) => {
-                    routing.reserved = reserved;
-                  }),
-                )
-              : Effect.void,
-          ),
-        ),
-      );
-    };
-    const result = yield* dispatchRoutedWithReceipt(requestedCommand, route).pipe(
-      // A replayed or refused command created no thread, so its placement no longer counts.
-      Effect.onExit((exit) =>
-        routing.reserved &&
+        result.replayed !== true &&
         Option.isSome(modelAccountPool) &&
-        (Exit.isFailure(exit) || exit.value.replayed === true)
-          ? modelAccountPool.value.release(requestedCommand.commandId)
-          : Effect.void,
-      ),
-    );
+        (routed.command.type === "thread.create" ||
+          routed.command.type === "delegated_task.request")
+      ) {
+        const { modelSelection } = routed.command;
+        if (routed.placementKey !== undefined) {
+          lastPlacement.set(routed.placementKey, modelSelection.instanceId);
+        }
+        yield* recordPlacement(modelAccountPool.value, command.commandId, modelSelection);
+      }
+      return result;
+    });
+    const result = yield* dispatchRoutedWithReceipt(requestedCommand, routeAndDispatch);
     const { switched } = routing;
     if (switched !== null && result.replayed !== true) {
       yield* recordModelAccountSwitch(switched, requestedCommand.commandId).pipe(
@@ -18945,7 +18989,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const dispatchRoutedWithReceipt = Effect.fnUntraced(function* (
     command: DispatchCommand,
-    route: (command: DispatchCommand) => Effect.Effect<DispatchCommand, OrchestratorDispatchError>,
+    routeAndDispatch: typeof dispatchCommandWithReceipt,
   ) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
@@ -18962,10 +19006,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* ensureLaunchWorktree(command);
     }
-    // Routing keeps the thread id, so the lock it runs under is the routed command's lock too.
+    // Advance the pool only after the create commits. A rejected command or a replay
+    // cannot consume the next slot, even when several different threads launch at once.
+    const placement = command.type === "thread.create" || command.type === "delegated_task.request";
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      route(command).pipe(Effect.flatMap((routed) => dispatchWithReceiptEffect(routed))),
+      placement && Option.isSome(modelAccountPool)
+        ? modelAccountPool.value.withPlacement(routeAndDispatch(command))
+        : routeAndDispatch(command),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.

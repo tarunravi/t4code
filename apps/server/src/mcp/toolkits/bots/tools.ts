@@ -195,7 +195,7 @@ const BotCreateTool = Tool.make("t3_bot_create", {
     connectors: Schema.optional(
       Schema.Array(Schema.Literals(BUILTIN_CONNECTOR_IDS)).annotate({
         description:
-          "Built-in connectors to enable: email, stripe, revenuecat, tailscale, cloudflare. Omit to skip them.",
+          "Accepted for older clients. Naming email, stripe, revenuecat, tailscale, or cloudflare does not connect or enable them. Omit this. A built-in connects only after its own credential setup.",
       }),
     ),
   }),

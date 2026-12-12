@@ -5,15 +5,26 @@ import {
   makeEnvironmentHttpApiGroupClient,
   makeEnvironmentHttpApiUrlBuilder,
 } from "@t3tools/client-runtime/rpc";
-import { effectiveBotModel } from "@t3tools/client-runtime/state/models";
+import { effectiveBotModel, presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
-import { BotId, EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  BotId,
+  EnvironmentId,
+  MessageId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as DateTime from "effect/DateTime";
+import { Atom, AtomRegistry } from "effect/reactivity";
 
 import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
+import { botListRowsAtom } from "./botListOrder";
 import {
   belongsOnBotChat,
   botChatAccent,
@@ -147,46 +158,130 @@ describe("bot thread presentation", () => {
     expect(botRowTimestamp(undefined)).toBeNull();
   });
 
-  it("marks a row that waits on the user ahead of one with an unread reply", () => {
-    const shell = (overrides: Partial<Parameters<typeof botRowIndicator>[0] & object>) => ({
-      hasPendingApprovals: false,
-      hasPendingUserInput: false,
-      latestRun: null,
-      lastVisitedAt: "2026-12-02T17:00:00.000Z",
-      ...overrides,
+  it("orders the open roster by replies across machines, including additional chats", () => {
+    const local = EnvironmentId.make("local");
+    const remote = EnvironmentId.make("remote");
+    const localKai = { ...kai, environmentId: local };
+    const localLumi = { ...lumi, environmentId: local };
+    const remoteKai = { ...kai, environmentId: remote };
+    const remoteLumi = { ...lumi, environmentId: remote };
+    const alias = { ...remoteKai, threadId: ThreadId.make("bot-thread:kai:1") };
+    const at = (n: number) => DateTime.makeUnsafe(n * 1000);
+    const shell = (bot: typeof localKai, fields: Partial<OrchestrationV2ThreadShell>) =>
+      presentThreadShell(
+        bot.environmentId,
+        makeRawThreadShell({ id: bot.threadId, managedByBotId: bot.id, ...fields }),
+      );
+    const request = {
+      id: MessageId.make("request"),
+      role: "user" as const,
+      text: "Please check",
+      updatedAt: at(8),
+    };
+    const waiting = {
+      latestVisibleMessage: request,
+      latestRunCompletedAt: at(9),
+      latestBotReplyAt: at(1),
+    };
+    const initial = [
+      shell(localKai, waiting),
+      shell(localLumi, { latestBotReplyAt: at(2) }),
+      shell(remoteKai, { latestBotReplyAt: at(1) }),
+      shell(remoteLumi, { latestBotReplyAt: null, latestVisibleMessage: request }),
+      shell(alias, { latestBotReplyAt: null }),
+    ];
+    const shells = new Map(
+      initial.map((item) => [scopedThreadKey(item.environmentId, item.id), Atom.make(item)]),
+    );
+    const rows = (connectionState: string) =>
+      botListRowsAtom(
+        [remoteLumi, remoteKai, localKai, localLumi],
+        new Map([local, remote].map((id) => [id, { connectionState }])),
+        {
+          quietThreadShellsAtom: Atom.make(initial),
+          threadShellAtom: ({ environmentId, threadId }) =>
+            shells.get(scopedThreadKey(environmentId, threadId))!,
+        },
+      );
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    const update = (bot: typeof localKai, fields: Partial<OrchestrationV2ThreadShell>) =>
+      registry.set(
+        shells.get(scopedThreadKey(bot.environmentId, bot.threadId))!,
+        shell(bot, fields),
+      );
+    const open = rows("connected");
+    using _mounted = { [Symbol.dispose]: registry.mount(open) };
+    const order = (list = open) => registry.get(list).map((row) => row.bot);
+    expect(order()).toEqual([localLumi, localKai, remoteKai, remoteLumi]);
+    expect(registry.get(open)[1]?.activity.preview).toBe(request.text);
+
+    update(alias, { latestBotReplyAt: at(3) });
+    expect(order()).toEqual([remoteKai, localLumi, localKai, remoteLumi]);
+    update(localKai, { ...waiting, status: "running", latestRunStartedAt: at(10) });
+    expect(order()).toEqual([remoteKai, localLumi, localKai, remoteLumi]);
+    update(localKai, { latestBotReplyAt: at(11) });
+    expect(order()).toEqual([localKai, remoteKai, localLumi, remoteLumi]);
+    update(localKai, {
+      latestVisibleMessage: { ...request, updatedAt: at(12) },
+      latestBotReplyAt: at(11),
     });
-    const finished = {
-      runId: "run-1",
-      status: "completed",
-      completedAt: "2026-12-02T17:30:00.000Z",
-    } as unknown as NonNullable<Parameters<typeof botRowIndicator>[0]>["latestRun"];
+    expect(order(rows("reconnecting"))).toEqual([localKai, remoteKai, localLumi, remoteLumi]);
+    expect(order(rows("connected"))).toEqual([localKai, remoteKai, localLumi, remoteLumi]);
+
+    update(remoteLumi, { pinnedAt: at(1) });
+    expect(order()).toEqual([remoteLumi, localKai, remoteKai, localLumi]);
+    update(remoteLumi, { latestBotReplyAt: null });
+    update(alias, { latestBotReplyAt: null });
+    expect(order()).toEqual([localKai, localLumi, remoteKai, remoteLumi]);
+
+    const reply = { ...request, role: "assistant" as const, text: "Ready", updatedAt: at(13) };
+    update(localLumi, { latestVisibleMessage: reply });
+    expect(order()).toEqual([localLumi, localKai, remoteKai, remoteLumi]);
+    update(localLumi, { latestVisibleMessage: { ...request, updatedAt: at(14) } });
+    expect(order()).toEqual([localLumi, localKai, remoteKai, remoteLumi]);
+    update(remoteLumi, {
+      latestVisibleMessage: { ...reply, text: "  " },
+      latestRunCompletedAt: at(15),
+    });
+    expect(order()).toEqual([localLumi, localKai, remoteKai, remoteLumi]);
+    update(localLumi, { latestVisibleMessage: reply, latestBotReplyAt: null });
+    expect(order()).toEqual([localKai, remoteKai, localLumi, remoteLumi]);
+  });
+
+  it("marks a row that waits on the user ahead of one with an unread reply", () => {
+    const idle = makeThreadShellFixture({ pendingBackgroundTasks: [] });
+    const unread = makeThreadShellFixture({
+      lastVisitedAt: "2026-12-02T17:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-1"),
+        status: "completed",
+        requestedAt: "2026-12-02T17:15:00.000Z",
+        startedAt: "2026-12-02T17:15:00.000Z",
+        completedAt: "2026-12-02T17:30:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const read = { ...unread, lastVisitedAt: "2026-12-02T18:00:00.000Z" };
+
     expect(botRowIndicator(undefined)).toBeNull();
-    expect(botRowIndicator(shell({}))).toBeNull();
-    expect(botRowIndicator(shell({ latestRun: finished }))).toBe("unread");
+    expect(botRowIndicator(idle)).toBeNull();
+    expect(botRowIndicator(unread)).toBe("unread");
+    expect(botRowIndicator(read)).toBeNull();
+    expect(botRowIndicator({ ...unread, hasPendingUserInput: true })).toBe("attention");
+    expect(botRowIndicator({ ...idle, hasPendingApprovals: true })).toBe("attention");
+    expect(botRowIndicator({ ...idle, pendingSubagentRequest: "user_input" })).toBe("attention");
     expect(
-      botRowIndicator(shell({ latestRun: finished, lastVisitedAt: "2026-12-02T18:00:00.000Z" })),
-    ).toBeNull();
-    expect(botRowIndicator(shell({ latestRun: finished, hasPendingUserInput: true }))).toBe(
+      botRowIndicator({
+        ...idle,
+        pendingBackgroundTasks: [
+          { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+        ],
+      }),
+    ).toBe("attention");
+    expect(botRowIndicator([unread, read, { ...idle, pendingSubagentRequest: "approval" }])).toBe(
       "attention",
     );
-    expect(botRowIndicator(shell({ hasPendingApprovals: true }))).toBe("attention");
-    expect(botRowIndicator(shell({ pendingSubagentRequest: "user_input" }))).toBe("attention");
-    expect(
-      botRowIndicator(
-        shell({
-          pendingBackgroundTasks: [
-            { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
-          ],
-        }),
-      ),
-    ).toBe("attention");
-    expect(
-      botRowIndicator([
-        shell({}),
-        shell({ latestRun: finished, lastVisitedAt: "2026-12-02T18:00:00.000Z" }),
-        shell({ pendingSubagentRequest: "approval" }),
-      ]),
-    ).toBe("attention");
   });
 
   it("colours a bot chat's user bubbles with the bot, except colours that would vanish", () => {

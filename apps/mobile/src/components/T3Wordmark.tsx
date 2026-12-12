@@ -4,11 +4,37 @@ import { withUniwind } from "uniwind";
 
 const ThemedPath = withUniwind(Path);
 
-export function T3Wordmark(props: {
+interface WordmarkProps {
   readonly height: number;
   readonly color?: ColorValue;
   readonly colorClassName?: string;
-}) {
+}
+
+const T4_MARK_PATH =
+  "M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509Z" +
+  "M92.4 37H105.6V70.6H111.6V81.4H105.6V93H92.4V81.4H65.4V71.6L92.4 37Z" +
+  "M92.4 53.6L78.7 70.6H92.4V53.6Z";
+
+export function T4Wordmark(props: WordmarkProps) {
+  return (
+    <Svg
+      accessibilityLabel="T4"
+      height={props.height}
+      width={props.height * (96.0691 / 56)}
+      viewBox="15.5309 37 96.0691 56"
+    >
+      <ThemedPath
+        d={T4_MARK_PATH}
+        color={props.color}
+        colorClassName={props.colorClassName}
+        fill="currentColor"
+        fillRule="evenodd"
+      />
+    </Svg>
+  );
+}
+
+export function T3Wordmark(props: WordmarkProps) {
   const aspectRatio = 94.3941 / 56.96;
   return (
     <Svg

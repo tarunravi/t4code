@@ -149,6 +149,11 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
     const entry = providerStatuses.find((snapshot) => snapshot.instanceId === instanceId);
     const resolvedDriverKind = driverOfInstanceId(instanceId);
+    const matchesPick = (id: ProviderInstanceId) =>
+      id === instanceId ||
+      (options?.explicitAccount === false &&
+        resolvedDriverKind !== null &&
+        driverOfInstanceId(id) === resolvedDriverKind);
     if (
       !supportsProviderSwitchingViaHandoff &&
       lockedProvider !== null &&
@@ -185,7 +190,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         preserveUnavailableSelection: true,
         preserveHiddenSelection:
           threadHasStarted(activeThread) &&
-          activeThread.modelSelection.instanceId === instanceId &&
+          matchesPick(activeThread.modelSelection.instanceId) &&
           activeThread.modelSelection.model === model,
       },
     );
@@ -214,22 +219,22 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
+    // Reopening a cached member under its pool must keep the options the composer showed.
+    const optionsForPick = (selection: ModelSelection) =>
+      resolvedDriverKind !== null &&
+      matchesPick(selection.instanceId) &&
+      isSameModel(
+        { providers: providerStatuses, selectedProvider: resolvedDriverKind, settings },
+        selection,
+        { instanceId, model: resolvedModel },
+      )
+        ? selection.options
+        : undefined;
     const rememberedOptions =
       useComposerDraftStore.getState().stickyOptionsByModelByProvider[instanceId]?.[resolvedModel];
-    const threadSelection = activeThread.modelSelection;
-    // This pick replaces the stored options, so the thread's own model carries them over.
     const pickOptions =
-      rememberedOptions !== undefined && rememberedOptions.length > 0
-        ? rememberedOptions
-        : threadSelection.instanceId === instanceId &&
-            entry !== undefined &&
-            isSameModel(
-              { providers: providerStatuses, selectedProvider: entry.driver, settings },
-              threadSelection,
-              { instanceId, model: resolvedModel },
-            )
-          ? threadSelection.options
-          : undefined;
+      (options?.explicitAccount === false ? optionsForPick(shownSelection) : undefined) ??
+      (rememberedOptions?.length ? rememberedOptions : optionsForPick(activeThread.modelSelection));
     const nextModelSelection: ModelSelection =
       pickOptions !== undefined && pickOptions.length > 0
         ? { instanceId, model: resolvedModel, options: [...pickOptions] }

@@ -1,175 +1,170 @@
-import { presentConnectors, type BotConnector } from "@t3tools/bots/connectors";
-import type { ConnectorActionView } from "@t3tools/bots/connectorActions";
-import { EnvironmentId } from "@t3tools/contracts";
+import { loadBotClient } from "../../../test/botEnvironment";
+import { ENVIRONMENT_ID as ENV_ID, installFakeEnvironment } from "../../../test/fakeEnvironment";
+import {
+  GMAIL_OAUTH_SCOPES,
+  parseCustomConnectorConnectInput,
+  parseStripeConnectInput,
+  presentConnectors,
+  presentServerConnectors,
+  type BotConnector,
+} from "@t3tools/bots/connectors";
+import { parseEmailDraft, type ConnectorActionView } from "@t3tools/bots/connectorActions";
+import { parseBotHttpPath } from "@t3tools/bots/httpPath";
+import type { ReactNode } from "react";
+import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { render } from "../../../test/render";
-import { BotConnectorsPanel } from "./BotConnectorsPanel";
-import { EmailActionCards } from "./EmailActionCards";
+import { render as renderScreen } from "../../../test/render";
 import { takeBotSetupPrompt } from "./botSetupPrompt";
 
-const ENV_ID = EnvironmentId.make("env-test");
+await loadBotClient();
+const [
+  { BotConnectorsPanel },
+  { EmailActionCards },
+  { environmentSession, readPreparedConnection },
+] = await Promise.all([
+  import("./BotConnectorsPanel"),
+  import("./EmailActionCards"),
+  import("~/state/session"),
+]);
 
-const state = vi.hoisted(() => ({
-  connectors: [] as BotConnector[],
-  actions: [] as ConnectorActionView[],
-  sendClicks: 0,
-  updates: 0,
-}));
+async function render(children: ReactNode) {
+  await expect.poll(() => readPreparedConnection(ENV_ID)?.environmentId).toBe(ENV_ID);
+  return renderScreen(<AppAtomRegistryProvider>{children}</AppAtomRegistryProvider>);
+}
 
-vi.mock("~/state/environments", () => ({
-  usePrimaryEnvironmentId: () => ENV_ID,
-}));
+const callbackUrl = "http://127.0.0.1:54321/?state=s&code=4/test-code";
 
-vi.mock("~/state/session", () => ({
-  useEnvironmentScope: () => true,
-}));
-
-vi.mock("./botRegistry.ts", () => ({
-  loadBotConnectors: vi.fn(async () => state.connectors),
-  startBotEmailConnect: vi.fn(async () => ({
-    ok: true as const,
-    connected: false as const,
-    authorizationUrl:
-      "https://accounts.google.com/o/oauth2/v2/auth?client_id=cid&redirect_uri=http%3A%2F%2F127.0.0.1&response_type=code&state=s".padEnd(
-        160,
-        "a",
-      ),
-    loopbackMode: "desktop" as const,
-  })),
-  finishBotEmailConnect: vi.fn(async () => {
-    state.connectors = [
-      ...presentConnectors([], {
-        email: {
-          connected: true,
-          account: "ada@example.com",
-          scopes: [
-            "https://www.googleapis.com/auth/gmail.readonly",
-            "https://www.googleapis.com/auth/gmail.send",
-          ],
-        },
-      }),
-    ];
-    return {
-      ok: true as const,
-      connected: true as const,
-      email: "ada@example.com",
-      scopes: [
-        "https://www.googleapis.com/auth/gmail.readonly",
-        "https://www.googleapis.com/auth/gmail.send",
-      ],
-    };
-  }),
-  connectBotConnector: vi.fn(
-    async (_handle: string, connectorId: string, payload: Record<string, unknown>) => {
-      if (connectorId === "stripe") {
-        if (payload.apiKey !== "rk_test_good123456") {
-          return {
-            ok: false as const,
-            error: "Stripe rejected that API key. Stripe stays disconnected.",
-          };
+// Exercise the real session scope, registry, URL builder and command transport.
+// Everything below the HTTP boundary belongs to this one test.
+function installConnectorEnvironment() {
+  using stack = new DisposableStack();
+  stack.use(installFakeEnvironment([]));
+  stack.defer(appAtomRegistry.mount(environmentSession.preparedConnectionValueAtom(ENV_ID)));
+  const state: {
+    connectors: readonly BotConnector[];
+    actions: ConnectorActionView[];
+    sendClicks: number;
+    updates: number;
+  } = { connectors: presentConnectors([]), actions: [], sendClicks: 0, updates: 0 };
+  const upstream = globalThis.fetch;
+  const reject = (error: string) => Response.json({ ok: false, error }, { status: 400 });
+  const scopes = [...GMAIL_OAUTH_SCOPES];
+  const email = "ada@example.com";
+  stack.use(
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      const route = parseBotHttpPath(url.pathname);
+      if (
+        url.origin !== location.origin ||
+        !route ||
+        !("handle" in route) ||
+        route.handle !== "wren"
+      ) {
+        return upstream(input, init);
+      }
+      if (request.method === "GET" && route.kind === "connectors") {
+        return Response.json({ connectors: state.connectors });
+      }
+      if (request.method === "GET" && route.kind === "actions") {
+        return Response.json({ actions: state.actions });
+      }
+      if (request.method !== "POST") return reject("Unexpected request method");
+      switch (route.kind) {
+        case "email-connect": {
+          const body: unknown = await request.json();
+          if (typeof body !== "object" || !body) return reject("Expected an email request");
+          if (!("callbackUrl" in body))
+            return Response.json({
+              ok: true,
+              connected: false,
+              authorizationUrl:
+                "https://accounts.google.com/o/oauth2/v2/auth?client_id=cid&redirect_uri=http%3A%2F%2F127.0.0.1&response_type=code&state=s".padEnd(
+                  160,
+                  "a",
+                ),
+              loopbackMode: "desktop",
+            });
+          if (body.callbackUrl !== callbackUrl) return reject("Unexpected callback URL");
+          state.connectors = presentConnectors([], {
+            email: { connected: true, account: email, scopes },
+          });
+          return Response.json({ ok: true, connected: true, email, scopes });
         }
-        state.connectors = [
-          ...presentConnectors(state.connectors, {
-            stripe: { connected: true, account: "Acme Labs" },
-          }),
-        ];
-        return { ok: true as const, account: "Acme Labs", connectors: state.connectors };
+        case "connector-connect": {
+          const payload: unknown = await request.json();
+          if (route.connectorId === "stripe") {
+            const key = parseStripeConnectInput(payload);
+            if (!key.ok || key.value.apiKey !== "rk_test_good123456") {
+              return reject("Stripe rejected that API key. Stripe stays disconnected.");
+            }
+            state.connectors = presentConnectors(state.connectors, {
+              stripe: { connected: true, account: "Acme Labs" },
+            });
+            return Response.json({ ok: true, account: "Acme Labs", connectors: state.connectors });
+          }
+          if (route.connectorId !== "custom") return reject("Unexpected connector");
+          const parsed = parseCustomConnectorConnectInput(payload);
+          if (!parsed.ok) return reject(parsed.error);
+          const { secretValue, ...fields } = parsed.value;
+          state.connectors = [
+            ...state.connectors,
+            {
+              ...fields,
+              id: "linear-mcp",
+              kind: "custom",
+              connected: true,
+              hasSecret: Boolean(secretValue),
+            },
+          ];
+          return Response.json({ ok: true, account: null, connectors: state.connectors });
+        }
+        case "connector-disconnect":
+          state.connectors = state.connectors
+            .filter((c) => !(c.kind === "custom" && c.id === route.connectorId))
+            .map((c) =>
+              c.id === route.connectorId
+                ? { ...c, connected: false, account: null, scopes: [] }
+                : c,
+            );
+          return Response.json({ ok: true, connectors: state.connectors });
+        case "action-update": {
+          const parsed = parseEmailDraft(await request.json());
+          if (!parsed.ok) return reject(parsed.error);
+          state.updates += 1;
+          state.actions = state.actions.map((action) =>
+            action.id === route.actionId
+              ? { ...action, ...parsed.draft, reply: action.reply }
+              : action,
+          );
+          return Response.json({ action: state.actions.find((a) => a.id === route.actionId) });
+        }
+        case "action-send":
+          state.sendClicks += 1;
+          state.actions = state.actions.map((a) =>
+            a.id === route.actionId
+              ? { ...a, status: "sent", from: email, sentAt: "2026-12-08T19:30:00Z" }
+              : a,
+          );
+          return Response.json({ action: state.actions.find((a) => a.id === route.actionId) });
+        case "action-decline":
+          state.actions = state.actions.filter((a) => a.id !== route.actionId);
+          return Response.json(null);
+        default:
+          return reject("Unexpected bot operation");
       }
-      if (connectorId === "custom") {
-        const custom: BotConnector = {
-          id: "linear-mcp",
-          name: String(payload.name),
-          description: String(payload.description ?? ""),
-          kind: "custom",
-          connected: true,
-          transport: (payload.transport as BotConnector["transport"]) ?? "mcp-http",
-          endpointUrl: String(payload.endpointUrl ?? ""),
-          headerName: String(payload.headerName ?? "Authorization"),
-          hasSecret: Boolean(payload.secretValue),
-        };
-        state.connectors = [...state.connectors, custom];
-        return { ok: true as const, account: null, connectors: state.connectors };
-      }
-      return { ok: false as const, error: "Unexpected connector" };
-    },
-  ),
-  disconnectBotConnector: vi.fn(async (_handle: string, connectorId: string) => {
-    state.connectors = state.connectors
-      .filter((c) => !(c.kind === "custom" && c.id === connectorId))
-      .map((c) =>
-        c.id === connectorId ? { ...c, connected: false, account: null, scopes: [] } : c,
-      );
-    return { ok: true as const, connectors: state.connectors };
-  }),
-  connectedBotHttp: vi.fn(
-    async (call: {
-      readonly endpoint: { readonly kind: string; readonly actionId?: string };
-      readonly body?: {
-        readonly to?: readonly string[];
-        readonly cc?: readonly string[];
-        readonly subject?: string;
-        readonly body?: string;
-      };
-    }) => {
-      if (call.endpoint.kind === "actions") {
-        return { ok: true, json: { actions: state.actions }, error: null };
-      }
-      if (call.endpoint.kind === "action-update") {
-        state.updates += 1;
-        state.actions = state.actions.map((action) =>
-          action.id === call.endpoint.actionId
-            ? {
-                ...action,
-                ...(call.body?.to === undefined ? {} : { to: [...call.body.to] }),
-                ...(call.body?.cc === undefined ? {} : { cc: [...call.body.cc] }),
-                ...(call.body?.subject === undefined ? {} : { subject: call.body.subject }),
-                ...(call.body?.body === undefined ? {} : { body: call.body.body }),
-              }
-            : action,
-        );
-        return {
-          ok: true,
-          json: { action: state.actions.find((action) => action.id === call.endpoint.actionId) },
-          error: null,
-        };
-      }
-      if (call.endpoint.kind === "action-send") {
-        state.sendClicks += 1;
-        state.actions = state.actions.map((a) =>
-          a.id === call.endpoint.actionId
-            ? {
-                ...a,
-                status: "sent",
-                from: "ada@example.com",
-                sentAt: "2026-12-08T19:30:00Z",
-              }
-            : a,
-        );
-        return { ok: true, json: { action: state.actions[0] }, error: null };
-      }
-      if (call.endpoint.kind === "action-decline") {
-        state.actions = state.actions.filter((a) => a.id !== call.endpoint.actionId);
-        return { ok: true, json: null, error: null };
-      }
-      return { ok: false, json: null, error: "not mocked" };
-    },
-  ),
-}));
-
-function resetTestState() {
-  state.connectors = [...presentConnectors([])];
-  state.actions = [];
-  state.sendClicks = 0;
-  state.updates = 0;
-  delete (window as unknown as Record<string, unknown>).desktopBridge;
+    }),
+  );
+  const cleanup = stack.move();
+  return { state, [Symbol.dispose]: () => cleanup.dispose() };
 }
 
 it("lists real connectors without Outlook or fake switches, verifies Stripe key, and drops bot setup prompt", async () => {
-  resetTestState();
+  using _fixture = installConnectorEnvironment();
   await using screen = await render(
     <div className="w-[340px] p-4">
       <BotConnectorsPanel
@@ -181,7 +176,6 @@ it("lists real connectors without Outlook or fake switches, verifies Stripe key,
     </div>,
   );
 
-  await expect.element(screen.getByText("0 connected")).toBeVisible();
   await expect.element(screen.getByText("Gmail")).toBeVisible();
   await expect.element(screen.getByText("Stripe")).toBeVisible();
   await expect.element(screen.getByText("RevenueCat")).toBeVisible();
@@ -219,13 +213,21 @@ it("lists real connectors without Outlook or fake switches, verifies Stripe key,
 });
 
 it("adds a custom connector with secret stored separately and supports Gmail OAuth connect", async () => {
-  resetTestState();
-  (window as unknown as Record<string, unknown>).desktopBridge = {
-    receiveProviderAuthCallback: vi.fn(
-      async () => "http://127.0.0.1:54321/?state=s&code=4/test-code",
-    ),
-    cancelProviderAuthCallback: vi.fn(async () => {}),
+  using _fixture = installConnectorEnvironment();
+  const originalBridge = Object.getOwnPropertyDescriptor(window, "desktopBridge");
+  using _bridge = {
+    [Symbol.dispose]() {
+      if (originalBridge) Object.defineProperty(window, "desktopBridge", originalBridge);
+      else Reflect.deleteProperty(window, "desktopBridge");
+    },
   };
+  Object.defineProperty(window, "desktopBridge", {
+    configurable: true,
+    value: {
+      receiveProviderAuthCallback: async () => callbackUrl,
+      cancelProviderAuthCallback: async () => {},
+    },
+  });
 
   await using screen = await render(
     <div className="w-[340px] p-4">
@@ -239,7 +241,7 @@ it("adds a custom connector with secret stored separately and supports Gmail OAu
   );
 
   // Add custom connector.
-  await screen.getByRole("button", { name: "Add connector" }).click();
+  await screen.getByRole("button", { name: "Add" }).click();
   await screen.getByPlaceholder("e.g. Linear MCP, Internal API").fill("Linear MCP");
   await screen.getByPlaceholder("https://api.example.com/mcp").fill("https://mcp.linear.app/sse");
   await screen.getByRole("button", { name: "Save connector" }).click();
@@ -253,8 +255,51 @@ it("adds a custom connector with secret stored separately and supports Gmail OAu
   await expect.element(screen.getByText("Send mail (approval required)")).toBeVisible();
 });
 
+it("shows a server connector the screen does not name, with only that connector's tools", async () => {
+  using fixture = installConnectorEnvironment();
+  const { state } = fixture;
+  const notes: BotConnector = {
+    id: "notes",
+    name: "Field Notes",
+    description: "Pages this bot can read.",
+    kind: "builtin",
+    connected: true,
+    account: "Field notebook",
+    category: "notes",
+    scopes: ["notes.read"],
+    actions: [{ id: "notes_read", title: "Read a note", approval: false }],
+  };
+  state.connectors = presentServerConnectors([...presentConnectors([]), notes]);
+
+  await using screen = await render(
+    <div className="w-[340px] p-4">
+      <BotConnectorsPanel
+        handle="wren"
+        botName="Wren"
+        threadId="thread-wren"
+        environmentId={ENV_ID}
+      />
+    </div>,
+  );
+
+  await expect.element(screen.getByText("Field Notes")).toBeVisible();
+  await expect.element(screen.getByText("Gmail")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Search connectors" }).query()).toBeNull();
+  expect(screen.getByText("Slack").query()).toBeNull();
+  await screen.getByText("Field Notes").click();
+  await expect.element(screen.getByText("Field Notes for Wren")).toBeVisible();
+  await expect.element(screen.getByText("Uses your Field Notes connection")).toBeVisible();
+  await expect.element(screen.getByText("Read a note")).toBeVisible();
+  await expect.element(screen.getByText("notes_read")).toBeVisible();
+  await expect.element(screen.getByText("notes.read")).toBeVisible();
+  expect(screen.getByText("email_send").query()).toBeNull();
+  expect(screen.getByText("stripe_refund").query()).toBeNull();
+  expect(screen.getByRole("textbox").query()).toBeNull();
+});
+
 it("renders pending email draft with Send email button and turns into Sent receipt after click", async () => {
-  resetTestState();
+  using fixture = installConnectorEnvironment();
+  const { state } = fixture;
   state.actions = [
     {
       id: "00000000-0000-4000-8000-000000000001",
@@ -300,7 +345,8 @@ it("renders pending email draft with Send email button and turns into Sent recei
 });
 
 it("edits a pending subject without sending", async () => {
-  resetTestState();
+  using fixture = installConnectorEnvironment();
+  const { state } = fixture;
   state.actions = [
     {
       id: "00000000-0000-4000-8000-000000000001",

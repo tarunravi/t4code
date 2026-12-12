@@ -1,23 +1,33 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  EventId,
   MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnItemId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as TestClock from "effect/testing/TestClock";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
-import { accountQuotaScope } from "@t3tools/shared/accountPooling";
-import { makeAccountReservations, ModelAccountPool } from "./ModelAccountPool.ts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { makeController } from "@t3tools/shared/Quiescence";
+import * as Calls from "./story/Calls.ts";
+import * as StubAdapter from "./story/StubAdapter.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import { modelAccountFailoverCommand } from "./ModelAccountFailoverWorker.ts";
+import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -26,7 +36,9 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 const antigravity = ProviderDriverKind.make("antigravity");
 const accountA = ProviderInstanceId.make("antigravity");
 const accountB = ProviderInstanceId.make("antigravity_work");
+const accountC = ProviderInstanceId.make("antigravity_side");
 const personalProject = ProjectId.make("project:model-accounts-personal");
+const restrictedProject = ProjectId.make("project:model-accounts-restricted");
 const adapter = (instanceId: ProviderInstanceId) =>
   ({
     instanceId,
@@ -36,29 +48,54 @@ const adapter = (instanceId: ProviderInstanceId) =>
     openSession: () => Effect.die("No provider process needed for selection routing"),
   }) as ProviderAdapter.ProviderAdapterV2["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
-const layerTest = Layer.mergeAll(
-  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "model-accounts" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter(accountA), adapter(accountB)]),
-    {
-      databaseLayer: layerDatabase,
-      runEffectWorker: false,
-      settings: {
+const layerWithAccounts = (
+  providers: Ref.Ref<ReadonlyArray<ServerProvider>>,
+  makeAdapter = adapter,
+) =>
+  Layer.mergeAll(
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "model-accounts" },
+      ProviderAdapterRegistry.layerFromAdapters([
+        makeAdapter(accountA),
+        makeAdapter(accountB),
+        makeAdapter(accountC),
+      ]),
+      {
+        databaseLayer: layerDatabase,
+        runEffectWorker: false,
         providerInstances: {
-          [accountA]: { driver: antigravity, enabled: true },
-          [accountB]: { driver: antigravity, enabled: true },
+          listInstances: Ref.get(providers).pipe(
+            Effect.map((accounts) =>
+              accounts.map(
+                (account) =>
+                  ({
+                    instanceId: account.instanceId,
+                    snapshot: { getSnapshot: Effect.succeed(account) },
+                  }) as ProviderInstance,
+              ),
+            ),
+          ),
         },
-        projectSettingsOverrides: {
-          [personalProject]: { providerInstances: { [accountB]: { enabled: false } } },
-        },
-        modelAccounts: {
-          [antigravity]: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+        settings: {
+          providerInstances: {
+            [accountA]: { driver: antigravity, enabled: true },
+            [accountB]: { driver: antigravity, enabled: true },
+            [accountC]: { driver: antigravity, enabled: true },
+          },
+          projectSettingsOverrides: {
+            [personalProject]: { providerInstances: { [accountB]: { enabled: false } } },
+            [restrictedProject]: { providerInstances: { [accountA]: { enabled: false } } },
+          },
+          modelAccounts: {
+            [antigravity]: { "gemini-4-neon": accountA, "gemini-4-hydrogen": accountB },
+          },
         },
       },
-    },
-  ),
-);
+    ),
+  );
+
+const layerTest = layerWithAccounts(Ref.makeUnsafe<ReadonlyArray<ServerProvider>>([]));
 
 it.effect("records each mapped Antigravity model on the account that runs it", () =>
   Effect.gen(function* () {
@@ -272,20 +309,6 @@ const snapshot = (instanceId: ProviderInstanceId, usedPercent: number): ServerPr
   },
 });
 
-const layerFakePool = (providers: Ref.Ref<ReadonlyArray<ServerProvider>>) =>
-  Layer.effect(
-    ModelAccountPool,
-    Effect.map(makeAccountReservations, (reservations) =>
-      ModelAccountPool.of({
-        providers: Ref.get(providers),
-        coolDown: () => Effect.void,
-        cooldowns: Effect.succeed(new Map()),
-        ...reservations,
-        refreshUsage: () => Effect.void,
-      }),
-    ),
-  );
-
 const createCommand = (threadId: ThreadId, commandId: string) =>
   ({
     type: "thread.create",
@@ -293,7 +316,12 @@ const createCommand = (threadId: ThreadId, commandId: string) =>
     threadId,
     projectId: ProjectId.make("project:model-accounts"),
     title: "Placement",
-    modelSelection: { instanceId: accountA, model: unpinned },
+    modelSelection: {
+      instanceId: accountA,
+      model: unpinned,
+      options: [{ id: "effort", value: "high" }],
+    },
+    explicitAccount: false,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,
@@ -309,51 +337,94 @@ it.effect("counts each created thread once, never a replay or a refused create",
   ]);
   return Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const pool = yield* ModelAccountPool;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadId = ThreadId.make("thread:model-accounts-replay");
-    const scopeOfA = accountQuotaScope(snapshot(accountA, 10))!;
-    yield* orchestrator.dispatch(createCommand(threadId, "create-replay"));
-    assert.equal((yield* pool.reservations).get(scopeOfA), 1);
-    const replay = yield* orchestrator.dispatch(createCommand(threadId, "create-replay"));
+    const create = createCommand(threadId, "create-replay");
+    yield* orchestrator.dispatch(create);
+    const replay = yield* orchestrator.dispatch(create);
     assert.isTrue(replay.replayed);
-    assert.equal((yield* pool.reservations).get(scopeOfA), 1);
     const refused = yield* Effect.exit(
       orchestrator.dispatch(createCommand(threadId, "create-replay-again")),
     );
     assert.isTrue(refused._tag === "Failure");
-    assert.equal((yield* pool.reservations).get(scopeOfA), 1);
-  }).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(layerFakePool(providers)))));
+    const pinned = ThreadId.make("thread:model-accounts-explicit");
+    yield* orchestrator.dispatch({ ...createCommand(pinned, "explicit"), explicitAccount: true });
+    const next = ThreadId.make("thread:model-accounts-next");
+    yield* orchestrator.dispatch(createCommand(next, "next"));
+    assert.equal(
+      (yield* projections.getThreadProjection(next)).thread.providerInstanceId,
+      accountB,
+    );
+  }).pipe(Effect.provide(layerWithAccounts(providers)));
 });
 
-it.effect("spreads threads started together across accounts with close headroom", () => {
-  const providers = Ref.makeUnsafe<ReadonlyArray<ServerProvider>>([
-    snapshot(accountA, 10),
-    snapshot(accountB, 12),
-  ]);
-  return Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const threadIds = [1, 2].map((index) => ThreadId.make(`thread:model-accounts-spread-${index}`));
-    yield* Effect.forEach(
-      threadIds,
-      (threadId) => orchestrator.dispatch(createCommand(threadId, `create-${threadId}`)),
-      { concurrency: "unbounded" },
-    );
-    const placed = yield* Effect.forEach(threadIds, (threadId) =>
-      projections
-        .getThreadProjection(threadId)
-        .pipe(Effect.map((projection) => projection.thread.modelSelection.instanceId)),
-    );
-    assert.sameMembers(placed, [accountA, accountB]);
-  }).pipe(Effect.provide(layerTest.pipe(Layer.provide(layerFakePool(providers)))));
-});
+it.effect(
+  "rotates pooled launches across unequal quotas and keeps each first turn on its binding",
+  () => {
+    const providers = Ref.makeUnsafe<ReadonlyArray<ServerProvider>>([
+      snapshot(accountA, 85),
+      snapshot(accountB, 2),
+      snapshot(accountC, 52),
+    ]);
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const place = (index: number) =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make(`thread:spread-${index}`);
+          const create = createCommand(threadId, `create-${index}`);
+          yield* orchestrator.dispatch(create);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`send-${index}`),
+            threadId,
+            messageId: MessageId.make(`message:spread-${index}`),
+            text: "Hello",
+            attachments: [],
+            modelSelection: create.modelSelection,
+            explicitAccount: false,
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const projection = yield* projections.getThreadProjection(threadId);
+          const instanceId = projection.thread.providerInstanceId;
+          assert.deepEqual(projection.runs[0]?.modelSelection, {
+            ...create.modelSelection,
+            instanceId,
+          });
+          assert.equal(projection.providerThreads[0]?.providerInstanceId, instanceId);
+          return instanceId;
+        });
+      assert.deepEqual(yield* Effect.forEach([1, 2, 3, 4], place), [
+        accountA,
+        accountB,
+        accountC,
+        accountA,
+      ]);
+      const placed = yield* Effect.forEach([5, 6, 7, 8, 9, 10], place, {
+        concurrency: "unbounded",
+      });
+      assert.sameMembers(placed, [accountA, accountB, accountC, accountA, accountB, accountC]);
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      for (const target of [accountB, accountC]) {
+        const id = ThreadId.make(`thread:restricted-${target}`);
+        yield* threads.dispatch({
+          ...createCommand(id, `create-restricted-${target}`),
+          projectId: restrictedProject,
+        });
+        assert.equal((yield* threads.getThreadShell(id))?.providerInstanceId, target);
+      }
+      assert.equal(yield* place(11), accountB);
+    }).pipe(Effect.provide(layerWithAccounts(providers)));
+  },
+);
 
 it.effect("moves a thread off a spent account and leaves a notice in the thread", () => {
   const providers = Ref.makeUnsafe<ReadonlyArray<ServerProvider>>([
     snapshot(accountA, 0),
     snapshot(accountB, 0),
   ]);
-  const layerPool = layerFakePool(providers);
   return Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -405,5 +476,152 @@ it.effect("moves a thread off a spent account and leaves a notice in the thread"
       notice?.type === "system_notice" ? notice.message : "",
       "hit its usage limit, so this thread continues on antigravity_work",
     );
-  }).pipe(Effect.provide(layerTest.pipe(Layer.provide(layerPool))));
+  }).pipe(Effect.provide(layerWithAccounts(providers)));
 });
+
+it.effect.each(["expired", "refused", "ambiguous", "explicit", "configuration", "tool"] as const)(
+  "dispatches the original prompt only after definitive non-delivery (%s)",
+  (failure) => {
+    const next = failure === "expired" ? accountC : accountB;
+    const accounts = [
+      snapshot(accountA, 0),
+      ...(next === accountC ? [snapshot(accountB, 100)] : []),
+      snapshot(next, 70),
+    ];
+    const providers = Ref.makeUnsafe<ReadonlyArray<ServerProvider>>(accounts);
+    const accepted: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
+    const opened: ProviderInstanceId[] = [];
+    const makeAdapter = (key: ProviderInstanceId): ProviderAdapter.ProviderAdapterV2["Service"] => {
+      const stub = StubAdapter.make({
+        key,
+        config: { driver: antigravity },
+        calls: Calls.make(makeController().tracker),
+        turns: new Map(),
+      });
+      return {
+        ...stub,
+        openSession: (session) =>
+          Effect.gen(function* () {
+            opened.push(key);
+            if (key === accountA && (failure === "expired" || failure === "configuration")) {
+              return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+                driver: antigravity,
+                providerSessionId: session.providerSessionId,
+                ...(failure === "expired" ? { requiresSignIn: true } : {}),
+              });
+            }
+            return {
+              ...(yield* stub.openSession(session)),
+              unloadThread: () => Effect.void,
+              interruptTurn: () => Effect.void,
+              startTurn: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) => {
+                if (key === accountA) {
+                  return Effect.fail(
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: antigravity,
+                      threadId: turn.threadId,
+                      providerThreadId: turn.providerThread.id,
+                      runId: turn.runId,
+                      refusedBeforePrompt: failure !== "ambiguous",
+                    }),
+                  );
+                }
+                return Effect.sync(() => {
+                  accepted.push(turn);
+                });
+              },
+            };
+          }),
+      };
+    };
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:refusal");
+      const create = createCommand(threadId, "create-refusal");
+      yield* threads.dispatch({
+        ...create,
+        explicitAccount: failure === "explicit",
+        initialMessage: {
+          messageId: MessageId.make("message:refusal"),
+          text: "Only once",
+          attachments: [],
+        },
+      });
+      yield* worker.drain();
+      if (failure === "configuration") {
+        // Opening a session has its own bounded retries on the original account.
+        for (const delay of [100, 200, 400, 800]) {
+          yield* TestClock.adjust(delay);
+          yield* worker.drain();
+        }
+      }
+      const shell = yield* threads.getThreadShell(threadId);
+      const first = (yield* threads.getThreadProjection(threadId)).runs[0]!;
+      assert.equal(first.status, "failed");
+      const retry = modelAccountFailoverCommand({
+        shell: shell!,
+        run: first,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: Object.fromEntries(
+            accounts.map(({ instanceId }) => [instanceId, { driver: antigravity, enabled: true }]),
+          ),
+        },
+        pool: { providers: accounts, cooldowns: new Map() },
+        nowMs: 0,
+      });
+      if (failure === "tool") {
+        // Late evidence of execution overrides even a typed pre-prompt refusal.
+        const now = yield* DateTime.now;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* projections.apply({
+          id: EventId.make("late-tool-event"),
+          type: "turn-item.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("late-tool"),
+            threadId,
+            runId: first.id,
+            nodeId: first.rootNodeId,
+            providerThreadId: first.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 10,
+            status: "completed",
+            title: "Late tool result",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "command_execution",
+            input: "synthetic",
+          },
+        });
+        assert.isNotNull(retry);
+        yield* threads.dispatch(retry!).pipe(Effect.flip);
+        yield* worker.drain();
+        assert.deepEqual(opened, [accountA]);
+        return;
+      }
+      if (failure !== "expired" && failure !== "refused") {
+        assert.isNull(retry);
+        assert.deepEqual([...new Set(opened)], [accountA]);
+        return;
+      }
+      assert.isNotNull(retry);
+      yield* threads.dispatch(retry!);
+      yield* worker.drain();
+      assert.deepEqual(opened, [accountA, next]);
+      assert.equal(accepted.length, 1);
+      assert.deepEqual(accepted[0]?.modelSelection, {
+        ...create.modelSelection,
+        instanceId: next,
+      });
+      assert.equal(accepted[0]?.message.text, "Only once");
+      assert.equal(accepted[0]?.providerThread.providerInstanceId, next);
+    }).pipe(Effect.provide(layerWithAccounts(providers, makeAdapter)));
+  },
+);

@@ -13,7 +13,6 @@ import {
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
-import { accountQuotaScope } from "@t3tools/shared/accountPooling";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -103,12 +102,14 @@ const thread = (
 
 const route = (input: {
   readonly command: OrchestrationV2ServerCommand;
+  readonly lastPlacement?: ReadonlyMap<string, ProviderInstanceId>;
   readonly threads?: Readonly<Record<string, ModelAccountThread>>;
   readonly pool?: ModelAccountPoolState | null;
   readonly settings?: typeof settings;
 }) =>
   routeCommandModelAccount(input.settings ?? settings, input.command, {
     nowMs,
+    lastPlacement: input.lastPlacement ?? new Map(),
     thread: (id) => Effect.succeed(input.threads?.[id] ?? null),
     pool: Effect.succeed(input.pool === undefined ? null : input.pool),
   });
@@ -144,13 +145,13 @@ const selectionOf = (command: OrchestrationV2ServerCommand) =>
   "modelSelection" in command ? command.modelSelection : undefined;
 
 describe("routeCommandModelAccount", () => {
-  it.effect("starts a new thread on the account with the most headroom", () =>
+  it.effect("starts a new pool in registry order regardless of differing headroom", () =>
     Effect.gen(function* () {
       const routed = yield* route({
         command: create({ instanceId: accountA, model }),
         pool: pool([account(accountA, 80), account(accountB, 20), account(accountC, 50)]),
       });
-      expect(selectionOf(routed.command)).toEqual({ instanceId: accountB, model });
+      expect(selectionOf(routed.command)).toEqual({ instanceId: accountA, model });
       expect(routed.switched).toBeNull();
     }),
   );
@@ -203,16 +204,18 @@ describe("routeCommandModelAccount", () => {
     }),
   );
 
-  it.effect("keeps the picked account when usage is equal or unknown", () =>
-    Effect.gen(function* () {
-      const command = create({ instanceId: accountC, model });
-      const routed = yield* route({
-        command,
-        pool: pool([account(accountA, 0), account(accountB, 0), account(accountC, 0)]),
-      });
-      expect(routed.command).toBe(command);
-      expect((yield* route({ command })).command).toBe(command);
-    }),
+  it.effect(
+    "treats a legacy account hint as a pooled pick and preserves it without snapshots",
+    () =>
+      Effect.gen(function* () {
+        const command = create({ instanceId: accountC, model });
+        const routed = yield* route({
+          command,
+          pool: pool([account(accountA, 0), account(accountB, 0), account(accountC, 0)]),
+        });
+        expect(selectionOf(routed.command)?.instanceId).toBe(accountA);
+        expect((yield* route({ command })).command).toBe(command);
+      }),
   );
 
   it.effect("keeps a thread on its account across turns, whatever account the turn names", () =>
@@ -273,11 +276,11 @@ describe("routeCommandModelAccount", () => {
         threads: { [threadId]: thread(accountA, { limitedInstanceId: accountA }) },
         pool: pool(providers),
       });
-      expect(selectionOf(limited.command)?.instanceId).toBe(accountC);
+      expect(selectionOf(limited.command)?.instanceId).toBe(accountB);
       expect(limited.switched).toEqual({
         threadId,
         from: accountA,
-        to: accountC,
+        to: accountB,
         reason: "usage_limit",
       });
 
@@ -329,6 +332,23 @@ describe("routeCommandModelAccount", () => {
       });
       expect(selectionOf(routed.command)?.instanceId).toBe(accountA);
       expect(routed.switched).toBeNull();
+    }),
+  );
+
+  it.effect("rejects a logical turn if its binding and all alternatives are unusable", () =>
+    Effect.gen(function* () {
+      for (const blocked of [
+        account(accountA, 100),
+        account(accountA, 0, { models: [] }),
+        account(accountA, 0, { auth: { status: "unauthenticated" } }),
+      ]) {
+        const error = yield* route({
+          command: { ...turn({ instanceId: accountA, model }), explicitAccount: false },
+          threads: { [threadId]: thread(accountA) },
+          pool: pool([blocked, account(accountB, 100), account(cursorA, 0)]),
+        }).pipe(Effect.flip);
+        expect(error._tag).toBe("ModelAccountNoUsableAccountError");
+      }
     }),
   );
 
@@ -418,7 +438,7 @@ describe("routeCommandModelAccount", () => {
       }),
   );
 
-  it.effect("routes a model pinned to a removed or disabled account by headroom", () =>
+  it.effect("ignores a removed or disabled pin when selecting the next account", () =>
     Effect.gen(function* () {
       for (const stale of [
         {
@@ -441,7 +461,10 @@ describe("routeCommandModelAccount", () => {
           threads: { [threadId]: thread(accountA, { limitedInstanceId: accountA }) },
           pool: pool([account(accountA, 10), account(accountB, 50), account(accountC, 30)]),
         });
-        expect(routed.switched).toMatchObject({ from: accountA, to: accountC });
+        expect(routed.switched).toMatchObject({
+          from: accountA,
+          to: stale.providerInstances[accountB]?.enabled ? accountB : accountC,
+        });
       }
     }),
   );
@@ -450,9 +473,9 @@ describe("routeCommandModelAccount", () => {
     Effect.gen(function* () {
       const routed = yield* route({
         command: create({ instanceId: cursorA, model: "composer-2" }),
-        pool: pool([account(cursorA, 90), account(cursorB, 10), account(accountA, 0)]),
+        pool: pool([account(accountA, 0), account(cursorA, 90), account(cursorB, 10)]),
       });
-      expect(selectionOf(routed.command)?.instanceId).toBe(cursorB);
+      expect(selectionOf(routed.command)?.instanceId).toBe(cursorA);
     }),
   );
 
@@ -536,14 +559,14 @@ describe("explicit account picks", () => {
 });
 
 describe("pooled accounts", () => {
-  it.effect("put measured headroom ahead of unknown usage for a new thread", () =>
+  it.effect("keep eligible logins in the rotation when usage is unknown", () =>
     Effect.gen(function* () {
       const unknown = { ...account(accountA, 0), usageLimits: undefined } as ServerProvider;
       const routed = yield* route({
         command: create({ instanceId: accountA, model }),
         pool: pool([unknown, account(accountB, 60)]),
       });
-      expect(selectionOf(routed.command)?.instanceId).toBe(accountB);
+      expect(selectionOf(routed.command)?.instanceId).toBe(accountA);
     }),
   );
 
@@ -561,19 +584,40 @@ describe("pooled accounts", () => {
     }),
   );
 
-  it.effect("spread new threads started together across close accounts", () =>
-    Effect.gen(function* () {
-      const providers = [account(accountA, 10), account(accountB, 12)];
-      const place = (reservations: ReadonlyMap<string, number>) =>
-        route({
-          command: create({ instanceId: accountA, model }),
-          pool: { providers, cooldowns: new Map(), reservations },
+  it.effect(
+    "rotate once per physical login, skipping expired credentials and unsupported models",
+    () =>
+      Effect.gen(function* () {
+        const auth = { status: "authenticated" as const, email: "same@example.com" };
+        const command = { ...create({ instanceId: accountA, model }), explicitAccount: false };
+        const primary = account(accountA, 70, { auth });
+        const duplicate = account(accountB, 10, { auth });
+        const spare = account(accountC, 25);
+        const providers = pool([primary, duplicate, spare]);
+        const first = yield* route({ command, pool: providers });
+        expect(selectionOf(first.command)?.instanceId).toBe(accountA);
+        const second = yield* route({
+          command,
+          pool: providers,
+          lastPlacement: new Map([[first.placementKey!, accountA]]),
         });
-      expect(selectionOf((yield* place(new Map())).command)?.instanceId).toBe(accountA);
-      const scopeOfA = accountQuotaScope(providers[0]!)!;
-      const second = yield* place(new Map([[scopeOfA, 1]]));
-      expect(selectionOf(second.command)?.instanceId).toBe(accountB);
-    }),
+        expect(selectionOf(second.command)?.instanceId).toBe(accountC);
+        const expired = {
+          ...primary,
+          usageLimits: {
+            checkedAt: primary.checkedAt,
+            windows: [],
+            unavailable: { reason: "probeFailed" as const, needsSignIn: true as const },
+          },
+        };
+        const available = yield* route({ command, pool: pool([expired, duplicate, spare]) });
+        expect(selectionOf(available.command)?.instanceId).toBe(accountB);
+        const exhausted = yield* route({
+          command,
+          pool: pool([expired, { ...duplicate, models: [] }, account(accountC, 100)]),
+        }).pipe(Effect.flip);
+        expect(exhausted._tag).toBe("ModelAccountNoUsableAccountError");
+      }),
   );
 });
 
@@ -642,7 +686,14 @@ describe("Codex accounts", () => {
         })).command,
       ).toBe(command);
       const pooled = yield* route({ settings: codexSettings, command, pool: providers });
-      expect(selectionOf(pooled.command)?.instanceId).toBe(team);
+      const next = yield* route({
+        settings: codexSettings,
+        command,
+        pool: providers,
+        lastPlacement: new Map([[pooled.placementKey!, personal]]),
+      });
+      expect(selectionOf(pooled.command)?.instanceId).toBe(personal);
+      expect(selectionOf(next.command)?.instanceId).toBe(team);
     }),
   );
 

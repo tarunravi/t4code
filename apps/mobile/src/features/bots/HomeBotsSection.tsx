@@ -1,10 +1,9 @@
 import { useAtomRefresh } from "@effect/atom-react";
 import type { EnvironmentBotSummary } from "@t3tools/client-runtime/rpc";
-import { indexBotActivity } from "@t3tools/client-runtime/state/models";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { Pressable, View } from "react-native";
 
@@ -15,12 +14,11 @@ import * as Dialog from "../../components/ui/Dialog";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { botListAtom, createBotThread } from "../../state/bots";
-import { useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { BotMascot } from "./BotMascot";
-import { botRowIndicator, botRowTimestamp, botThreadPreview } from "./botPresentation";
+import { useBotListActivity } from "./useBotListActivity";
 
 type ScopedBot = EnvironmentBotSummary & { readonly environmentId: EnvironmentId };
 
@@ -119,7 +117,7 @@ function BotRow(props: {
       accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityValue={{ text: subtitle }}
-      accessibilityState={{ selected: props.selected, disabled, busy: pending }}
+      accessibilityState={{ selected: props.selected, disabled, busy: pending || props.working }}
       className={cn(
         "min-h-[72px] flex-row items-center gap-3 rounded-2xl px-2 py-2 active:bg-subtle",
         props.selected && "bg-subtle",
@@ -148,14 +146,14 @@ function BotRow(props: {
           )}
         </View>
         <View className="min-h-5 flex-row items-center gap-3">
-          {props.indicator === "attention" || props.indicator === "unread" ? (
+          {status !== null ? (
             <AppText
               className={
                 props.indicator === "attention" ? "text-warning-foreground" : "text-primary"
               }
               textRole="label"
             >
-              {props.indicator === "attention" ? gt`Needs you` : gt`Done`}
+              {status}
             </AppText>
           ) : null}
           <AppText className="flex-1 text-foreground-muted" numberOfLines={1} textRole="footnote">
@@ -188,40 +186,21 @@ export function HomeBotsSection(props: {
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const threads = useQuietThreadShells();
-  const activity = useMemo(() => indexBotActivity(threads), [threads]);
   const environmentById = new Map(props.environments.map((env) => [env.environmentId, env]));
+  const rows = useBotListActivity(props.bots, environmentById);
   return (
     <View className="gap-0.5 px-3 pt-1 pb-4">
       <HomeSectionHeader title={gt`Bots`} onPress={() => navigation.navigate("Bots")} />
-      {props.bots.map((bot) => {
-        const environment = environmentById.get(bot.environmentId);
+      {rows.map(({ bot, activity, connected }) => {
         const threadKey =
           bot.threadId === null ? null : scopedThreadKey(bot.environmentId, bot.threadId);
-        const primaryThread =
-          bot.threadId === null ? undefined : activity.thread(bot.environmentId, bot.threadId);
-        const botActivity = activity.forBot(bot.environmentId, bot.id, bot.threadId);
-        const { working } = botActivity;
-        const signalThreads = primaryThread
-          ? [
-              primaryThread,
-              ...botActivity.ownedThreads.filter((thread) => thread.id !== primaryThread.id),
-            ]
-          : botActivity.ownedThreads;
-        const latestMessage = primaryThread?.source.latestVisibleMessage;
         return (
           <BotRow
             key={JSON.stringify([bot.environmentId, bot.id])}
             bot={bot}
             selected={threadKey !== null && threadKey === props.selectedThreadKey}
-            connected={environment?.connectionState === "connected"}
-            working={working}
-            preview={botThreadPreview(latestMessage)}
-            timestamp={botRowTimestamp(latestMessage)}
-            indicator={botRowIndicator(
-              signalThreads.length === 0 ? undefined : signalThreads,
-              working,
-            )}
+            connected={connected}
+            {...activity}
           />
         );
       })}

@@ -2,6 +2,7 @@ import { remapComposerContextAttachments } from "@t3tools/shared/composerContext
 import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
 import {
   AuthProvidersManageScope,
+  OrchestrationV2ThreadLaunchError,
   type ChatAttachment,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
@@ -15,6 +16,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
 import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
+import { ModelAccountNoUsableAccountError } from "./modelAccountRouting.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -295,6 +297,30 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
     ),
   );
 });
+
+const isNoUsableAccount = Schema.is(ModelAccountNoUsableAccountError);
+
+export function launchErrorForWire(cause: ThreadLaunch.ThreadLaunchError) {
+  const { commandId, projectId } = cause;
+  const dispatch = isOrchestratorError(cause.cause) ? cause.cause : undefined;
+  if (dispatch?._tag === "OrchestratorDispatchError" && isNoUsableAccount(dispatch.cause)) {
+    return new OrchestrationV2ThreadLaunchError({
+      commandId,
+      projectId,
+      message:
+        "No verified account is available for this model. Check Settings → Providers or choose another model.",
+    });
+  }
+  return new OrchestrationV2ThreadLaunchError({
+    commandId,
+    projectId,
+    message: "Failed to launch thread",
+    cause,
+    ...(dispatch?._tag === "OrchestratorThreadAlreadyExistsError"
+      ? { threadIdTaken: true as const }
+      : {}),
+  });
+}
 
 export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* (
   input: ThreadLaunch.ThreadLaunchInput,

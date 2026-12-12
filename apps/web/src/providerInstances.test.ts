@@ -1,4 +1,9 @@
-import { ProjectId, ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyProviderInstanceSettings,
@@ -580,7 +585,7 @@ describe("deriveLogicalProviderInstanceEntries", () => {
     const logical = deriveLogicalProviderInstanceEntries(concrete);
     expect(logical).toHaveLength(1);
     expect(logical[0]?.instanceId).toBe("cursor");
-    expect(logical[0]?.displayName).toBe("Cursor");
+    expect(logical[0]?.displayName).toBe("Grok Build");
     expect(logical[0]?.accountEntries.map((entry) => entry.instanceId)).toEqual([
       "cursor",
       "cursor_work",

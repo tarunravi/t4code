@@ -1,3 +1,4 @@
+import { isT3McpTool } from "@t3tools/shared/t3McpToolPresentation";
 import { botReactionFromMessage } from "./botReaction.ts";
 
 export {
@@ -85,6 +86,7 @@ export type BotChatEntry =
       readonly id: string;
       readonly text: string;
       readonly senderThreadId: string;
+      readonly steered: boolean;
       /** The run that answers the message, once the thread assigns one. */
       readonly runId: RunId | null;
     }
@@ -377,8 +379,6 @@ export function botActivity(
   }
 }
 
-const MESSAGE_BOT_TOOL = /(?:^|[_.:/-])message_bot$/u;
-
 const record = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -411,9 +411,15 @@ function messageBotResult(output: unknown): Record<string, unknown> | null {
   }
 }
 
-/** Whether an item is a `message_bot` call, whatever server prefix its tool name carries. */
+/** Recognize the built-in tool and its T3 MCP aliases. */
 export function isMessageBotItem(item: OrchestrationV2TurnItem): boolean {
-  return item.type === "dynamic_tool" && MESSAGE_BOT_TOOL.test(item.toolName ?? item.title ?? "");
+  if (item.type !== "dynamic_tool") return false;
+  const name = item.toolName;
+  if (name !== "message_bot" && !isT3McpTool(name, "message_bot")) return false;
+  // A refused call (including self and loop requests) remains a tool failure.
+  // Only a delivered failure has an actual bot on the result.
+  const result = messageBotResult(item.output);
+  return !(result?.code || (result?.status === "failed" && !result.bot));
 }
 
 /** A `message_bot` call as an exchange, or null for any other item. */
@@ -529,12 +535,21 @@ export function buildBotChatEntries(
         if (item.text.trim() === "" && !hasImage) break;
         const receipt = messageReceipt(item.status);
         entries.push(
-          item.createdBy === "agent" && item.senderThreadId !== undefined
+          item.createdBy === "agent" &&
+            item.creationSource === "mcp" &&
+            item.senderThreadId !== undefined &&
+            item.senderThreadId !== item.threadId &&
+            item.linkedSender === undefined &&
+            item.scheduledTaskId === undefined &&
+            !item.workflowScript &&
+            !item.idleCompaction
             ? {
                 kind: "inbound",
                 id: item.id,
                 text: item.text,
                 senderThreadId: item.senderThreadId,
+                steered:
+                  item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer",
                 runId: item.runId,
               }
             : {
@@ -735,8 +750,12 @@ export function receivedSideMessages(
     RunId,
     { index: number; entry: Extract<BotChatEntry, { kind: "notice" }> }
   >();
+  const prompts = new Map<RunId, number>();
   entries.forEach((entry, index) => {
     if (!("runId" in entry) || entry.runId === null) return;
+    if (entry.kind === "user" || entry.kind === "inbound") {
+      prompts.set(entry.runId, (prompts.get(entry.runId) ?? 0) + 1);
+    }
     if (entry.kind === "bot" && entry.replyPhase !== null) {
       const previous = lastBotByRun.get(entry.runId);
       if (entry.replyPhase === "final_answer" || previous?.entry.replyPhase !== "final_answer") {
@@ -748,10 +767,7 @@ export function receivedSideMessages(
   });
 
   const messages: SideMessage[] = [];
-  // The latest message still owed a reply — positionally for entries with no run, by run for
-  // the rest. Only matters while it is the last thing said: the working marker hangs off it.
   let unansweredId: string | null = null;
-  let guessingNextBotMessage = false;
   const replyFor = (entry: Extract<BotChatEntry, { kind: "bot" }>): SideMessage => ({
     id: entry.id,
     from: "second",
@@ -762,12 +778,8 @@ export function receivedSideMessages(
   for (const entry of entries) {
     if (entry.kind === "inbound" && fromSender(entry.senderThreadId)) {
       messages.push({ id: entry.id, from: "first", text: entry.text, note: null, state: "done" });
-      guessingNextBotMessage = false;
-      if (entry.runId === null) {
-        guessingNextBotMessage = true;
-        unansweredId = entry.id;
-        continue;
-      }
+      unansweredId = null;
+      if (entry.steered || entry.runId === null || prompts.get(entry.runId) !== 1) continue;
       const bot = lastBotByRun.get(entry.runId);
       const error = lastErrorByRun.get(entry.runId);
       if (error !== undefined && (bot === undefined || error.index > bot.index)) {
@@ -785,17 +797,6 @@ export function receivedSideMessages(
       } else {
         unansweredId = entry.id;
       }
-      continue;
-    }
-    if (!guessingNextBotMessage) continue;
-    if (entry.kind === "bot" && entry.replyPhase !== null) {
-      messages.push(replyFor(entry));
-      unansweredId = null;
-      guessingNextBotMessage = false;
-    } else if (entry.kind === "user" || entry.kind === "inbound") {
-      // The reply moment passed with no bot word; the message stays unanswered.
-      unansweredId = null;
-      guessingNextBotMessage = false;
     }
   }
   if (unansweredId !== null && working && messages.at(-1)?.id === unansweredId) {

@@ -1,44 +1,37 @@
+import { loadBotClient } from "../../../test/botEnvironment";
 import { createMemoryHistory } from "@tanstack/react-router";
+import { presentConnectors } from "@t3tools/bots/connectors";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import type * as Context from "effect/Context";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { AppRoot } from "~/AppRoot";
-import "~/components/ChatView";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { getRouter } from "~/router";
 import { fakeBot } from "../../../test/fakeBots";
-import {
-  installFakeEnvironment,
-  threadWithHistory,
-  type FakeDriver,
-} from "../../../test/fakeEnvironment";
+import { installFakeEnvironment, threadWithHistory } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
 
-vi.mock(
-  "../../../../../packages/client-runtime/src/connection/driver.ts",
-  async (importOriginal) => {
-    const [actual, { fakeDriver }, Layer] = await Promise.all([
-      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
-      import("../../../test/fakeEnvironment"),
-      import("effect/Layer"),
-    ]);
-    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
-  },
-);
+const { AppRoot, __setClientSettingsForTests, getRouter } = await loadBotClient();
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
+function paintedBackground(className: string) {
+  const probe = document.createElement("div");
+  probe.className = className;
+  document.body.append(probe);
+  const color = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  return color;
+}
 
-function answerComputer(handle: string) {
+function answerInspector(handle: string) {
   const installed = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+    if (
+      url.origin === window.location.origin &&
+      url.pathname === `/api/bots/${handle}/connectors`
+    ) {
+      return Response.json({ connectors: presentConnectors([]) });
+    }
     if (url.origin === window.location.origin && url.pathname === `/api/bots/${handle}/computer`) {
       return Response.json({
         snapshot: {
@@ -72,7 +65,7 @@ function answerComputer(handle: string) {
   };
 }
 
-it("shows the bots page as a messenger, with the computer as a dark desktop", async () => {
+it("opens a bot from /bots as a themed thread in the centered column", async () => {
   const wren = { ...threadWithHistory("wren-chat", 1), managedByBotId: "bot-wren" };
   const dot = { ...threadWithHistory("dot-chat", 1), managedByBotId: "bot-dot" };
   using _environment = installFakeEnvironment([wren, dot], {
@@ -94,22 +87,37 @@ it("shows the bots page as a messenger, with the computer as a dark desktop", as
       }),
     ],
   });
-  answerComputer("wren");
+  answerInspector("wren");
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  await page.viewport(1184, 900);
+  await page.viewport(1460, 960);
   const router = getRouter(createMemoryHistory({ initialEntries: ["/bots?bot=wren"] }));
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
 
-  const toggle = page.getByRole("button", { name: "Toggle main sidebar" });
-  if (toggle.query() !== null) await toggle.click();
-
   const chat = page.getByRole("region", { name: "Conversation with Wren" });
   await expect.element(chat).toBeVisible();
   await expect.element(chat.getByText("wren-chat: question 0")).toBeVisible();
+  expect(page.getByRole("navigation", { name: "Bots" }).query()).toBeNull();
+  const bots = page.getByRole("region", { name: "Bots" });
+  const wrenRow = bots.getByRole("button", { name: "Chat with Wren" });
+  const dotRow = bots.getByRole("button", { name: "Chat with Dot" });
+  await expect.element(wrenRow).toHaveAttribute("aria-current", "page");
+  await expect.element(dotRow).toBeVisible();
+  expect(dotRow.element().textContent).toContain("Answer 0 for dot-chat.");
+  const toggle = page.getByRole("button", { name: "Toggle main sidebar" });
+  await expect.element(toggle).toBeVisible();
+  const toggleBox = toggle.element().getBoundingClientRect();
+  for (const row of [wrenRow, dotRow]) {
+    const mascot = row.element().querySelector("[data-bot-mascot]")!;
+    expect(mascot.querySelector("[data-bot-mascot-shape]")).not.toBeNull();
+    const box = mascot.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(toggleBox.bottom);
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.width).toBe(box.height);
+  }
   expect(page.getByRole("button", { name: "Character", exact: true }).query()).toBeNull();
   expect(page.getByRole("region", { name: "Wren's character" }).query()).toBeNull();
 
@@ -121,44 +129,26 @@ it("shows the bots page as a messenger, with the computer as a dark desktop", as
     .getByText("Answer 0 for wren-chat.")
     .element()
     .closest("[data-bot-chat-reply]") as HTMLElement;
-  expect(getComputedStyle(userBubble).backgroundColor).toBe("rgb(0, 0, 0)");
-  expect(getComputedStyle(replyBubble).backgroundColor).toBe("rgb(242, 242, 242)");
+  // /bots opens the bot's thread. A thread uses the theme, not the unused messenger page's black pills.
+  expect(getComputedStyle(userBubble).backgroundColor).toBe(paintedBackground("bg-primary"));
+  expect(getComputedStyle(replyBubble).backgroundColor).toBe(paintedBackground("bg-message"));
+  const transcript = chat.element().querySelector("[data-bot-chat-transcript]") as HTMLElement;
+  const chatBox = chat.element().getBoundingClientRect();
+  const transcriptBox = transcript.getBoundingClientRect();
+  const insetStart = transcriptBox.left - chatBox.left;
+  const insetEnd = chatBox.right - transcriptBox.right;
+  expect(insetStart).toBeGreaterThan(24);
+  expect(Math.abs(insetStart - insetEnd)).toBeLessThan(2);
+  const composer = document.querySelector("[data-chat-composer-stack]")!.getBoundingClientRect();
+  expect(Math.abs(composer.left - transcriptBox.left)).toBeLessThan(2);
+  expect(Math.abs(composer.right - transcriptBox.right)).toBeLessThan(2);
 
   await expect.element(page.getByText("Message Wren")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Voice" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Start voice input" })).toBeVisible();
-  expect(page.getByRole("button", { name: "Submit message" }).query()).toBeNull();
-  expect(page.getByRole("button", { name: "Attach files" }).query()).toBeNull();
+  await expect.element(page.getByRole("button", { name: "Submit message" })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Attach files" })).toBeVisible();
 
-  const rail = page.getByRole("navigation", { name: "Bots" });
-  expect(rail.element().getBoundingClientRect().width).toBe(72);
-
-  const marks = [...rail.element().querySelectorAll<HTMLElement>("[data-bot-rail-mark]")];
-  expect(marks.map((mark) => mark.getAttribute("aria-label"))).toEqual(["Wren", "Dot"]);
-  for (const mark of marks) {
-    const box = mark.getBoundingClientRect();
-    expect(box.width).toBe(box.height);
-    expect(parseFloat(getComputedStyle(mark).borderTopLeftRadius)).toBeGreaterThanOrEqual(
-      box.width / 2,
-    );
-    expect(mark.querySelector("circle[data-bot-mascot-shape]")).not.toBeNull();
-  }
-  const trigger = page.getByRole("button", { name: "Toggle main sidebar" }).element();
-  const triggerBox = trigger.getBoundingClientRect();
-  expect(parseFloat(getComputedStyle(trigger).borderTopLeftRadius)).toBeGreaterThanOrEqual(
-    triggerBox.width / 2,
-  );
-  expect(marks[0]!.getBoundingClientRect().top).toBeGreaterThanOrEqual(triggerBox.bottom - 1);
-
-  await rail.getByRole("button", { name: "Dot" }).hover();
-  const card = [...document.querySelectorAll<HTMLElement>("[data-bot-rail-card]")].find(
-    (node) => getComputedStyle(node).display !== "none",
-  );
-  expect(card?.textContent).toContain("Dot");
-  expect(card?.textContent).toContain("Answer 0 for dot-chat.");
-  expect(getComputedStyle(card!).backgroundColor).toBe("rgb(255, 255, 255)");
-
-  (document.querySelector("[data-bot-chat-header]") as HTMLElement).click();
+  await page.getByRole("button", { name: "Wren", exact: true }).click();
   const inspector = page.getByRole("complementary", { name: "Wren" });
   await expect.element(inspector).toBeVisible();
   await expect.element(chat).toBeVisible();
@@ -174,14 +164,24 @@ it("shows the bots page as a messenger, with the computer as a dark desktop", as
   await expect.element(inspector.getByText("No routines")).toBeVisible();
   await expect.element(inspector.getByRole("heading", { name: "Computer" })).toBeVisible();
   await expect.element(inspector.getByText("Asleep")).toBeVisible();
-  await inspector.getByRole("tab", { name: "Connectors" }).click();
-  await expect.element(inspector.getByText("Model")).toBeVisible();
   expect(inspector.element().textContent).not.toContain("Character Mode");
   expect(inspector.element().textContent).not.toContain("Daily token cap");
   expect(inspector.element().textContent).not.toContain("Desktop pet");
   expect(inspector.element().textContent).not.toContain("Avatar model path");
-  await inspector.getByRole("button", { name: "Edit avatar" }).click();
+  const editAvatar = inspector.getByRole("button", { name: "Edit avatar" });
+  await editAvatar.click();
   await expect.element(inspector.getByRole("radiogroup", { name: "Shape" })).toBeVisible();
+  await editAvatar.click();
+  await inspector.getByRole("tab", { name: "Settings" }).click();
+  const settings = inspector.getByRole("tabpanel", { name: "Settings" });
+  await expect.element(settings.getByText("Model", { exact: true })).toBeVisible();
+  await expect.element(settings.getByRole("button", { name: "Wren's model" })).toBeVisible();
+  await inspector.getByRole("tab", { name: "Connectors" }).click();
+  const connectors = inspector.getByRole("tabpanel", { name: "Connectors" });
+  await connectors.getByRole("button", { name: "Stripe" }).click();
+  await expect.element(connectors.getByText("Not connected")).toBeVisible();
+  await connectors.getByRole("button", { name: "Connectors" }).click();
+  await expect.element(connectors.getByRole("button", { name: "Gmail" })).toBeVisible();
   await inspector.getByRole("tab", { name: "General" }).click();
   await inspector.getByRole("button", { name: /Bot's computer/ }).click();
 

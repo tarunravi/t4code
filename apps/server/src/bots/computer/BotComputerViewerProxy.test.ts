@@ -1,5 +1,6 @@
-// @effect-diagnostics globalFetch:off globalFetchInEffect:off - drives the real HTTP routes.
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { BotComputerSpacePolicyError } from "@t3tools/bots/computer";
@@ -8,7 +9,6 @@ import {
   AuthPreviewOperateScope,
   AuthSessionId,
   AuthSettingsWriteScope,
-  DEFAULT_SERVER_SETTINGS,
   ProjectId,
   type AuthEnvironmentScope,
   type BotId,
@@ -29,14 +29,11 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import type * as NetAddress from "effect/net/NetAddress";
 
+import * as BotServices from "../../testUtils/botServices.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
-import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../../project/ProjectService.ts";
 import * as BotDatabase from "../BotDatabase.ts";
 import * as BotMemory from "../BotMemory.ts";
 import * as BotStore from "../BotStore.ts";
@@ -82,11 +79,11 @@ const world = Effect.gen(function* () {
   const basics = Layer.mergeAll(
     BotStore.layer.pipe(Layer.provide(BotDatabase.layerAt(":memory:"))),
     Layer.succeed(CuaSpaceAdapter.CuaSpaceAdapter, fake.service),
-    Layer.mock(ThreadManagementService.ThreadManagementService)({
+    BotServices.threads({
       getThreadShell: () => Effect.succeed(null as never),
       sendToThread: () => Effect.succeed({ status: "queued" } as never),
     }),
-    Layer.mock(SessionStore.SessionStore)({
+    BotServices.sessions({
       cookieName: "t3_session",
       legacyCookieName: undefined,
       awaitInvalidation: () => Deferred.await(revoked),
@@ -237,7 +234,7 @@ it.layer(NodeServices.layer)("bot computer viewer sessions", (it) => {
 
 const orchestrator = Effect.gen(function* () {
   const threads = yield* Ref.make<ReadonlyArray<{ id: ThreadId; botId: BotId }>>([]);
-  return Layer.mock(Orchestrator.OrchestratorV2)({
+  return BotServices.orchestration({
     dispatch: (command) =>
       Effect.gen(function* () {
         if (command.type !== "thread.create" || command.managedByBotId === undefined) {
@@ -275,16 +272,15 @@ const serve = Effect.fn("BotComputerViewerProxy.test.serve")(function* (
   const basics = Layer.mergeAll(
     BotStore.layer.pipe(Layer.provide(BotDatabase.layerAt(":memory:"))),
     BotMemory.layer,
+    NodeSqliteClient.layer({ filename: ":memory:" }),
     ServerConfig.layerTest("/tmp", { prefix: "t3-bot-viewer-" }),
     yield* orchestrator,
-    Layer.mock(ProjectService.ProjectService)({
+    BotServices.projects({
       bootstrap: () =>
         Effect.succeed({ created: true, project: { id: ProjectId.make("proj") } as Project }),
     }),
-    Layer.mock(ServerSettings.ServerSettingsService)({
-      getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-    }),
-    Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+    ServerSettings.layerTest(),
+    BotServices.auth({
       // `x-test-session`/`x-test-scopes` let a test act as a second session or
       // a narrower scope set without standing up a second server.
       authenticateHttpRequest: (request) =>
@@ -317,16 +313,20 @@ const serve = Effect.fn("BotComputerViewerProxy.test.serve")(function* (
         );
       },
     }),
-    Layer.mock(ThreadManagementService.ThreadManagementService)({
+    BotServices.threads({
       getThreadShell: () => Effect.succeed(null as never),
       sendToThread: () => Effect.succeed({ status: "queued" } as never),
     }),
-    Layer.mock(SessionStore.SessionStore)({
+    BotServices.sessions({
       cookieName: "t3_session",
       legacyCookieName: undefined,
       awaitInvalidation: () => Deferred.await(revoked),
     }),
-    Layer.mock(ServerSecretStore.ServerSecretStore)({}),
+    ServerSecretStore.layer.pipe(
+      Layer.provide(ServerConfig.layerTest("/tmp", { prefix: "t3-bot-viewer-test-" })),
+      Layer.provide(SecureRandom.layerWebCrypto),
+      Layer.provide(NodeServices.layer),
+    ),
     Layer.succeed(CuaSpaceAdapter.CuaSpaceAdapter, fake.service),
     FetchHttpClient.layer,
   ).pipe(Layer.provideMerge(NodeServices.layer));
@@ -340,6 +340,7 @@ const serve = Effect.fn("BotComputerViewerProxy.test.serve")(function* (
   const address = server.address as NetAddress.InetAddress;
   const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
   const base = `http://${host}:${address.port}`;
+  const fetch = yield* FetchHttpClient.Fetch;
   const request = (path: string, init?: RequestInit) =>
     Effect.promise(() =>
       fetch(`${base}${path}`, {
@@ -584,6 +585,7 @@ it.live(
   "viewer-ticket loads HTML, JS, gRPC-Web POST, and /media WS without T3 credentials (Electron & WebView)",
   () =>
     Effect.gen(function* () {
+      const fetch = yield* FetchHttpClient.Fetch;
       const w = yield* serve(ALL_SCOPES, { requireExplicitMediaAuth: true });
       yield* newBot(w.store, w.root, "grok");
       yield* w.request("/api/bots/grok/computer/attach", post({}));

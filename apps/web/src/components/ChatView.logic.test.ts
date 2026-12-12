@@ -401,18 +401,36 @@ describe("resolveComposerProviderSelection", () => {
     expect(selection.selectedInstanceId).toBe(personal.instanceId);
   });
 
-  it("keeps a logical multi-account selection logical while using an enabled account for capabilities", () => {
-    const personal = entry("codex", "codex", { enabled: false });
-    const work = entry("codex", "codex_work");
-    const selection = resolveComposerProviderSelection({
-      entries: [personal, work],
-      candidateInstanceIds: [personal.instanceId],
+  it.each(["ready", "disabled", "absent"])(
+    "takes capabilities from the account offering the selected model with a %s default",
+    (status) => {
+      const personal = entry("codex", "codex", { enabled: status !== "disabled" });
+      const work = entry("codex", "codex_work", { models: catalogModels });
+      const other = entry("claudeAgent");
+      const selection = resolveComposerProviderSelection({
+        entries: [other, ...(status === "absent" ? [] : [personal]), work],
+        candidateInstanceIds: [personal.instanceId, other.instanceId],
+        requestedModel: "gemini-pro",
+        lockedProvider: null,
+        lockedInstanceId: null,
+      });
+      expect(selection.selectedProviderEntry).toBe(work);
+      expect(selection.selectedInstanceId).toBe(personal.instanceId);
+    },
+  );
+
+  it("keeps a disabled cached member in its pool before a different project provider", () => {
+    const work = entry("codex", "codex_work", { enabled: false });
+    const sibling = entry("codex", "codex_other", { models: catalogModels });
+    const other = entry("claudeAgent");
+    const result = resolveComposerProviderSelection({
+      entries: [other, work, sibling],
+      candidateInstanceIds: [work.instanceId, other.instanceId],
+      requestedModel: "gemini-pro",
       lockedProvider: null,
       lockedInstanceId: null,
     });
-
-    expect(selection.selectedProviderEntry?.instanceId).toBe(work.instanceId);
-    expect(selection.selectedInstanceId).toBe(personal.instanceId);
+    expect(result.selectedProviderEntry).toBe(sibling);
   });
 
   it("keeps the session driver authoritative over instance and draft selections", () => {
