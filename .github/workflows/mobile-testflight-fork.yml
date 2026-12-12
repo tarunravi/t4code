@@ -1,37 +1,13 @@
 name: Fork iOS TestFlight
 
-# Manual fork-owned TestFlight lane for the fork owner's App Store Connect app.
-# The bundle id, ASC app id, Apple team id and display name come from repository
-# variables (IOS_BUNDLE_ID, ASC_APP_ID, IOS_APPLE_TEAM_ID, IOS_APP_NAME); nothing
-# account-specific is committed. It builds with
-# Expo prebuild and xcodebuild on a GitHub-hosted Xcode runner. It never uses
-# EAS cloud, EXPO_TOKEN, upstream pingdotgg credentials, or Blacksmith runners.
-#
-# Required repository secrets (values are never printed):
-#   ASC_KEY_ID       App Store Connect API key id
-#   ASC_ISSUER_ID    App Store Connect API issuer id
-#   ASC_API_KEY_P8   complete .p8 PEM contents; use an Admin key because Xcode
-#                    cloud-managed signing can create signing assets it is allowed
-#                    to manage. It cannot attach App Groups to App IDs.
-# Optional public repository variables are listed in apps/mobile/docs/testflight-fork.md.
-#
-# One-time Apple portal prerequisite: group.<IOS_BUNDLE_ID> must be registered and
-# explicitly associated with <IOS_BUNDLE_ID>, <IOS_BUNDLE_ID>.widgets, and
-# <IOS_BUNDLE_ID>.sharing, and each App ID must have an active iOS App Store profile
-# created after that association. The build-number step preflights this state and
-# fails with remediation if it is missing; see apps/mobile/docs/testflight-fork.md.
-#
-# Dependency installs, Expo prebuild, and CocoaPods run with the private key absent.
-# Archive/export signing needs it, so dispatch this workflow only for refs the owner
-# trusts with the fork's ASC key.
+run-name: "TestFlight · ${{ inputs.upload && 'UPLOAD' || 'verify only' }} · ${{ github.sha }}"
+
+# Only the owner may dispatch and approve this job. Keep Apple configuration
+# in the main-only testflight environment. See apps/mobile/docs/testflight-fork.md.
 
 on:
   workflow_dispatch:
     inputs:
-      ref:
-        description: "Branch, tag, or SHA to build"
-        type: string
-        default: "main"
       version:
         description: "Marketing version (three numeric components)"
         type: string
@@ -40,14 +16,10 @@ on:
         description: "Build number (digits). Blank = App Store Connect maximum + 1"
         type: string
         default: ""
-      team_id:
-        description: "Apple Developer Team ID (blank = repository variable IOS_APPLE_TEAM_ID)"
-        type: string
-        default: ""
       upload:
-        description: "Upload to TestFlight internal testing (false = keep the signed IPA as an artifact)"
+        description: "Upload to internal TestFlight after verification (otherwise discard the IPA)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -58,7 +30,13 @@ concurrency:
 
 jobs:
   testflight:
-    name: Build and upload the fork iOS app
+    name: Sign and verify the fork iOS app
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'tarunravi/t4code' && github.repository_id == '1493169239' &&
+      github.ref == 'refs/heads/main' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner && github.run_attempt == '1'
+    environment: testflight
     runs-on: xcode-27
     timeout-minutes: 90
     env:
@@ -71,7 +49,7 @@ jobs:
       ASC_APP_ID: ${{ vars.ASC_APP_ID }}
       T3CODE_IOS_BUNDLE_IDENTIFIER: ${{ vars.IOS_BUNDLE_ID }}
       T3CODE_IOS_APP_NAME: ${{ vars.IOS_APP_NAME || 'T4 Code' }}
-      T3CODE_IOS_APPLE_TEAM_ID: ${{ inputs.team_id || vars.IOS_APPLE_TEAM_ID }}
+      T3CODE_IOS_APPLE_TEAM_ID: ${{ vars.IOS_APPLE_TEAM_ID }}
       T3CODE_MOBILE_VERSION: ${{ inputs.version }}
       T3CODE_CLERK_PUBLISHABLE_KEY: ${{ vars.T3CODE_CLERK_PUBLISHABLE_KEY }}
       T3CODE_CLERK_JWT_TEMPLATE: ${{ vars.T3CODE_CLERK_JWT_TEMPLATE }}
@@ -81,10 +59,33 @@ jobs:
       EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID: ${{ vars.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID }}
       EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME: ${{ vars.EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME }}
     steps:
-      - name: Checkout
+      - name: Verify the owner-approved workflow and inputs
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
+        run: |
+          [[ "$RUNNER_KIND" == github-hosted && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/mobile-testflight-fork.yml@$GITHUB_REF" ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          [[ "$T3CODE_MOBILE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_NUMBER_INPUT" =~ ^[0-9]*$ ]]
+          [[ "$ASC_APP_ID" =~ ^[0-9]+$ && "$T3CODE_IOS_APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ && -n "$BUNDLE_ID" ]]
+
+      - name: Check main before checkout
+        run: &check-main |
+          head="$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main)"
+          if [[ "$head" != "$GITHUB_SHA"$'\t'refs/heads/main ]]; then
+            echo "::error::Main changed. Review the new commit and dispatch again."
+            exit 1
+          fi
+
+      - name: Checkout the approved commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify checked out source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Verify Xcode 27
         run: |
@@ -97,7 +98,7 @@ jobs:
       # Cloud-managed signing needs Apple's intermediate in the system keychain.
       - name: Install Apple WWDR G3 intermediate
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
+          curl --proto "=https" --proto-redir "=https" -fsSL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
           sudo security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/AppleWWDRCAG3.cer" || true
           security find-certificate -c "Apple Worldwide Developer Relations" /Library/Keychains/System.keychain | /usr/bin/grep labl
 
@@ -105,43 +106,27 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: package.json
+          package-manager-cache: false
 
-      - name: Write App Store Connect API key (not logged)
+      - name: Validate app, signing assets, and build number
         env:
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
-          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey.p8" >> "$GITHUB_ENV"
-          ASC_KEY_PATH="$RUNNER_TEMP/asc/AuthKey.p8" bash apps/mobile/scripts/write-asc-key.sh
-
-      - id: build-number
-        name: Validate app, signing assets, and build number
-        env:
-          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        run: |
+          key_dir="$(mktemp -d "$RUNNER_TEMP/preflight.XXXXXXXX")"
+          trap 'rm -rf "$key_dir"' EXIT
+          export ASC_KEY_PATH="$key_dir/AuthKey.p8"
+          bash apps/mobile/scripts/write-asc-key.sh
+          unset ASC_API_KEY_P8
           if [ -n "$BUILD_NUMBER_INPUT" ]; then
-            case "$BUILD_NUMBER_INPUT" in
-              *[!0-9]*)
-                echo "::error::build_number must contain only digits."
-                exit 1
-                ;;
-            esac
             bn="$(node apps/mobile/scripts/asc-build-number.mjs --build-number "$BUILD_NUMBER_INPUT")"
           else
             bn="$(node apps/mobile/scripts/asc-build-number.mjs)"
           fi
-          echo "number=$bn" >> "$GITHUB_OUTPUT"
+          [[ "$bn" =~ ^[0-9]+$ ]]
           echo "T3CODE_IOS_BUILD_NUMBER=$bn" >> "$GITHUB_ENV"
-          echo "- Build number: \`$bn\`" >> "$GITHUB_STEP_SUMMARY"
-
-      # Dependency installs, Expo plugins, and CocoaPods run without the private key.
-      # The archive itself must be signed so entitlements and embedded profiles survive
-      # into the export; Xcode cloud-managed signing needs the ASC key only afterward.
-      - name: Remove key material before build scripts
-        run: rm -rf "$RUNNER_TEMP/asc"
 
       - name: Install pinned pnpm from package.json
         run: |
@@ -157,33 +142,39 @@ jobs:
 
       # Keep install scripts: some download native assets that the iOS build hashes or compiles.
       - name: Install mobile dependencies
-        run: pnpm install --no-frozen-lockfile --config.strictPeerDependencies=false --prefer-offline --filter=@t3tools/mobile...
+        run: >-
+          pnpm install --frozen-lockfile --prefer-offline
+          --filter=@t3tools/mobile...
+          --filter=@t3tools/client-runtime...
+          --filter=@t3tools/shared...
 
-      - name: Setup CocoaPods
-        run: |
-          if ! command -v pod >/dev/null 2>&1; then
-            sudo gem install cocoapods --no-document
-          fi
-          pod --version
+      - name: Verify CocoaPods
+        run: pod --version
 
       - name: Expo prebuild and CocoaPods
         run: bash apps/mobile/scripts/testflight-cloud-build.sh prebuild
 
-      - name: Restore App Store Connect API key for signing (not logged)
+      - name: Recheck main before signing
+        run: *check-main
+
+      - name: Verify signing scripts and lockfile after prebuild
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet "$GITHUB_SHA" -- apps/mobile/scripts pnpm-lock.yaml .github/workflows
+
+      - name: Prepare the signing key
         env:
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        run: bash apps/mobile/scripts/write-asc-key.sh
+        run: |
+          key_dir="$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")"
+          export ASC_KEY_PATH="$key_dir/AuthKey.p8"
+          echo "ASC_KEY_PATH=$ASC_KEY_PATH" >> "$GITHUB_ENV"
+          bash apps/mobile/scripts/write-asc-key.sh
 
-      # Xcode cloud-managed signing mints a development certificate on the ephemeral
-      # runner and orphans it when the runner dies; Apple caps certificates per type,
-      # so the lane snapshots the existing ones and deletes only run-scoped additions.
-      - name: Snapshot development signing certificates
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        run: node apps/mobile/scripts/asc-dev-cert-guard.mjs snapshot "$RUNNER_TEMP/dev-certs-before.txt"
+      - name: Flag possible development certificate creation
+        run: echo "::warning::Xcode may create development certificates. Review team certificate usage manually. CI never revokes them."
 
       - name: Archive release app
         env:
@@ -200,21 +191,16 @@ jobs:
       - name: Verify signed IPA contents
         run: bash apps/mobile/scripts/testflight-cloud-build.sh verify
 
+      - name: Recheck main before upload
+        if: inputs.upload == true
+        run: *check-main
+
       - name: Upload to TestFlight internal testing
-        if: ${{ inputs.upload }}
+        if: inputs.upload == true
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: bash apps/mobile/scripts/testflight-cloud-build.sh upload
-
-      - name: Keep signed IPA when not uploading
-        if: ${{ !inputs.upload }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: t3code-bots-ipa-${{ steps.build-number.outputs.number }}
-          path: apps/mobile/build/testflight/export/*.ipa
-          retention-days: 7
-          if-no-files-found: error
 
       - name: Summarize
         if: success()
@@ -222,24 +208,12 @@ jobs:
           {
             echo "### Fork TestFlight build"
             echo "- Bundle: \`$BUNDLE_ID\`"
-            echo "- ASC app id: \`$ASC_APP_ID\`"
             echo "- Version: \`$T3CODE_MOBILE_VERSION\`"
             echo "- Build: \`${T3CODE_IOS_BUILD_NUMBER}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Delete run-scoped development signing certificates
-        if: always()
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        run: |
-          if [ -f "$RUNNER_TEMP/dev-certs-before.txt" ] && [ -f "${ASC_KEY_PATH:-$RUNNER_TEMP/asc/AuthKey.p8}" ]; then
-            node apps/mobile/scripts/asc-dev-cert-guard.mjs cleanup "$RUNNER_TEMP/dev-certs-before.txt"
-          else
-            echo "No certificate snapshot or key material present; nothing run-scoped to clean up."
-          fi
-
-      - name: Remove key material
+      - name: Remove signing files and build outputs
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/asc"
+          rm -rf "$RUNNER_TEMP"/signing.* "$RUNNER_TEMP"/preflight.*
+          rm -rf apps/mobile/build/testflight

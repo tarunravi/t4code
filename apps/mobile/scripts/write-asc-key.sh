@@ -7,7 +7,7 @@ missing=""
 [ -n "${ASC_ISSUER_ID:-}" ] || missing="$missing ASC_ISSUER_ID"
 [ -n "${ASC_API_KEY_P8:-}" ] || missing="$missing ASC_API_KEY_P8"
 if [ -n "$missing" ]; then
-  echo "::error::Missing required repository secrets:$missing"
+  echo "::error::Missing required testflight environment secrets:$missing"
   exit 1
 fi
 

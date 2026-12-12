@@ -33,6 +33,32 @@ test("the web preview gives the Vercel token to the deploy step only, after an i
   assert.match(deploy, /run-install: \|\n {12}args:\n {14}- --ignore-scripts\n/);
 });
 
+test("fork signing never revokes team certificates or passes Apple secrets to cleanup", () => {
+  const { testflight } = jobs("workflows/mobile-testflight-fork.yml");
+  const signing = [
+    testflight,
+    read("../apps/mobile/scripts/asc-build-number.mjs"),
+    read("../apps/mobile/scripts/testflight-cloud-build.sh"),
+    read("../apps/mobile/scripts/write-asc-key.sh"),
+  ].join("\n");
+  assert.doesNotMatch(signing, /asc-dev-cert-guard|\/v1\/certificates|\bDELETE\b/i);
+  const cleanup = steps(testflight).filter((step) => step.includes("always()"));
+  assert.equal(cleanup.length, 1);
+  assert.match(cleanup[0], /rm -rf .*signing\./);
+  assert.doesNotMatch(cleanup[0], /secrets\.|ASC_|node |curl /);
+  assert.match(testflight, /::warning::.*development certificates/);
+});
+
+test("fork signing installs all three mobile workspace roots from the lockfile", () => {
+  const { testflight } = jobs("workflows/mobile-testflight-fork.yml");
+  const install = steps(testflight).find((step) => step.includes("pnpm install"));
+  assert.match(install, /--frozen-lockfile\b/);
+  assert.doesNotMatch(install, /--no-frozen-lockfile|secrets\./);
+  for (const name of ["mobile", "client-runtime", "shared"]) {
+    assert.ok(install.includes(`--filter=@t3tools/${name}...`), name);
+  }
+});
+
 const mobileWorkflows = [
   "workflows/mobile-eas-preview.yml",
   "workflows/mobile-eas-preview-build.yml",

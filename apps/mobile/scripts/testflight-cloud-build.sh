@@ -96,11 +96,9 @@ archive() {
   validate_asc_key_file
   local workspace
   local scheme
-  local log
   workspace="$(workspace_path)"
   scheme="$(scheme_name)"
   mkdir -p "$BUILD_DIR"
-  log="$BUILD_DIR/archive.log"
 
   echo "Archiving $scheme with Xcode cloud-managed Apple Distribution signing."
   xcodebuild \
@@ -119,19 +117,15 @@ archive() {
     MARKETING_VERSION="$APP_VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
     CLANG_ENABLE_CODE_COVERAGE=NO \
-    2>&1 | tee "$log"
-}
-
-export_failure_is_transient() {
-  /usr/bin/grep -Eqi 'network connection was lost|network error|timed out|temporarily unavailable|NSURLErrorDomain' "$1"
+    >/dev/null 2>&1 || die "Xcode archive failed. Signing output is private."
 }
 
 export_ipa() {
   validate_common
   validate_asc_key_file
-  local log
   local attempt
   local max_attempts=3
+  local transient="$BUILD_DIR/export-transient"
   mkdir -p "$BUILD_DIR"
 
   cat > "$BUILD_DIR/ExportOptions.plist" <<EOF
@@ -150,7 +144,7 @@ export_ipa() {
   <key>manageAppVersionAndBuildNumber</key>
   <false/>
   <key>uploadSymbols</key>
-  <true/>
+  <false/>
   <key>testFlightInternalTestingOnly</key>
   <true/>
 </dict>
@@ -160,7 +154,6 @@ EOF
   for attempt in $(seq 1 "$max_attempts"); do
     rm -rf "$EXPORT_PATH"
     mkdir -p "$EXPORT_PATH"
-    log="$BUILD_DIR/export-attempt-$attempt.log"
 
     echo "Exporting the archive with Xcode cloud-managed distribution signing (attempt $attempt of $max_attempts)."
     if xcodebuild -exportArchive \
@@ -171,16 +164,16 @@ EOF
       -authenticationKeyPath "$ASC_KEY_PATH" \
       -authenticationKeyID "$ASC_KEY_ID" \
       -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-      2>&1 | tee "$log"; then
+      2>&1 | awk 'tolower($0) ~ /network connection was lost|network error|timed out|temporarily unavailable|nsurlerrordomain/ {print "retry"}' > "$transient"; then
       ipa_path >/dev/null
       return 0
     fi
 
-    if [ "$attempt" -lt "$max_attempts" ] && export_failure_is_transient "$log"; then
+    if [ "$attempt" -lt "$max_attempts" ] && [ -s "$transient" ]; then
       echo "Export failed with a transient network error; retrying in 30 seconds." >&2
       sleep 30
     else
-      return 1
+      die "Xcode export failed. Signing output is private."
     fi
   done
 }
@@ -459,7 +452,7 @@ upload_ipa() {
   echo "Uploading $(basename "$ipa") to App Store Connect for TestFlight internal testing."
   xcrun altool --upload-app -f "$ipa" \
     --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID" \
-    --p8-file-path "$ASC_KEY_PATH"
+    --p8-file-path "$ASC_KEY_PATH" >/dev/null 2>&1 || die "TestFlight upload failed. Signing output is private."
 }
 
 case "$MODE" in

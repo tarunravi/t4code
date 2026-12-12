@@ -46,7 +46,7 @@ try {
   privateKey = NodeCrypto.createPrivateKey(NodeFS.readFileSync(keyPath, "utf8"));
 } catch {
   throw new Error(
-    "ASC_API_KEY_P8 could not be parsed as a PEM private key. Paste the complete AuthKey .p8 contents, including the BEGIN and END lines, into the repository secret.",
+    "ASC_API_KEY_P8 could not be parsed as a PEM private key. Paste the complete AuthKey .p8 contents, including the BEGIN and END lines, into the testflight environment secret.",
   );
 }
 
@@ -76,38 +76,22 @@ function appStoreConnectToken() {
 const token = appStoreConnectToken();
 const apiBase = "https://api.appstoreconnect.apple.com";
 
-function responseErrorText(body, fallback) {
-  const errors = body?.errors;
-  if (Array.isArray(errors) && errors.length > 0) {
-    return errors
-      .map((error) => [error.status, error.title, error.detail].filter(Boolean).join(" "))
-      .join("; ")
-      .slice(0, 500);
-  }
-  return fallback.slice(0, 500);
-}
-
 async function ascGet(pathOrUrl) {
-  const url = pathOrUrl.startsWith("https://") ? pathOrUrl : `${apiBase}${pathOrUrl}`;
+  const url = new URL(pathOrUrl, apiBase);
+  if (url.origin !== apiBase) throw new Error("Unexpected App Store Connect API origin.");
   const response = await fetch(url, {
+    redirect: "error",
     headers: {
       accept: "application/json",
       authorization: `Bearer ${token}`,
     },
   });
-  const text = await response.text();
-  let body;
-  try {
-    body = text ? JSON.parse(text) : {};
-  } catch {
-    body = undefined;
-  }
   if (!response.ok) {
-    throw new Error(
-      `App Store Connect API request failed with HTTP ${response.status}: ${responseErrorText(body, text)}`,
-    );
+    throw new Error(`App Store Connect API request failed with HTTP ${response.status}.`);
   }
-  return body;
+  return response.json().catch(() => {
+    throw new Error("Invalid App Store Connect API response.");
+  });
 }
 
 async function ascGetAll(pathOrUrl) {
