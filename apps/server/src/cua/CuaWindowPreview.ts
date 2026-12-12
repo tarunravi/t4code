@@ -1,3 +1,6 @@
+import * as Option from "effect/Option";
+import { computers } from "./TemporaryComputers.ts";
+import * as ServerConfig from "../config.ts";
 import * as NodeModule from "node:module";
 
 import type {
@@ -210,6 +213,38 @@ export const make = Effect.fn("CuaWindowPreview.make")(function* (
   options: CuaWindowPreviewOptions = {},
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const server = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const guests = Option.isSome(server) ? computers(server.value.stateDir) : undefined;
+  if (guests) {
+    const sweep = Effect.suspend(() =>
+      Effect.forEach(
+        guests.ids(),
+        (id) =>
+          Effect.gen(function* () {
+            const shell = yield* orchestrator.getThreadShell(id);
+            if (!shell) return;
+            yield* Effect.tryPromise({
+              try: () =>
+                guests.cleanup(
+                  id,
+                  shell.deletedAt !== null
+                    ? "deleted"
+                    : shell.activeRunId !== null
+                      ? "busy"
+                      : shell.settledAt !== null
+                        ? "settled"
+                        : "idle",
+                ),
+              catch: () => ({ _tag: "CleanupFailed" as const }),
+            });
+          }).pipe(
+            Effect.catchCause(() => Effect.logWarning("Temporary computer cleanup will retry.")),
+          ),
+        { discard: true, concurrency: 4 },
+      ),
+    );
+    yield* sweep.pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped);
+  }
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -384,6 +419,16 @@ export const make = Effect.fn("CuaWindowPreview.make")(function* (
   const onDomainEvent = Effect.fn("CuaWindowPreview.onDomainEvent")(function* (
     event: OrchestrationV2DomainEvent,
   ) {
+    if (guests && (event.type === "thread.deleted" || event.type === "thread.settled")) {
+      const id = event.threadId;
+      yield* Effect.tryPromise({
+        try: () => guests.cleanup(id, event.type === "thread.deleted" ? "deleted" : "settled"),
+        catch: () => ({ _tag: "CleanupFailed" as const }),
+      }).pipe(
+        Effect.catchCause(() => Effect.logWarning("Temporary computer cleanup will retry.")),
+        Effect.forkIn(scope),
+      );
+    }
     if (event.type !== "provider-turn.updated") return;
     const status = event.payload.status;
     if (status === "running") {

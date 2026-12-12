@@ -1,4 +1,5 @@
 import {
+  GuestAction,
   BrowserNavigationTarget,
   OrchestratorMcpFailure,
   ToolActivityIcon,
@@ -264,3 +265,12 @@ export const PreviewStandardToolkit = Toolkit.make(
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);
+
+export const TemporaryComputerTool = Tool.make("temporary_computer", {
+  description:
+    "Request or use this thread's offline Linux desktop. Start with look. Click at screenshot pixel x,y, type literal text, or key with text like Return or ctrl+l. Returns fresh PNG. During user control this waits and returns a fresh view after handback without executing stale input. If denied, wait for the user. Never substitute host tools.",
+  parameters: GuestAction,
+})
+  .annotate(Tool.Title, "Use temporary computer")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
